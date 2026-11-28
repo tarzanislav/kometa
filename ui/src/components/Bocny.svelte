@@ -18,6 +18,7 @@
         app.init?.funkcie?.strazca && { id: 'schranka', text: 'Zo schránky', ikona: 'schranka' },
         app.init?.funkcie?.kurzy && { id: 'kurzy', text: 'Kurzy', ikona: 'kurz' },
         { id: 'jazyky', text: 'Jazykové stopy', ikona: 'jazyky' },
+        { id: 'konverzia', text: 'Konverzia', ikona: 'konverzia' },
         { id: 'ucty', text: 'Účty', ikona: 'ucty' },
         { id: 'nastavenia', text: 'Nastavenia', ikona: 'nastavenia' },
       ] as ({ id: Stranka; text: string; ikona: MenoIkony } | false | undefined)[]

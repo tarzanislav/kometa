@@ -1240,6 +1240,164 @@ def lista_prehliadaca():
         b.close()
 
 
+def priprav_media_konverzie(d: Path) -> dict:
+    """Skúšobné súbory: AV1 (alebo VP9) s Opus 5.1 a titulkami, H.264 s Opus, MP4 H.264+AAC, Opus, poškodený."""
+    ff = shutil.which("ffmpeg")
+    kodery = subprocess.run([ff, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+    obraz = next((k for k in ("libsvtav1", "libaom-av1", "libvpx-vp9") if f" {k} " in kodery), "libvpx-vp9")
+    s01 = d / "Seriál" / "S01"
+    s01.mkdir(parents=True, exist_ok=True)
+    (d / "titulky.srt").write_text("1\n00:00:00,500 --> 00:00:02,000\nAhoj\n", encoding="utf-8")
+
+    def ff_run(*a):
+        subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", *a], check=True)
+
+    zdroj = ["-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=3", "-f", "lavfi", "-i", "sine=f=440:d=3:r=48000"]
+    ff_run(*zdroj, "-i", str(d / "titulky.srt"), "-map", "0:v", "-map", "1:a", "-map", "2:s",
+           "-c:v", obraz, *(["-preset", "12"] if obraz == "libsvtav1" else ["-cpu-used", "8"] if obraz == "libaom-av1" else ["-deadline", "realtime"]),
+           "-pix_fmt", "yuv420p10le" if obraz != "libvpx-vp9" else "yuv420p",
+           "-c:a", "libopus", "-ac", "6", "-b:a", "192k", "-metadata:s:a:0", "language=slk",
+           "-c:s", "srt", str(s01 / "E01.mkv"))
+    ff_run(*zdroj, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "libopus", "-b:a", "96k", str(s01 / "E02.mkv"))
+    ff_run(*zdroj, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", str(d / "Seriál" / "hotovy.mp4"))
+    ff_run("-f", "lavfi", "-i", "sine=f=330:d=2", "-c:a", "libopus", str(d / "Seriál" / "pesnicka.opus"))
+    (d / "Seriál" / "poskodeny.mkv").write_bytes(os.urandom(4000))
+    (d / "Seriál" / "popis.txt").write_text("nie je video", encoding="utf-8")
+    shutil.copy(s01 / "E02.mkv", d / "E03.mkv")
+    ff_run("-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=40", "-c:v", "libx264", "-preset", "ultrafast",
+           str(d / "dlhy.mkv"))
+    return {"obraz": obraz}
+
+
+def ffprobe_stopy(subor: Path) -> list:
+    r = subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(subor)],
+                       capture_output=True, text=True)
+    j = json.loads(r.stdout or "{}")
+    return [(x["codec_type"], x["codec_name"]) for x in j.get("streams", [])], float(j.get("format", {}).get("duration", 0))
+
+
+def konverzia(out: Path):
+    print("Konverzia videí a zvuku (FFmpeg)")
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        print("  FFmpeg nie je nainštalovaný – preskakujem")
+        return
+    d = D / "konverzia"
+    info = priprav_media_konverzie(d)
+    vyber = D / "vyber.txt"
+    vyber.write_text(str(d / "Seriál") + "\n", encoding="utf-8")
+    o = Okno(D / "cfg-konverzia", KOMETA_FFMPEG=shutil.which("ffmpeg"), KOMETA_SKUSKA_VYBER=str(vyber),
+             XDG_DATA_HOME=str(D / "xdg"))
+    try:
+        o.data("ulozit_nastavenia", {"outdir": str(out)})
+        i = o.data("konverzia_info")
+        skontroluj("konverzia: FFmpeg nájdený", i["ffmpeg"], i)
+        cesty = o.data("konverzia_vybrat", True)
+        skontroluj("konverzia: výber priečinka", cesty == [str(d / "Seriál")], cesty)
+        r = o.data("konverzia_nacitaj", cesty, True, {"profil": "tv"})
+        po = {x["nazov"]: x for x in r["subory"]}
+        skontroluj("konverzia: načítané videá a zvuk aj z podpriečinkov (bez .txt)",
+                   sorted(po) == ["E01.mkv", "E02.mkv", "hotovy.mp4", "pesnicka.opus", "poskodeny.mkv"], sorted(po))
+        e1 = po["E01.mkv"]
+        skontroluj("konverzia: rozbor a plán pre TV (obraz → H.264, Opus 5.1 → AAC, titulky → MP4)",
+                   e1["prekodovat_obraz"] and e1["priecinok"] == "Seriál/S01" and e1["ciel"] == "E01.mp4"
+                   and any("→ H.264" in x for x in e1["plan"]) and "zvuk Opus 5.1 (slk) → AAC 384 kb/s" in e1["plan"]
+                   and "titulky SRT → text MP4" in e1["plan"], e1)
+        skontroluj("konverzia: MP4 s H.264 a AAC netreba, poškodený súbor má chybu, H.264 sa len skopíruje",
+                   po["hotovy.mp4"]["netreba"] and "chyba" in po["poskodeny.mkv"]
+                   and not po["E02.mkv"]["prekodovat_obraz"], (po["hotovy.mp4"], po["poskodeny.mkv"]))
+        p = o.data("konverzia_plan", [{"cesta": e1["cesta"], "koren": e1["koren"]}], {"profil": "zvuk"})
+        skontroluj("konverzia: profil „len zvuk“ – obraz bez zmeny, MKV ostane",
+                   not p["subory"][0]["prekodovat_obraz"] and p["subory"][0]["ciel"] == "E01 (konverzia).mkv", p)
+
+        volby = {"profil": "tv", "kam": "priecinok", "akceleracia": "auto"}
+        vybrane = [{"cesta": po[n]["cesta"], "koren": po[n]["koren"]} for n in ("E01.mkv", "E02.mkv", "pesnicka.opus")]
+        skontroluj("konverzia: tri súbory v poradí", o.data("konverzia_spustit", vybrane, volby) == 3)
+        skontroluj("konverzia: ten istý súbor sa nepridá dvakrát", o.data("konverzia_spustit", vybrane[:1], volby) == 0)
+        maxrychlost = {}
+
+        def hotovo(s):
+            for u in s["konverzia"]["ulohy"]:
+                if u["rychlost"]:
+                    maxrychlost[u["nazov"]] = u["rychlost"]
+            return all(u["stav"] not in ("caka", "bezi") for u in s["konverzia"]["ulohy"])
+        s = o.cakaj(hotovo, 180)
+        ulohy = {u["nazov"]: u for u in s["konverzia"]["ulohy"]}
+        skontroluj("konverzia: všetky hotové", all(u["stav"] == "hotovo" for u in ulohy.values()),
+                   [(u["nazov"], u["stav"], u["text"]) for u in ulohy.values()])
+        k = out / "KONVERZIA" / "Seriál"
+        st1, dl1 = ffprobe_stopy(k / "S01" / "E01.mp4")
+        skontroluj(f"konverzia: {info['obraz']} + Opus 5.1 + SRT → MP4 s H.264, AAC a titulkami, rovnaká dĺžka",
+                   st1 == [("video", "h264"), ("audio", "aac"), ("subtitle", "mov_text")] and abs(dl1 - 3) < 0.3, (st1, dl1))
+        st2, _ = ffprobe_stopy(k / "S01" / "E02.mp4")
+        st3, _ = ffprobe_stopy(k / "pesnicka.m4a")
+        skontroluj("konverzia: H.264 skopírovaný, samotný zvuk Opus → M4A (AAC)",
+                   st2 == [("video", "h264"), ("audio", "aac")] and st3 == [("audio", "aac")], (st2, st3))
+        skontroluj("konverzia: priebeh hlási rýchlosť a výsledok veľkosť",
+                   ulohy["E01.mkv"]["velkost_po"] and ulohy["E01.mkv"]["kodovac"] and ulohy["E01.mkv"]["trvalo"] is not None,
+                   ulohy["E01.mkv"])
+        skontroluj("konverzia: originály ostali", (d / "Seriál" / "S01" / "E01.mkv").is_file())
+        akc = o.data("konverzia_info")["akcelerator"]
+        skontroluj("konverzia: zistené, čo kóduje obraz (tu procesor)", akc == "procesor", akc)
+
+        # vedľa originálu a originál do Koša: výsledok dostane meno originálu
+        e3 = d / "E03.mkv"
+        o.data("konverzia_spustit", [{"cesta": str(e3), "koren": str(d)}], {"profil": "zvuk", "do_kosa": True})
+        s = o.cakaj(lambda s: all(u["stav"] not in ("caka", "bezi") for u in s["konverzia"]["ulohy"]), 60)
+        u = next(u for u in s["konverzia"]["ulohy"] if u["nazov"] == "E03.mkv")
+        st, _ = ffprobe_stopy(e3)
+        skontroluj("konverzia: originál v Koši, výsledok s jeho menom (obraz bez zmeny, zvuk AAC)",
+                   u["stav"] == "hotovo" and "Koši" in u["text"] and st == [("video", "h264"), ("audio", "aac")]
+                   and not (d / "E03 (konverzia).mkv").exists(), (u, st))
+
+        # zrušenie počas kódovania: nič rozpracované neostane
+        o.data("konverzia_spustit", [{"cesta": str(d / "dlhy.mkv"), "koren": str(d)}], {"profil": "hevc", "akceleracia": "procesor"})
+        o.cakaj(lambda s: any(u["nazov"] == "dlhy.mkv" and u["stav"] == "bezi" and u["podiel"] > 0
+                              for u in s["konverzia"]["ulohy"]), 60)
+        uid = next(u["id"] for u in o.data("stav")["konverzia"]["ulohy"] if u["nazov"] == "dlhy.mkv")
+        o.data("konverzia_zrusit", [uid])
+        s = o.cakaj(lambda s: all(u["stav"] not in ("caka", "bezi") for u in s["konverzia"]["ulohy"]), 30)
+        u = next(u for u in s["konverzia"]["ulohy"] if u["id"] == uid)
+        zvysky = [x.name for x in d.iterdir() if "kometa-konverzia" in x.name or "(konverzia)" in x.name]
+        skontroluj("konverzia: zrušená počas kódovania, bez rozpracovaných súborov",
+                   u["stav"] == "zrusene" and not zvysky, (u, zvysky))
+        o.data("konverzia_vycistit")
+        skontroluj("konverzia: vyčistenie skončených", o.data("stav")["konverzia"]["ulohy"] == [])
+        konverzia_rozhranie(o, d)
+    finally:
+        o.zatvor()
+
+
+def konverzia_rozhranie(o: Okno, d: Path):
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        s = b.new_page(viewport={"width": 1280, "height": 1100})
+        chyby = []
+        s.on("pageerror", lambda e: chyby.append(str(e)))
+        s.goto(o.url)
+        s.get_by_role("button", name="Konverzia").first.click()
+        s.get_by_role("heading", name="Konverzia", exact=True).wait_for(timeout=10000)
+        s.get_by_label("Cesta k súboru alebo priečinku").fill(str(d / "Seriál"))
+        s.get_by_role("button", name="Načítať").click()
+        s.get_by_text("E01.mkv").wait_for(timeout=20000)
+        s.get_by_text("Len zvuk na AAC").click()
+        s.get_by_text("E01 (konverzia).mkv").first.wait_for(timeout=10000)
+        (Path(os.environ.get("KOMETA_SNIMKY", D)) / "konverzia.png").write_bytes(s.screenshot(full_page=True))
+        s.get_by_label("Konvertovať E02.mkv").uncheck()
+        s.get_by_label("Konvertovať pesnicka.opus").uncheck()
+        s.get_by_role("button", name="Konvertovať (1)").click()
+        s.get_by_text("Hotovo", exact=True).first.wait_for(timeout=60000)
+        (Path(os.environ.get("KOMETA_SNIMKY", D)) / "konverzia-hotovo.png").write_bytes(s.screenshot(full_page=True))
+        st, _ = ffprobe_stopy(d / "Seriál" / "S01" / "E01 (konverzia).mkv")
+        skontroluj("rozhranie konverzie: načítanie cesty, profil, konverzia (obraz skopírovaný, zvuk AAC)",
+                   st[:2] == [("video", "av1" if "av1" in st[0][1] else st[0][1]), ("audio", "aac")] and st[0][1] != "h264", st)
+        skontroluj("rozhranie konverzie bez chýb JavaScriptu", not chyby, chyby)
+        b.close()
+
+
 def prechod_osnovy(o: Okno, pr: Path, out: Path):
     """Lekcie, ktoré sa prepínajú kliknutím na tej istej stránke: Kometa prejde osnovu v prehliadači."""
     import threading
@@ -1928,6 +2086,7 @@ def main() -> int:
         strazca_okno()
         kurzy(out)
         lista_prehliadaca()
+        konverzia(out)
         if sys.platform.startswith("linux"):
             doinstalovanie()
             priecinky()

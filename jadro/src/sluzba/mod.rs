@@ -8,6 +8,7 @@ pub mod archivy;
 pub mod doplnky;
 pub mod fronta;
 pub mod jazyky;
+pub mod konverzia;
 pub mod kurzy;
 pub mod nastavenia;
 pub mod nastroje;
@@ -79,6 +80,13 @@ pub const METODY: &[&str] = &[
     "kurzy_stiahnute",
     "kurz_prehlad_otvorit",
     "kurz_odkazy_materialov",
+    "konverzia_info",
+    "konverzia_vybrat",
+    "konverzia_nacitaj",
+    "konverzia_plan",
+    "konverzia_spustit",
+    "konverzia_zrusit",
+    "konverzia_vycistit",
     "subory_na_zmazanie",
     "zmazat_subory",
     "pozastavit_vsetko",
@@ -138,6 +146,8 @@ pub struct Vnutro {
     z_prehliadaca: Mutex<std::collections::HashSet<PathBuf>>,
     /// nová verzia Komety: kontrola, stiahnutie, inštalácia
     pub aktualizacia: Mutex<aktualizacie::StavAktualizacie>,
+    /// konverzia videí a zvuku (FFmpeg)
+    pub konverzia: Mutex<konverzia::Konverzie>,
     rt: tokio::runtime::Handle,
     /// prostredie okna pre UI: "aplikacia" (Tauri) alebo "prehliadac"
     pub okno: &'static str,
@@ -259,6 +269,7 @@ impl Sluzba {
             strazca: Mutex::new(strazca::Strazca::default()),
             prihlasenia: Mutex::new(vec![]),
             kurz_aktivny: Mutex::new(None),
+            konverzia: Mutex::new(Default::default()),
             z_prehliadaca: Mutex::new(Default::default()),
             aktualizacia: Mutex::new(aktualizacie::StavAktualizacie::default()),
             rt,
@@ -590,6 +601,64 @@ impl Sluzba {
                 kurzy::vybrane_pre_okno()
             }
             "kurzy_stiahnute" => kurzy::stiahnute(&v.priecinok_vystupu()),
+            "konverzia_info" => {
+                let ff = v.nastroje.ffmpeg();
+                let akc = v.konverzia.lock().unwrap().akcelerator;
+                // grafická karta sa zisťuje raz, na pozadí
+                if let (Some(ff), None) = (ff.clone(), akc) {
+                    let v2 = v.clone();
+                    v.rt_spawn(async move {
+                        let a = konverzia::zisti_akcelerator(&ff).await;
+                        v2.konverzia.lock().unwrap().akcelerator = Some(a);
+                    });
+                }
+                json!({
+                    "ffmpeg": ff.is_some(),
+                    "ffmpeg_doinstalovatelny": nastroje::ffmpeg_doinstalovatelny(),
+                    "akcelerator": akc.map(|a| a.nazov),
+                    "graficka": akc.map(|a| a.druh != "procesor"),
+                })
+            }
+            "konverzia_vybrat" => {
+                let priecinky = arg::<bool>(a, 0)?;
+                let start = v.priecinok_vystupu();
+                json!(self.blokujuco(move |v| v.prostredie.vyber_na_konverziu(priecinky, &start)).await)
+            }
+            "konverzia_nacitaj" => {
+                let cesty: Vec<PathBuf> = arg::<Vec<String>>(a, 0)?
+                    .into_iter()
+                    .map(|c| PathBuf::from(c.trim().trim_matches('"')))
+                    .filter(|c| !c.as_os_str().is_empty())
+                    .collect();
+                let rekurzivne = arg::<Option<bool>>(a, 1)?.unwrap_or(true);
+                let volby: konverzia::Volby = arg::<Option<konverzia::Volby>>(a, 2)?.unwrap_or_default();
+                if let Some(c) = cesty.iter().find(|c| !c.exists()) {
+                    return Err(chyba(format!("Nenašiel som: {}", c.display())));
+                }
+                let subory = tokio::task::spawn_blocking(move || konverzia::najdi_subory(&cesty, rekurzivne))
+                    .await
+                    .unwrap_or_default();
+                konverzia::pre_okno(v, subory, &volby).await
+            }
+            "konverzia_plan" => {
+                let volby: konverzia::Volby = arg::<Option<konverzia::Volby>>(a, 1)?.unwrap_or_default();
+                konverzia::pre_okno(v, subory_konverzie(&arg::<Vec<Value>>(a, 0)?), &volby).await
+            }
+            "konverzia_spustit" => {
+                let volby: konverzia::Volby = arg::<Option<konverzia::Volby>>(a, 1)?.unwrap_or_default();
+                if v.nastroje.ffmpeg().is_none() {
+                    return Err(chyba("Na konverziu treba FFmpeg – doinštaluj ho tlačidlom v karte Konverzia."));
+                }
+                json!(konverzia::pridaj(v, subory_konverzie(&arg::<Vec<Value>>(a, 0)?), &volby))
+            }
+            "konverzia_zrusit" => {
+                konverzia::zrus(v, &arg::<Vec<String>>(a, 0)?);
+                Value::Null
+            }
+            "konverzia_vycistit" => {
+                konverzia::vycisti(v);
+                Value::Null
+            }
             "kurz_prehlad_otvorit" => {
                 let c = PathBuf::from(arg::<String>(a, 0)?);
                 // len stránka prehľadu kurzu, nič iné
@@ -931,6 +1000,7 @@ impl Sluzba {
             "rychlost": rychlost,
             "setrne_prestavka": prestavka,
             "prehliadac_materialy": self.priecinok_z_prehliadaca().to_string_lossy(),
+            "konverzia": self.v.konverzia.lock().unwrap().pre_okno(),
             "graf": graf,
             "jazyky": self.v.jazyky.stav(),
             "ucty": self.v.ucty.stav(),
@@ -1200,6 +1270,20 @@ impl Sluzba {
             let _ = pomocnici::instaluj(&v, co).await;
         });
     }
+}
+
+/// Súbory na konverziu z okna: `[{cesta, koren}]` (len existujúce súbory).
+fn subory_konverzie(a: &[Value]) -> Vec<(PathBuf, PathBuf)> {
+    a.iter()
+        .filter_map(|x| {
+            let c = PathBuf::from(x["cesta"].as_str()?);
+            let k = x["koren"]
+                .as_str()
+                .map(PathBuf::from)
+                .or_else(|| c.parent().map(Path::to_path_buf))?;
+            c.is_file().then_some((c, k))
+        })
+        .collect()
 }
 
 fn polozka_pre_okno(p: &Polozka) -> Value {

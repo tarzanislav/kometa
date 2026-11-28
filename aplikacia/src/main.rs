@@ -53,6 +53,32 @@ impl Prostredie for Okno {
             .unwrap_or_default()
     }
 
+    fn vyber_na_konverziu(&self, priecinky: bool, zaciatok: &str) -> Vec<String> {
+        let mut d = self.app.dialog().file();
+        if Path::new(zaciatok).is_dir() {
+            d = d.set_directory(zaciatok);
+        }
+        if let Some(w) = self.app.get_webview_window("main") {
+            d = d.set_parent(&w);
+        }
+        let cesty: Vec<_> = if priecinky {
+            d.set_title("Priečinok s videami na konverziu")
+                .blocking_pick_folder()
+                .into_iter()
+                .collect()
+        } else {
+            d.set_title("Videá a zvuk na konverziu")
+                .add_filter("Video a zvuk", &kometa_jadro::sluzba::konverzia::PRIPONY)
+                .blocking_pick_files()
+                .unwrap_or_default()
+        };
+        cesty
+            .into_iter()
+            .filter_map(|p| p.into_path().ok())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+
     fn vyber_video(&self, zaciatok: &str) -> String {
         let mut d = self
             .app
