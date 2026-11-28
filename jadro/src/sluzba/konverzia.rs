@@ -1480,7 +1480,12 @@ mod skusky {
         let n = najdi_subory(std::slice::from_ref(&s), true);
         let mena: Vec<String> = n
             .iter()
-            .map(|(p, _)| p.strip_prefix(&s).unwrap().to_string_lossy().into_owned())
+            .map(|(p, _)| {
+                p.strip_prefix(&s)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
             .collect();
         assert_eq!(mena, ["S01/E01.mkv", "S01/E02.mkv", "film.MP4"]);
         assert!(n.iter().all(|(_, k)| *k == s));
