@@ -4,7 +4,7 @@ import type { VolbyJazykov } from './jazyky'
 import { volaj, ChybaJadra } from './api'
 import type { Init, Nastavenia, Stav } from './typy'
 
-export type Stranka = 'stahovanie' | 'schranka' | 'kurzy' | 'jazyky' | 'ucty' | 'nastavenia'
+export type Stranka = 'stahovanie' | 'schranka' | 'kurzy' | 'jazyky' | 'konverzia' | 'ucty' | 'nastavenia'
 export type Dialog =
   | { druh: 'playlist'; url: string; jazyky?: VolbyJazykov }
   | { druh: 'skener'; url: string }

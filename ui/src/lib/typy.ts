@@ -145,6 +145,45 @@ export interface VybranyKurz {
   s_heslom?: boolean
 }
 
+/** Súbor na konverziu: rozbor a čo sa s ním stane. */
+export interface SuborKonverzie {
+  cesta: string
+  koren: string
+  nazov: string
+  /** priečinok voči vybranému priečinku */
+  priecinok: string
+  velkost: number
+  trvanie?: number | null
+  obraz?: string[]
+  zvuk?: string[]
+  titulky?: number
+  /** čo sa stane so stopami */
+  plan?: string[]
+  prekodovat_obraz?: boolean
+  /** súbor už vyhovuje */
+  netreba?: boolean
+  /** názov výsledku */
+  ciel?: string | null
+  vystup?: string
+  chyba?: string
+}
+
+export interface UlohaKonverzie {
+  id: string
+  stav: 'caka' | 'bezi' | 'hotovo' | 'preskocene' | 'chyba' | 'zrusene'
+  podiel: number
+  rychlost: number | null
+  zostava: number | null
+  text: string
+  kodovac: string
+  nazov: string
+  zdroj: string
+  ciel: string | null
+  velkost_pred: number
+  velkost_po: number | null
+  trvalo: number | null
+}
+
 /** Odkaz v textovom súbore s materiálmi (napr. zdieľaný priečinok). */
 export interface OdkazMaterialu {
   subor: string
@@ -190,6 +229,8 @@ export interface Stav {
   setrne_prestavka?: number | null
   /** kam sa ukladá, čo sa stiahne v prehliadači kurzov (MATERIALY kurzu) */
   prehliadac_materialy?: string
+  /** konverzia videí a zvuku */
+  konverzia?: { ulohy: UlohaKonverzie[]; akcelerator: string | null }
   graf: number[]
   jazyky: StavJazykov
   ucty: Record<string, StavUctu>

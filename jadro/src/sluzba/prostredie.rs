@@ -13,6 +13,10 @@ pub trait Prostredie: Send + Sync {
     fn schranka(&self) -> String;
     /// Otvorí priečinok, prípadne v ňom označí súbor.
     fn otvor(&self, priecinok: &Path, oznac: Option<&Path>);
+    /// Výber súborov (alebo priečinkov) na konverziu – viac naraz. Prázdne = zrušené.
+    fn vyber_na_konverziu(&self, priecinky: bool, zaciatok: &str) -> Vec<String> {
+        vyber_na_konverziu(priecinky, zaciatok)
+    }
     /// Otvorí súbor v predvolenej aplikácii (prehľad kurzu v prehliadači).
     fn spusti_subor(&self, subor: &Path) {
         otvor_v_systeme(subor);
@@ -328,6 +332,92 @@ impl Prostredie for Systemove {
                 .stderr(Stdio::null())
                 .spawn();
         }
+    }
+}
+
+/// Výber súborov alebo priečinka na konverziu dialógom systému (PowerShell, AppleScript,
+/// zenity/kdialog). Pre skúšky (`KOMETA_SKUSKA_VYBER`) sa cesty prečítajú zo súboru.
+pub fn vyber_na_konverziu(priecinky: bool, zaciatok: &str) -> Vec<String> {
+    let riadky = |t: String| -> Vec<String> {
+        t.lines()
+            .map(|r| r.trim().trim_end_matches('/').to_string())
+            .filter(|r| !r.is_empty())
+            .collect()
+    };
+    if let Some(f) = skuska("KOMETA_SKUSKA_VYBER") {
+        return riadky(std::fs::read_to_string(f).unwrap_or_default());
+    }
+    #[cfg(windows)]
+    {
+        let s = if priecinky {
+            format!(
+                "Add-Type -AssemblyName System.Windows.Forms;$d=New-Object System.Windows.Forms.FolderBrowserDialog;\
+                 $d.Description='Priečinok s videami na konverziu';$d.UseDescriptionForTitle=$true;$d.SelectedPath={};\
+                 if($d.ShowDialog() -eq 'OK'){{$d.SelectedPath}}",
+                ps_retazec(zaciatok)
+            )
+        } else {
+            format!(
+                "Add-Type -AssemblyName System.Windows.Forms;$d=New-Object System.Windows.Forms.OpenFileDialog;\
+                 $d.Multiselect=$true;$d.Title='Videá a zvuk na konverziu';\
+                 $d.Filter='Video a zvuk|*.mkv;*.mp4;*.m4v;*.mov;*.webm;*.avi;*.ts;*.m2ts;*.flv;*.wmv;*.mpg;*.opus;*.ogg;*.m4a;*.mka;*.flac;*.wav;*.mp3|Všetky súbory (*.*)|*.*';\
+                 $d.InitialDirectory={};if($d.ShowDialog() -eq 'OK'){{$d.FileNames -join \"`n\"}}",
+                ps_retazec(zaciatok)
+            )
+        };
+        riadky(powershell(&s).unwrap_or_default())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = zaciatok;
+        let s = if priecinky {
+            "POSIX path of (choose folder with prompt \"Priečinok s videami na konverziu\")"
+                .to_string()
+        } else {
+            "set f to choose file with prompt \"Videá a zvuk na konverziu\" with multiple selections allowed\n\
+             set t to \"\"\nrepeat with x in f\nset t to t & POSIX path of x & linefeed\nend repeat\nreturn t"
+                .to_string()
+        };
+        riadky(spusti("osascript", &["-e", &s]).unwrap_or_default())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let z = format!("{}/", zaciatok.trim_end_matches('/'));
+        let vyber = if priecinky {
+            spusti(
+                "zenity",
+                &[
+                    "--file-selection",
+                    "--directory",
+                    "--title=Priečinok s videami na konverziu",
+                    &format!("--filename={z}"),
+                ],
+            )
+            .or_else(|| spusti("kdialog", &["--getexistingdirectory", zaciatok]))
+        } else {
+            spusti(
+                "zenity",
+                &[
+                    "--file-selection",
+                    "--multiple",
+                    "--separator=\n",
+                    "--title=Videá a zvuk na konverziu",
+                    &format!("--filename={z}"),
+                ],
+            )
+            .or_else(|| {
+                spusti(
+                    "kdialog",
+                    &[
+                        "--getopenfilename",
+                        zaciatok,
+                        "--multiple",
+                        "--separate-output",
+                    ],
+                )
+            })
+        };
+        riadky(vyber.unwrap_or_default())
     }
 }
 
