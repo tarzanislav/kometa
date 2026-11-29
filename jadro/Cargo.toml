@@ -5,7 +5,7 @@ edition = "2021"
 description = "Kometa – vlastné jadro na sťahovanie: HTTP po úsekoch s pokračovaním, HLS, DASH"
 license = "MIT"
 repository = "https://github.com/tarzanislav/kometa"
-rust-version = "1.80"
+rust-version = "1.89"
 
 [lib]
 name = "kometa_jadro"
@@ -34,6 +34,7 @@ trash = "5"
 zip = { version = "9", default-features = false, features = ["deflate", "deflate64", "bzip2", "lzma", "aes-crypto"] }
 sevenz-rust2 = { version = "0.25", default-features = false, features = ["aes256", "bzip2", "ppmd"] }
 unrar = "0.5"
+lofty = "0.25"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 keyring = { version = "3", features = ["apple-native", "windows-native"] }

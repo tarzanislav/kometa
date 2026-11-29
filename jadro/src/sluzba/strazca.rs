@@ -324,7 +324,7 @@ pub fn nastav_heslo(v: &Vnutro, ids: Option<&[String]>, heslo: &str) -> usize {
         .unwrap()
         .zoznam
         .iter_mut()
-        .filter(|z| ids.map_or(true, |ids| ids.contains(&z.id)))
+        .filter(|z| ids.is_none_or(|ids| ids.contains(&z.id)))
     {
         z.heslo = heslo.to_string();
         z.heslo_zo_schranky = false;
@@ -339,7 +339,7 @@ pub fn vyber(v: &Vnutro, ids: Option<&[String]>) -> Vec<Zachyteny> {
     let mut s = v.strazca.lock().unwrap();
     let (vybrane, ostatne): (Vec<_>, Vec<_>) = std::mem::take(&mut s.zoznam)
         .into_iter()
-        .partition(|z| ids.map_or(true, |ids| ids.contains(&z.id)));
+        .partition(|z| ids.is_none_or(|ids| ids.contains(&z.id)));
     s.zoznam = ostatne;
     drop(s);
     uloz(v);

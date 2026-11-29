@@ -6,7 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use kometa_jadro::sluzba::kurzy;
-use kometa_jadro::sluzba::prostredie::{Prostredie, Systemove};
+use kometa_jadro::sluzba::prostredie::{self, Prostredie, Systemove};
 use kometa_jadro::sluzba::Sluzba;
 use serde_json::Value;
 use std::path::Path;
@@ -27,6 +27,39 @@ static CIELE: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(
 /// Natívne dialógy a schránka okna aplikácie.
 struct Okno {
     app: tauri::AppHandle,
+}
+
+impl Okno {
+    /// Natívny dialóg okna na výber súborov alebo priečinka.
+    fn vyber_suborov(&self, v: &prostredie::Vyber, priecinky: bool, zaciatok: &str) -> Vec<String> {
+        let mut d = self.app.dialog().file();
+        if Path::new(zaciatok).is_dir() {
+            d = d.set_directory(zaciatok);
+        }
+        if let Some(w) = self.app.get_webview_window("main") {
+            d = d.set_parent(&w);
+        }
+        let cesty: Vec<_> = if priecinky {
+            d.set_title(v.nadpis_priecinka)
+                .blocking_pick_folder()
+                .into_iter()
+                .collect()
+        } else {
+            let d = d
+                .set_title(v.nadpis_suborov)
+                .add_filter(v.filter, v.pripony);
+            if v.viac {
+                d.blocking_pick_files().unwrap_or_default()
+            } else {
+                d.blocking_pick_file().into_iter().collect()
+            }
+        };
+        cesty
+            .into_iter()
+            .filter_map(|p| p.into_path().ok())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
 }
 
 impl Prostredie for Okno {
@@ -68,29 +101,18 @@ impl Prostredie for Okno {
     }
 
     fn vyber_na_konverziu(&self, priecinky: bool, zaciatok: &str) -> Vec<String> {
-        let mut d = self.app.dialog().file();
-        if Path::new(zaciatok).is_dir() {
-            d = d.set_directory(zaciatok);
-        }
-        if let Some(w) = self.app.get_webview_window("main") {
-            d = d.set_parent(&w);
-        }
-        let cesty: Vec<_> = if priecinky {
-            d.set_title("Priečinok s videami na konverziu")
-                .blocking_pick_folder()
-                .into_iter()
-                .collect()
-        } else {
-            d.set_title("Videá a zvuk na konverziu")
-                .add_filter("Video a zvuk", &kometa_jadro::sluzba::konverzia::PRIPONY)
-                .blocking_pick_files()
-                .unwrap_or_default()
-        };
-        cesty
+        self.vyber_suborov(&prostredie::VYBER_VIDEA, priecinky, zaciatok)
+    }
+
+    fn vyber_zvuk(&self, priecinky: bool, zaciatok: &str) -> Vec<String> {
+        self.vyber_suborov(&prostredie::VYBER_ZVUKU, priecinky, zaciatok)
+    }
+
+    fn vyber_obrazok(&self, zaciatok: &str) -> String {
+        self.vyber_suborov(&prostredie::VYBER_OBALU, false, zaciatok)
             .into_iter()
-            .filter_map(|p| p.into_path().ok())
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect()
+            .next()
+            .unwrap_or_default()
     }
 
     fn vyber_video(&self, zaciatok: &str) -> String {

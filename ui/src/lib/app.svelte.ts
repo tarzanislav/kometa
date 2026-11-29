@@ -4,7 +4,7 @@ import type { VolbyJazykov } from './jazyky'
 import { volaj, ChybaJadra } from './api'
 import type { Init, Nastavenia, Stav } from './typy'
 
-export type Stranka = 'stahovanie' | 'schranka' | 'kurzy' | 'jazyky' | 'konverzia' | 'ucty' | 'nastavenia'
+export type Stranka = 'stahovanie' | 'schranka' | 'kurzy' | 'jazyky' | 'konverzia' | 'zvuk' | 'ucty' | 'nastavenia'
 export type Dialog =
   | { druh: 'playlist'; url: string; jazyky?: VolbyJazykov }
   | { druh: 'skener'; url: string }
@@ -92,7 +92,7 @@ function sledujSchranku(s: Stav): void {
 }
 
 // Klik na oznámenie (napr. „Kometa – zo schránky“): okno sa ukáže na karte, ku ktorej patrí.
-const STRANKY: readonly Stranka[] = ['stahovanie', 'schranka', 'kurzy', 'jazyky', 'konverzia', 'ucty', 'nastavenia']
+const STRANKY: readonly Stranka[] = ['stahovanie', 'schranka', 'kurzy', 'jazyky', 'konverzia', 'zvuk', 'ucty', 'nastavenia']
 function ukazStranku(stranka: string | null | undefined): void {
   if (!stranka || !(STRANKY as readonly string[]).includes(stranka) || app.dialog) return
   app.stranka = stranka as Stranka

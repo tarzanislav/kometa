@@ -315,11 +315,15 @@
 
 <div class="stranka">
   <header>
-    <h1>Konverzia</h1>
+    <h1>Konverzia videa</h1>
     <p class="tlmene">
-      Prevedie videá a zvuk do formátu, ktorý prehrá tvoj televízor, mobil či strihový program – jeden súbor aj celé
+      Prevedie videá do formátu, ktorý prehrá tvoj televízor, mobil či strihový program – jeden súbor aj celé
       série v podpriečinkoch. Prekóduje sa len to, čo treba (ostatné sa skopíruje bez zmeny) a obraz kóduje grafická
       karta, ak ju máš. Vie aj zjednotiť hlasitosť zvuku podľa normy EBU R128 – bez prekódovania obrazu.
+    </p>
+    <p class="male tlmene">
+      Hudbu (MP3, FLAC, Opus…) so značkami, obalom a ReplayGain prevedieš v karte
+      <button class="tl tiche odkaz" onclick={() => (app.stranka = 'zvuk')}>Konverzia zvuku</button>.
     </p>
     {#if info && !info.ffmpeg}
       <div class="upozornenie" role="status">

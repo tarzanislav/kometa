@@ -21,6 +21,14 @@ pub trait Prostredie: Send + Sync {
     fn vyber_na_konverziu(&self, priecinky: bool, zaciatok: &str) -> Vec<String> {
         vyber_na_konverziu(priecinky, zaciatok)
     }
+    /// Výber zvukových súborov (alebo priečinkov) na konverziu zvuku. Prázdne = zrušené.
+    fn vyber_zvuk(&self, priecinky: bool, zaciatok: &str) -> Vec<String> {
+        vyber_suborov(&VYBER_ZVUKU, priecinky, zaciatok, "KOMETA_SKUSKA_VYBER")
+    }
+    /// Výber obrázka obalu (JPEG, PNG). Prázdny reťazec = zrušené.
+    fn vyber_obrazok(&self, zaciatok: &str) -> String {
+        vyber_obrazok(zaciatok)
+    }
     /// Otvorí súbor v predvolenej aplikácii (prehľad kurzu v prehliadači).
     fn spusti_subor(&self, subor: &Path) {
         otvor_v_systeme(subor);
@@ -410,16 +418,67 @@ pub fn vyber_priecinok_konverzie(zaciatok: &str) -> String {
     }
 }
 
+/// Čo vyberá dialóg súborov: nadpisy, filter a prípony.
+pub struct Vyber<'a> {
+    pub nadpis_suborov: &'a str,
+    pub nadpis_priecinka: &'a str,
+    pub filter: &'a str,
+    pub pripony: &'a [&'a str],
+    /// viac súborov naraz
+    pub viac: bool,
+}
+
+/// Výber pre Konverziu videa.
+pub const VYBER_VIDEA: Vyber<'static> = Vyber {
+    nadpis_suborov: "Videá a zvuk na konverziu",
+    nadpis_priecinka: "Priečinok s videami na konverziu",
+    filter: "Video a zvuk",
+    pripony: &super::konverzia::PRIPONY,
+    viac: true,
+};
+
+/// Výber pre Konverziu zvuku.
+pub const VYBER_ZVUKU: Vyber<'static> = Vyber {
+    nadpis_suborov: "Zvukové súbory na konverziu",
+    nadpis_priecinka: "Priečinok s hudbou na konverziu",
+    filter: "Zvuk",
+    pripony: &super::zvuk::PRIPONY,
+    viac: true,
+};
+
+/// Výber obrázka obalu.
+pub const VYBER_OBALU: Vyber<'static> = Vyber {
+    nadpis_suborov: "Obrázok obalu",
+    nadpis_priecinka: "Obrázok obalu",
+    filter: "Obrázky JPEG a PNG",
+    pripony: &["jpg", "jpeg", "png"],
+    viac: false,
+};
+
 /// Výber súborov alebo priečinka na konverziu dialógom systému (PowerShell, AppleScript,
 /// zenity/kdialog). Pre skúšky (`KOMETA_SKUSKA_VYBER`) sa cesty prečítajú zo súboru.
 pub fn vyber_na_konverziu(priecinky: bool, zaciatok: &str) -> Vec<String> {
+    vyber_suborov(&VYBER_VIDEA, priecinky, zaciatok, "KOMETA_SKUSKA_VYBER")
+}
+
+/// Výber obrázka obalu. Pre skúšky (`KOMETA_SKUSKA_OBRAZOK`) sa cesta prečíta zo súboru.
+pub fn vyber_obrazok(zaciatok: &str) -> String {
+    vyber_suborov(&VYBER_OBALU, false, zaciatok, "KOMETA_SKUSKA_OBRAZOK")
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
+/// Výber súborov alebo priečinka dialógom systému. `skuska` – premenná prostredia so súborom,
+/// z ktorého skúšky podstrčia vybrané cesty.
+pub fn vyber_suborov(v: &Vyber, priecinky: bool, zaciatok: &str, skuska_env: &str) -> Vec<String> {
     let riadky = |t: String| -> Vec<String> {
         t.lines()
             .map(|r| r.trim().trim_end_matches('/').to_string())
             .filter(|r| !r.is_empty())
             .collect()
     };
-    if let Some(f) = skuska("KOMETA_SKUSKA_VYBER") {
+    if let Some(f) = skuska(skuska_env) {
         return riadky(std::fs::read_to_string(f).unwrap_or_default());
     }
     #[cfg(windows)]
@@ -427,16 +486,22 @@ pub fn vyber_na_konverziu(priecinky: bool, zaciatok: &str) -> Vec<String> {
         let s = if priecinky {
             format!(
                 "Add-Type -AssemblyName System.Windows.Forms;$d=New-Object System.Windows.Forms.FolderBrowserDialog;\
-                 $d.Description='Priečinok s videami na konverziu';$d.UseDescriptionForTitle=$true;$d.SelectedPath={};\
+                 $d.Description='{}';$d.UseDescriptionForTitle=$true;$d.SelectedPath={};\
                  if($d.ShowDialog() -eq 'OK'){{$d.SelectedPath}}",
+                v.nadpis_priecinka,
                 ps_retazec(zaciatok)
             )
         } else {
+            let maska: Vec<String> = v.pripony.iter().map(|p| format!("*.{p}")).collect();
             format!(
                 "Add-Type -AssemblyName System.Windows.Forms;$d=New-Object System.Windows.Forms.OpenFileDialog;\
-                 $d.Multiselect=$true;$d.Title='Videá a zvuk na konverziu';\
-                 $d.Filter='Video a zvuk|*.mkv;*.mp4;*.m4v;*.mov;*.webm;*.avi;*.ts;*.m2ts;*.flv;*.wmv;*.mpg;*.opus;*.ogg;*.m4a;*.mka;*.flac;*.wav;*.mp3|Všetky súbory (*.*)|*.*';\
+                 $d.Multiselect=${};$d.Title='{}';\
+                 $d.Filter='{}|{}|Všetky súbory (*.*)|*.*';\
                  $d.InitialDirectory={};if($d.ShowDialog() -eq 'OK'){{$d.FileNames -join \"`n\"}}",
+                if v.viac { "true" } else { "false" },
+                v.nadpis_suborov,
+                v.filter,
+                maska.join(";"),
                 ps_retazec(zaciatok)
             )
         };
@@ -446,12 +511,21 @@ pub fn vyber_na_konverziu(priecinky: bool, zaciatok: &str) -> Vec<String> {
     {
         let _ = zaciatok;
         let s = if priecinky {
-            "POSIX path of (choose folder with prompt \"Priečinok s videami na konverziu\")"
-                .to_string()
+            format!(
+                "POSIX path of (choose folder with prompt \"{}\")",
+                v.nadpis_priecinka
+            )
+        } else if v.viac {
+            format!(
+                "set f to choose file with prompt \"{}\" with multiple selections allowed\n\
+                 set t to \"\"\nrepeat with x in f\nset t to t & POSIX path of x & linefeed\nend repeat\nreturn t",
+                v.nadpis_suborov
+            )
         } else {
-            "set f to choose file with prompt \"Videá a zvuk na konverziu\" with multiple selections allowed\n\
-             set t to \"\"\nrepeat with x in f\nset t to t & POSIX path of x & linefeed\nend repeat\nreturn t"
-                .to_string()
+            format!(
+                "POSIX path of (choose file with prompt \"{}\")",
+                v.nadpis_suborov
+            )
         };
         riadky(spusti("osascript", &["-e", &s]).unwrap_or_default())
     }
@@ -464,32 +538,27 @@ pub fn vyber_na_konverziu(priecinky: bool, zaciatok: &str) -> Vec<String> {
                 &[
                     "--file-selection",
                     "--directory",
-                    "--title=Priečinok s videami na konverziu",
+                    &format!("--title={}", v.nadpis_priecinka),
                     &format!("--filename={z}"),
                 ],
             )
             .or_else(|| spusti("kdialog", &["--getexistingdirectory", zaciatok]))
         } else {
-            spusti(
-                "zenity",
-                &[
-                    "--file-selection",
-                    "--multiple",
-                    "--separator=\n",
-                    "--title=Videá a zvuk na konverziu",
-                    &format!("--filename={z}"),
-                ],
-            )
-            .or_else(|| {
-                spusti(
-                    "kdialog",
-                    &[
-                        "--getopenfilename",
-                        zaciatok,
-                        "--multiple",
-                        "--separate-output",
-                    ],
-                )
+            let maska: Vec<String> = v.pripony.iter().map(|p| format!("*.{p}")).collect();
+            let filter = format!("--file-filter={} | {}", v.filter, maska.join(" "));
+            let mut a = vec!["--file-selection", "--separator=\n"];
+            if v.viac {
+                a.push("--multiple");
+            }
+            let nadpis = format!("--title={}", v.nadpis_suborov);
+            let meno = format!("--filename={z}");
+            a.extend([nadpis.as_str(), meno.as_str(), filter.as_str()]);
+            spusti("zenity", &a).or_else(|| {
+                let mut k = vec!["--getopenfilename", zaciatok];
+                if v.viac {
+                    k.extend(["--multiple", "--separate-output"]);
+                }
+                spusti("kdialog", &k)
             })
         };
         riadky(vyber.unwrap_or_default())

@@ -1229,7 +1229,7 @@ pub async fn zmaz_stiahnute(v: &Arc<Vnutro>, ids: Option<&[String]>) -> Value {
         let f = v.fronta.lock().unwrap();
         f.polozky
             .iter()
-            .filter(|p| ids.map_or(true, |ids| ids.contains(&p.id)))
+            .filter(|p| ids.is_none_or(|ids| ids.contains(&p.id)))
             // položku, ktorej súbor sa nepodarilo presunúť, nechať – nech sa dá skúsiť znova
             .filter(|p| {
                 p.stav != Stav::Hotovo

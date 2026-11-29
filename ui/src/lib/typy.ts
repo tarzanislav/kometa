@@ -206,6 +206,83 @@ export interface HlasitostStopy {
   bez_zmeny: 'sedí' | 'ticho' | null
 }
 
+/** Značky skladby (Konverzia zvuku). */
+export interface Znacky {
+  interpret: string
+  interpret_albumu: string
+  album: string
+  /** rok vydania (prípadne celý dátum) */
+  rok: string
+  zaner: string
+  cislo: number | null
+  /** počet skladieb albumu */
+  skladieb: number | null
+  disk: number | null
+  diskov: number | null
+  nazov: string
+}
+
+/** Zvukový súbor na konverziu. */
+export interface SuborZvuku {
+  cesta: string
+  koren: string
+  nazov: string
+  /** priečinok voči vybranému priečinku */
+  priecinok: string
+  velkost: number
+  trvanie?: number | null
+  /** „FLAC 44,1 kHz 16 bit“ */
+  format?: string
+  kodek?: string
+  znacky?: Znacky
+  /** odkiaľ je obal: zo súboru, z priečinka (cover.jpg…), alebo žiadny */
+  obal?: 'subor' | 'priecinok' | null
+  /** ReplayGain, ktorý súbor už má (dB) */
+  replaygain?: { skladba: number | null; album: number | null } | null
+  chyba?: string
+}
+
+/** Čo sa so zvukovým súborom stane a kam pôjde. */
+export interface PlanZvuku {
+  cesta: string
+  /** cesta výsledku voči priečinku, kam sa ukladá */
+  ciel?: string
+  ciel_cesta?: string
+  postup?: 'kopia' | 'premux' | 'prekodovat'
+  popis?: string
+  chyba?: string
+}
+
+/** Hlasitosť hotovej skladby (ReplayGain alebo úprava EBU R128). */
+export interface PrehladHlasitosti {
+  pred: number | null
+  po: number | null
+  /** hlasitosť albumu – presná brána nad celým albumom */
+  album: number | null
+  zisk_skladby: number | null
+  zisk_albumu: number | null
+  spicka: number | null
+  obmedzenie: number
+  znizeny: boolean
+  bez_zmeny: 'sedí' | 'ticho' | null
+}
+
+export interface UlohaZvuku {
+  id: string
+  stav: 'caka' | 'bezi' | 'hotovo' | 'chyba' | 'zrusene'
+  podiel: number
+  rychlost: number | null
+  text: string
+  nazov: string
+  zdroj: string
+  ciel: string | null
+  velkost_pred: number
+  velkost_po: number | null
+  trvalo: number | null
+  postup: 'kopia' | 'premux' | 'prekodovat' | null
+  hlasitost: PrehladHlasitosti | null
+}
+
 /** Odkaz v textovom súbore s materiálmi (napr. zdieľaný priečinok). */
 export interface OdkazMaterialu {
   subor: string
@@ -255,6 +332,8 @@ export interface Stav {
   prehliadac_materialy?: string
   /** konverzia videí a zvuku */
   konverzia?: { ulohy: UlohaKonverzie[]; akcelerator: string | null }
+  /** konverzia zvuku */
+  zvuk?: { ulohy: UlohaZvuku[] }
   graf: number[]
   jazyky: StavJazykov
   ucty: Record<string, StavUctu>

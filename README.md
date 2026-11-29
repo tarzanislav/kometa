@@ -23,7 +23,8 @@ YouTube · Vimeo (aj vložené) · Facebook · Instagram · TikTok (bez vodoznak
 - **Front sťahovania**: viac súborov naraz, pauza a pokračovanie, front ostane uložený aj po reštarte.
 - **Jazykové stopy z YouTube**: z videí s preloženým zvukom stiahne vybrané jazyky a spojí ich s videom do jedného `.mkv` alebo `.mp4`. Predvolené poradie je CZ, SK, EN, PL, HU, RU (zmeníš ho ťahaním) a pôvodná stopa ide na koniec. Pri každom jazyku zvolíš AAC, Opus alebo oboje; stopy idú po jazykoch – CZ (AAC), CZ (Opus), SK (AAC)… Jazyky zvolíš aj pre celý playlist či kanál naraz.
 - **Titulky, kapitoly, údaje o videu a obrázok priamo v súbore** – v MKV aj v MP4, vlastným kódom bez FFmpeg. Titulky ku každému jazyku zvuku, kapitoly z YouTube, názov, autor, dátum, odkaz a popis videa, náhľad ako obrázok súboru; dabing a pôvodný jazyk sú označené (prehrávače a Jellyfin to ukážu).
-- **Konverzia videí a zvuku:** jeden súbor aj celé série v podpriečinkoch – napr. AV1 alebo VP9 → H.264, Opus → AAC, do MP4 pre TV a mobil alebo menšieho HEVC. Prekóduje sa len to, čo treba, obraz kóduje grafická karta (NVIDIA, Intel, AMD, Apple), ak ju máš. Výsledky idú do vlastného priečinka pre konverzie (oddelene od stiahnutých súborov) s rovnakou štruktúrou priečinkov ako zdroj.
+- **Konverzia videa:** jeden súbor aj celé série v podpriečinkoch – napr. AV1 alebo VP9 → H.264, Opus → AAC, do MP4 pre TV a mobil alebo menšieho HEVC. Prekóduje sa len to, čo treba, obraz kóduje grafická karta (NVIDIA, Intel, AMD, Apple), ak ju máš. Výsledky idú do vlastného priečinka pre konverzie (oddelene od stiahnutých súborov) s rovnakou štruktúrou priečinkov ako zdroj.
+- **Konverzia zvuku:** hudba do MP3 (LAME VBR aj CBR), AAC, Opus, Ogg Vorbis, WMA, FLAC, ALAC a WAV – celé albumy, viac súborov naraz. Značky a obal sa zachovajú a dajú sa upraviť (aj hromadne, z názvu súboru, obal z priečinka), súbory sa roztriedia podľa vzoru `{interpret}/{album} ({rok})/{cislo} - {nazov}`. Hlasitosť cez **ReplayGain 2.0** (len značky, skladba aj album) alebo skutočnou úpravou podľa EBU R128; album sa meria presne podľa normy nad celým albumom. Čo už je v cieľovom formáte, sa neprekóduje.
 - **Rovnaká hlasitosť zvuku (EBU R128):** tiché dialógy, hlasné efekty aj rozdiely medzi dielmi seriálu sa vyrovnajú – zvuk sa celý zmeria a v dvoch prechodoch presne upraví na −16 LUFS (TV a mobil) alebo −23 LUFS (vysielanie), špičky pod −1 dBTP. Voliteľne zjemnenie dynamiky na nočné pozeranie. Obraz sa pri tom neprekóduje.
 - **Automatická aktualizácia:** nová verzia sa stiahne z GitHubu, overí kontrolným súčtom a nainštaluje, keď potvrdíš – inak sama pri ďalšom spustení.
 - Formáty: najlepšia kvalita, **Full HD 1080p presne** (keď ho video nemá, najbližšia kvalita), MP4 pre TV a mobil, najviac 1080p alebo 720p, MP3, zvuk v pôvodnej kvalite.
@@ -151,8 +152,8 @@ Pre kurzy, na ktoré si prihlásený:
 
 Prihlásenie (cookies) sa vezme z okna prehliadača, drží sa len v pamäti a pošle sa iba stránke kurzu – nie vloženým prehrávačom iných služieb. Okno prehliadača nemá žiadny prístup k jadru Komety. Video chránené DRM Kometa nestiahne a pri lekcii to napíše.
 
-### Konverzia
-Karta *Konverzia* prevedie videá a zvuk do formátu, ktorý prehrá tvoj televízor, mobil či strihový program. Potrebuje FFmpeg (doinštaluje sa tlačidlom v karte, v macOS cez Homebrew).
+### Konverzia videa
+Karta *Konverzia videa* (do verzie 2.0.6 *Konverzia*) prevedie videá do formátu, ktorý prehrá tvoj televízor, mobil či strihový program. Potrebuje FFmpeg (doinštaluje sa tlačidlom v karte, v macOS cez Homebrew).
 
 1. **Pridať súbory…** alebo **Pridať priečinok…** (s voľbou *aj podpriečinky* – celá séria naraz), prípadne vlož cestu. Kometa pri každom súbore ukáže obraz a zvuk (napr. `AV1 1920×1080 10-bit · Opus 5.1`) a čo sa s ním stane. Súbor, ktorý už vyhovuje, preskočí.
 2. Vyber, na čo konvertovať:
@@ -174,6 +175,21 @@ Karta *Konverzia* prevedie videá a zvuk do formátu, ktorý prehrá tvoj telev�
 
 **Prečo je to rýchle:** prekóduje sa len to, čo treba – keď vadí len zvuk, obraz sa skopíruje bez zmeny a konverzia trvá sekundy. Obraz kóduje grafická karta (NVIDIA NVENC, Intel Quick Sync, AMD AMF, Apple VideoToolbox), ktorú Kometa sama nájde a vyskúša; bez nej procesor rýchlym nastavením s pevnou kvalitou. Keď grafická karta súbor nezvládne, Kometa ho prekóduje procesorom. Hotový súbor sa skontroluje (dĺžka a stopy) – až potom môže originál ísť do Koša. Súbory sa konvertujú po jednom, s priebehom, rýchlosťou a odhadom času; konverziu môžeš zrušiť.
 
+### Konverzia zvuku
+Karta *Konverzia zvuku* prevedie hudbu a iné zvukové súbory (MP3, M4A, FLAC, Opus, Ogg, WAV, WMA, AIFF, APE, WavPack…) do iného formátu. Potrebuje FFmpeg ako konverzia videa.
+
+1. **Pridať súbory…**, **Pridať priečinok…** (aj s podpriečinkami – celá zbierka naraz) alebo vlož cestu. Pri každom súbore vidno formát (`FLAC 44,1 kHz 16 bit · 4:12`), značky, obal a kam pôjde výsledok.
+   - **Značky** jednej skladby upravíš ceruzkou, celý výber naraz v časti *Značky a obal vybraných*: interpret, interpret albumu, album, rok, žáner, disk; **Očíslovať podľa poradia**; **značky z názvu súboru** podľa vzoru (`{cislo} - {interpret} - {nazov}`, s lomkou aj z priečinkov).
+   - **Obal** ostane zo súboru; keď ho súbor nemá, vezme sa `cover.jpg`, `folder.jpg` alebo `front.jpg` z priečinka. Dá sa vybrať iný obrázok alebo obal odstrániť.
+   - **Uložiť značky do originálov** zapíše úpravy priamo do pôvodných súborov bez prevodu – až po výslovnom potvrdení.
+2. **Formát a kvalita:** MP3 (LAME VBR V0 – V9, predvolene V2 ≈ 190 kb/s, alebo CBR 128 – 320 kb/s), AAC v M4A, Opus (predvolene 128 kb/s), Ogg Vorbis, WMA, a bezstratovo FLAC (úroveň 0 – 8), ALAC a WAV (16/24 bit). Pri každom je odporúčaná kvalita s vysvetlením; v rozšírených voľbách vzorkovacia frekvencia, kanály a bitová hĺbka (pri znížení s ditheringom). Súbor, ktorý už je v cieľovom formáte a zvuk netreba meniť, sa neprekóduje – skopíruje sa a zmenia sa len značky.
+3. **Pomenovanie:** *Ako zdroj* (mená a priečinky ostanú), alebo *Podľa značiek* so vzorom, napríklad `{interpret}/{album} ({rok})/{cislo} - {nazov}`, s ukážkou výsledku. Zástupné mená: `{interpret}`, `{interpret_albumu}`, `{album}`, `{rok}`, `{zaner}`, `{cislo}`, `{disk}`, `{nazov}`, `{subor}`. Chýbajúca značka dostane náhradu, znaky a mená zakázané vo Windows sa ošetria, rovnaké mená dostanú číslo; voliteľne bez diakritiky (autorádiá). Výsledky idú do priečinka pre konverzie (ako pri videu) alebo vedľa originálu, voliteľne aj s `cover.jpg`.
+4. **Hlasitosť:**
+   - **ReplayGain** – zvuk sa nemení, zapíšu sa značky pre skladbu aj album (voči −18 LUFS, so skutočnou špičkou). Do Opus podľa normy `R128_TRACK_GAIN`/`R128_ALBUM_GAIN` voči −23 LUFS. Funguje v prehrávačoch, ktoré ReplayGain poznajú (foobar2000, VLC, Kodi…).
+   - **Upraviť zvuk (EBU R128)** – hlasitosť sa naozaj zmení, hrá rovnako všade, aj v aute; cieľ −14, −16, −18, −23 LUFS alebo vlastný, po skladbách alebo po albumoch. Hotový súbor sa premeria.
+   - **Album** sa meria presne: brána normy nad všetkými 400 ms úsekmi celého albumu, nie priemer skladieb. Album Kometa spozná podľa značiek album a interpret albumu, inak podľa priečinka.
+5. **Konvertovať** – viac súborov naraz (podľa počtu jadier, najviac 8), s priebehom a zrušením. Hotový súbor sa skontroluje (dĺžka, celé dekódovanie, značky, pri úprave hlasitosť); až potom môže originál ísť do Koša.
+
 ### Účty
 - **Webshare / Fastshare / Datoid:** zadaj meno (pri Datoide e-mail) a heslo a klikni na **Prihlásiť**. Heslo sa uloží do systémovej kľúčenky (vo Windows *Správca poverení*), nikam inam sa neposiela. Na rýchle sťahovanie treba **VIP (Webshare)** alebo **kredit (Fastshare, Datoid)**. Kometa neobchádza obmedzenia bezplatných účtov.
 - **Stránky po prihlásení** (Instagram, Facebook, platené kurzy, súkromné Vimeo): prihlás sa v prehliadači a tu ho vyber – Kometa použije jeho prihlásenie (cookies) pri sťahovaní aj pri prehľadávaní stránok. Cookies sa použijú len vtedy, keď stránka prihlásenie naozaj žiada (najprv sa skúsi bez nich). Najspoľahlivejší je **Firefox**; Chrome a Edge treba pri sťahovaní zavrieť.
@@ -184,7 +200,7 @@ Karta *Konverzia* prevedie videá a zvuk do formátu, ktorý prehrá tvoj telev�
 - **Zvuk vo videách z YouTube** (AAC + Opus, len AAC, len Opus) a **pokračovanie nedokončených sťahovaní po spustení**.
 - **Do stiahnutého videa vložiť:** údaje o videu, kapitoly, obrázok videa (každé sa dá vypnúť).
 - **Aktualizácie:** automaticky (predvolene zapnuté) a **Skontrolovať teraz**.
-- **Priečinok na sťahovanie.** (Konverzie majú vlastný priečinok – nastavíš ho v karte *Konverzia*.)
+- **Priečinok na sťahovanie.** (Konverzie majú vlastný priečinok – nastavíš ho v karte *Konverzia videa* alebo *Konverzia zvuku*.)
 - **Pomocníci:** **yt-dlp** a **Deno** (JavaScript, ktorý yt-dlp potrebuje na YouTube) si Kometa doinštaluje sama chvíľu po prvom spustení a raz denne skontroluje, či nie je nový yt-dlp (Deno pri novej hlavnej verzii) – z oficiálnych vydaní, overené kontrolným súčtom. Nepoužíva tie zo systému, takže nič netreba inštalovať zvlášť. FFmpeg (len MP3) sa dá doinštalovať jedným klikom. FFmpeg sa stiahne zo zostavení [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) (Windows, Linux) a pred použitím sa overí kontrolný súčet; v macOS ho nainštaluješ cez Homebrew (`brew install ffmpeg`).
 
 ## Ako funguje pokračovanie sťahovania
