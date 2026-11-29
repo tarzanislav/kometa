@@ -7,6 +7,7 @@ pub mod aktualizacie;
 pub mod archivy;
 pub mod doplnky;
 pub mod fronta;
+pub mod hlasitost;
 pub mod jazyky;
 pub mod konverzia;
 pub mod kurzy;
@@ -87,6 +88,8 @@ pub const METODY: &[&str] = &[
     "konverzia_spustit",
     "konverzia_zrusit",
     "konverzia_vycistit",
+    "konverzia_priecinok_vybrat",
+    "konverzia_priecinok_otvorit",
     "subory_na_zmazanie",
     "zmazat_subory",
     "pozastavit_vsetko",
@@ -148,6 +151,8 @@ pub struct Vnutro {
     pub aktualizacia: Mutex<aktualizacie::StavAktualizacie>,
     /// konverzia videí a zvuku (FFmpeg)
     pub konverzia: Mutex<konverzia::Konverzie>,
+    /// karta, ktorú má okno ukázať (po kliknutí na oznámenie) – okno si ju vezme pri ďalšom stave
+    ukaz_stranku: Mutex<Option<String>>,
     rt: tokio::runtime::Handle,
     /// prostredie okna pre UI: "aplikacia" (Tauri) alebo "prehliadac"
     pub okno: &'static str,
@@ -190,6 +195,16 @@ impl Vnutro {
             }
         }
         f.uloz(true);
+    }
+
+    /// Priečinok pre konverzie (vlastný, inak predvolený) – nezávislý od priečinka na sťahovanie.
+    pub fn priecinok_konverzie(&self) -> PathBuf {
+        let p = self.nastavenia.lock().unwrap().text("konverzia_priecinok");
+        if p.trim().is_empty() {
+            nastavenia::predvolene_konverzie()
+        } else {
+            PathBuf::from(p.trim())
+        }
     }
 
     fn priecinok_vystupu(&self) -> String {
@@ -270,6 +285,7 @@ impl Sluzba {
             prihlasenia: Mutex::new(vec![]),
             kurz_aktivny: Mutex::new(None),
             konverzia: Mutex::new(Default::default()),
+            ukaz_stranku: Mutex::new(None),
             z_prehliadaca: Mutex::new(Default::default()),
             aktualizacia: Mutex::new(aktualizacie::StavAktualizacie::default()),
             rt,
@@ -306,6 +322,12 @@ impl Sluzba {
     }
 
     /// Pri zatváraní: zastaví sťahovania tak, aby sa pri ďalšom spustení pokračovalo.
+    /// Okno sa má ukázať na karte `stranka` (klik na oznámenie): „schranka“, „stahovanie“…
+    /// Okno kartu prepne pri najbližšom stave.
+    pub fn ukaz_stranku(&self, stranka: &str) {
+        *self.v.ukaz_stranku.lock().unwrap() = Some(stranka.to_string());
+    }
+
     /// Priečinok MATERIALY práve otvoreného kurzu – sem sa ukladá, čo sa stiahne v prehliadači
     /// kurzov (bez otvoreného kurzu `KURZY/Z prehliadača kurzov/MATERIALY`).
     pub fn priecinok_z_prehliadaca(&self) -> PathBuf {
@@ -614,6 +636,7 @@ impl Sluzba {
                 }
                 json!({
                     "ffmpeg": ff.is_some(),
+                    "priecinok": v.priecinok_konverzie(),
                     "ffmpeg_doinstalovatelny": nastroje::ffmpeg_doinstalovatelny(),
                     "akcelerator": akc.map(|a| a.nazov),
                     "graficka": akc.map(|a| a.druh != "procesor"),
@@ -657,6 +680,22 @@ impl Sluzba {
             }
             "konverzia_vycistit" => {
                 konverzia::vycisti(v);
+                Value::Null
+            }
+            "konverzia_priecinok_vybrat" => {
+                let start = v.priecinok_konverzie().to_string_lossy().into_owned();
+                let cesta = self.blokujuco(move |v| v.prostredie.vyber_priecinok_konverzie(&start)).await;
+                if !cesta.is_empty() {
+                    let mut z = Map::new();
+                    z.insert("konverzia_priecinok".into(), json!(cesta));
+                    v.nastavenia.lock().unwrap().zmen(&z);
+                }
+                json!(v.priecinok_konverzie())
+            }
+            "konverzia_priecinok_otvorit" => {
+                let p = v.priecinok_konverzie();
+                std::fs::create_dir_all(&p).map_err(|e| chyba(format!("Priečinok sa nedá vytvoriť: {e}")))?;
+                self.blokujuco(move |v| v.prostredie.otvor(&p, None)).await;
                 Value::Null
             }
             "kurz_prehlad_otvorit" => {
@@ -1018,6 +1057,7 @@ impl Sluzba {
             },
             "zaznam": self.v.zaznam.lock().unwrap().iter().rev().take(40).rev().cloned().collect::<Vec<_>>(),
             "zachytene": strazca::stav(&self.v),
+            "ukaz_stranku": self.v.ukaz_stranku.lock().unwrap().take(),
             "prehliadac": self.v.prostredie.prehliadac_stranka().map(|(adresa, titulok)| json!({"adresa": adresa, "titulok": titulok})),
         })
     }

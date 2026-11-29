@@ -11,6 +11,7 @@ a – ak je nainštalovaný Playwright – aj rozhranie v Chromiu.
 import hashlib
 import http.server
 import json
+import math
 import re
 import os
 import shutil
@@ -842,7 +843,9 @@ def strazca(out: Path):
     print("Strážca schránky")
     schr = D / "schranka.txt"
     schr.write_text("https://youtu.be/uL9-e9OlLfw – bolo tu pred zapnutím", encoding="utf-8")
-    o = Okno(D / "cfg-strazca", KOMETA_SKUSKA_SCHRANKA=str(schr), KOMETA_OEMBED_ZAKLAD=BASE + "/oembed")
+    oznamenia = D / "oznamenia.txt"
+    o = Okno(D / "cfg-strazca", KOMETA_SKUSKA_SCHRANKA=str(schr), KOMETA_OEMBED_ZAKLAD=BASE + "/oembed",
+             KOMETA_SKUSKA_OZNAMENIA=str(oznamenia))
     try:
         skontroluj("strážca: aplikácia ho ponúka", o.data("init")["funkcie"]["strazca"] is True)
         o.data("ulozit_nastavenia", {"strazca": True, "outdir": str(out)})
@@ -854,6 +857,9 @@ def strazca(out: Path):
         z = {x["zdroj"]: x for x in s["zachytene"]}
         skontroluj("zachytí YouTube (s názvom) a Webshare, článok nie", set(z) == {"YouTube", "Webshare"}
                    and z["YouTube"]["nazov"] == "Pieseň o kométe" and z["Webshare"]["ulozisko"], s["zachytene"])
+        oz = oznamenia.read_text(encoding="utf-8").splitlines() if oznamenia.exists() else []
+        skontroluj("oznámenie o zachytených odkazoch – klik naň ukáže kartu Zo schránky",
+                   oz == ["Kometa – zo schránky\tZachytené odkazy: 2\tschranka"], oz)
         schr.write_text("iný text", encoding="utf-8")
         time.sleep(1.5)
         schr.write_text("pozri https://youtu.be/dQw4w9WgXcQ znova", encoding="utf-8")
@@ -889,6 +895,9 @@ def strazca(out: Path):
         s = o.cakaj(lambda s: polozka(s, ua) is not None and s["zachytene"], 15)
         skontroluj("„hneď stiahnuť“: video rovno do frontu, playlist čaká na výber",
                    polozka(s, ua) is not None and [x["kolekcia"] for x in s["zachytene"]] == [True], s["zachytene"])
+        oz = oznamenia.read_text(encoding="utf-8").splitlines()
+        skontroluj("oznámenie pri „hneď stiahnuť“ – klik naň ukáže kartu Sťahovanie",
+                   f"Kometa – zo schránky\tSťahujem: {ua}\tstahovanie" in oz, oz)
     finally:
         o.zatvor()
     o2 = Okno(D / "cfg-strazca", KOMETA_SKUSKA_SCHRANKA=str(schr))
@@ -1285,12 +1294,21 @@ def konverzia(out: Path):
     info = priprav_media_konverzie(d)
     vyber = D / "vyber.txt"
     vyber.write_text(str(d / "Seriál") + "\n", encoding="utf-8")
+    konverzie = D / "Moje konverzie"
+    vyber_priecinka = D / "vyber-priecinka.txt"
+    vyber_priecinka.write_text(str(konverzie) + "\n", encoding="utf-8")
     o = Okno(D / "cfg-konverzia", KOMETA_FFMPEG=shutil.which("ffmpeg"), KOMETA_SKUSKA_VYBER=str(vyber),
-             XDG_DATA_HOME=str(D / "xdg"))
+             KOMETA_SKUSKA_PRIECINOK=str(vyber_priecinka), XDG_DATA_HOME=str(D / "xdg"))
     try:
         o.data("ulozit_nastavenia", {"outdir": str(out)})
         i = o.data("konverzia_info")
         skontroluj("konverzia: FFmpeg nájdený", i["ffmpeg"], i)
+        skontroluj("konverzia: predvolený priečinok pre konverzie je oddelený od stiahnutých súborov",
+                   i["priecinok"].endswith("Kometa konverzie") and not i["priecinok"].startswith(str(out)), i)
+        skontroluj("konverzia: vlastný priečinok pre konverzie sa vyberie a zapamätá",
+                   o.data("konverzia_priecinok_vybrat") == str(konverzie)
+                   and o.data("konverzia_info")["priecinok"] == str(konverzie)
+                   and o.data("init")["nastavenia"]["konverzia_priecinok"] == str(konverzie))
         cesty = o.data("konverzia_vybrat", True)
         skontroluj("konverzia: výber priečinka", cesty == [str(d / "Seriál")], cesty)
         r = o.data("konverzia_nacitaj", cesty, True, {"profil": "tv"})
@@ -1324,7 +1342,10 @@ def konverzia(out: Path):
         ulohy = {u["nazov"]: u for u in s["konverzia"]["ulohy"]}
         skontroluj("konverzia: všetky hotové", all(u["stav"] == "hotovo" for u in ulohy.values()),
                    [(u["nazov"], u["stav"], u["text"]) for u in ulohy.values()])
-        k = out / "KONVERZIA" / "Seriál"
+        k = konverzie / "Seriál"
+        skontroluj("konverzia: výsledky v priečinku pre konverzie s rovnakou štruktúrou ako zdroj, nie medzi stiahnutými",
+                   (k / "S01" / "E01.mp4").is_file() and (k / "pesnicka.m4a").is_file()
+                   and not (out / "KONVERZIA").exists(), sorted(str(x) for x in konverzie.rglob("*")))
         st1, dl1 = ffprobe_stopy(k / "S01" / "E01.mp4")
         skontroluj(f"konverzia: {info['obraz']} + Opus 5.1 + SRT → MP4 s H.264, AAC a titulkami, rovnaká dĺžka",
                    st1 == [("video", "h264"), ("audio", "aac"), ("subtitle", "mov_text")] and abs(dl1 - 3) < 0.3, (st1, dl1))
@@ -1362,16 +1383,196 @@ def konverzia(out: Path):
                    u["stav"] == "zrusene" and not zvysky, (u, zvysky))
         o.data("konverzia_vycistit")
         skontroluj("konverzia: vyčistenie skončených", o.data("stav")["konverzia"]["ulohy"] == [])
-        konverzia_rozhranie(o, d)
+        konverzia_rozhranie(o, d, konverzie)
     finally:
         o.zatvor()
 
 
-def konverzia_rozhranie(o: Okno, d: Path):
+def zmeraj_hlasitost(subor: Path, stopa: str = "a:0") -> dict:
+    """Hlasitosť stopy podľa EBU R128 (I, LRA, skutočná špička) – nezávisle od Komety."""
+    r = subprocess.run([FF, "-hide_banner", "-nostdin", "-nostats", "-vn", "-sn", "-dn", "-i", str(subor),
+                        "-filter_complex", f"[0:{stopa}]ebur128=peak=true:framelog=quiet[x]", "-map", "[x]",
+                        "-f", "null", "-"], capture_output=True, text=True)
+    m = {}
+    for riadok in r.stderr.split("Summary:")[-1].splitlines():
+        for k, kluc in (("I:", "i"), ("LRA:", "lra"), ("Peak:", "tp")):
+            if riadok.strip().startswith(k):
+                m[kluc] = float(riadok.split()[1])
+    return m
+
+
+def md5_obrazu(subor: Path) -> str:
+    """Odtlačok obrazu bez dekódovania – rovnaký len pri bitovo rovnakom obraze."""
+    r = subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-i", str(subor), "-map", "0:v:0", "-c", "copy",
+                        "-f", "md5", "-"], capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def priprav_media_hlasitosti(d: Path) -> None:
+    """Skúšobné súbory s nevyváženým zvukom: tichý a hlasný diel (AC-3 5.1 + AAC), film s veľkou
+    dynamikou, súbor so správnou hlasitosťou a dva diely na spoločnú úpravu."""
+    (d / "Seriál").mkdir(parents=True, exist_ok=True)
+    (d / "Album").mkdir(parents=True, exist_ok=True)
+
+    def ff_run(*a):
+        subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", *a], check=True)
+
+    def diel(cesta: Path, dabing: float, original: float, vybuch: float, sekund: int = 8):
+        # dabing: „dialóg“ s krátkymi „výbuchmi“ v 5.1 (najviac v strede); originál stereo
+        ff_run("-f", "lavfi", "-i", f"testsrc2=s=320x240:r=25:d={sekund}",
+               "-f", "lavfi", "-i", f"anoisesrc=d={sekund}:c=pink:r=48000:a={dabing}:s=5",
+               "-f", "lavfi", "-i", f"anoisesrc=d={sekund}:c=pink:r=48000:a={original}:s=9",
+               "-filter_complex",
+               f"[1]volume='if(lt(mod(t,4),0.08),{vybuch},1)':eval=frame,"
+               "pan=5.1(side)|FL=0.5*c0|FR=0.5*c0|FC=c0|LFE=0.3*c0|SL=0.3*c0|SR=0.3*c0[a];"
+               "[2]pan=stereo|c0=c0|c1=c0[b]",
+               "-map", "0:v", "-map", "[a]", "-map", "[b]", "-c:v", "libx264", "-preset", "ultrafast",
+               "-pix_fmt", "yuv420p", "-c:a:0", "ac3", "-b:a:0", "448k", "-c:a:1", "aac", "-b:a:1", "160k",
+               "-metadata:s:a:0", "language=slk", "-metadata:s:a:1", "language=eng", str(cesta))
+
+    diel(d / "Seriál" / "E01.mkv", 0.1, 0.5, 5)  # tichý dabing (≈ −31 LUFS) s výbuchmi, originál ≈ −18
+    diel(d / "Seriál" / "E02.mkv", 0.25, 0.06, 4)  # hlasnejší dabing (≈ −23), tichý originál (≈ −36)
+    # už správna hlasitosť: sínus 1 kHz v oboch kanáloch s amplitúdou na −16 LUFS
+    ff_run("-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=6",
+           "-f", "lavfi", "-i", "aevalsrc=0.1588*sin(2*PI*1000*t)|0.1588*sin(2*PI*1000*t):s=48000:d=6",
+           "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k",
+           str(d / "Seriál" / "hotovy.mp4"))
+    # film s veľkou dynamikou na nočné pozeranie (tiché dialógy, hlasná akcia)
+    ff_run("-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=24",
+           "-f", "lavfi", "-i", "anoisesrc=d=24:c=pink:r=48000:a=0.03:s=3",
+           "-filter_complex", "[1]volume='if(lt(mod(t,12),4),8,1)*(0.6+0.4*sin(2*PI*3*t))':eval=frame,"
+           "aformat=channel_layouts=stereo[a]",
+           "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+           "-c:a", "aac", "-b:a", "192k", str(d / "noc.mkv"))
+    # dva diely na spoločnú úpravu (ako album): tichší a o 8 dB hlasnejší
+    for meno, hlas in (("A.mka", 0.1), ("B.mka", 0.25)):
+        ff_run("-f", "lavfi", "-i", f"anoisesrc=d=8:c=pink:r=48000:a={hlas}:s=4",
+               "-af", "pan=stereo|c0=c0|c1=c0", "-c:a", "flac", str(d / "Album" / meno))
+    # dlhý súbor na zrušenie počas merania
+    ff_run("-f", "lavfi", "-i", "anoisesrc=d=900:c=pink:r=48000:a=0.05:s=2",
+           "-af", "pan=5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0", "-c:a", "flac", "-compression_level", "0",
+           str(d / "dlhy.mka"))
+
+
+def konverzia_hlasitost(out: Path):
+    print("Konverzia: hlasitosť zvuku (EBU R128)")
+    if not FF or not FP:
+        print("  FFmpeg nie je nainštalovaný – preskakujem")
+        return
+    d = D / "hlasitost"
+    priprav_media_hlasitosti(d)
+    o = Okno(D / "cfg-hlasitost", KOMETA_FFMPEG=FF, XDG_DATA_HOME=str(D / "xdg-hlasitost"))
+    konverzie = D / "konverzie-hlasitost"
+
+    def dokoncene(sekund=180):
+        return o.cakaj(lambda s: all(u["stav"] not in ("caka", "bezi") for u in s["konverzia"]["ulohy"]), sekund)
+
+    def uloha(s, nazov):
+        return next(u for u in s["konverzia"]["ulohy"] if u["nazov"] == nazov)
+
+    try:
+        o.data("ulozit_nastavenia", {"outdir": str(out), "konverzia_priecinok": str(konverzie)})
+        seria = d / "Seriál"
+        volby = {"profil": "hlasitost", "hlasitost": -16}
+        r = o.data("konverzia_nacitaj", [str(seria)], True, volby)
+        po = {x["nazov"]: x for x in r["subory"]}
+        e1 = po["E01.mkv"]
+        skontroluj("hlasitosť: plán – obraz sa neprekóduje, AC-3 ostane AC-3, AAC ostane AAC, MKV ostane MKV",
+                   not e1["prekodovat_obraz"] and e1["hlasitost"] and e1["ciel"] == "E01 (konverzia).mkv"
+                   and "zvuk AC-3 5.1 (slk) → hlasitosť −16 LUFS, AC-3 448 kb/s" in e1["plan"]
+                   and any(x.startswith("zvuk AAC 2.0 (eng) → hlasitosť −16 LUFS, AAC") for x in e1["plan"])
+                   and any(x.startswith("obraz H.264") and x.endswith("bez zmeny") for x in e1["plan"]), e1)
+        pred = {n: (zmeraj_hlasitost(seria / n, "a:0"), zmeraj_hlasitost(seria / n, "a:1")) for n in ("E01.mkv", "E02.mkv")}
+        skontroluj("hlasitosť: skúšobné diely sú nevyvážené (tichý dabing, rozdiel medzi dielmi)",
+                   pred["E01.mkv"][0]["i"] < -30 and pred["E01.mkv"][1]["i"] > -20
+                   and pred["E02.mkv"][0]["i"] > -26 and pred["E02.mkv"][1]["i"] < -30, pred)
+        hotovy = zmeraj_hlasitost(seria / "hotovy.mp4")
+        vybrane = [{"cesta": po[n]["cesta"], "koren": po[n]["koren"]} for n in ("E01.mkv", "E02.mkv", "hotovy.mp4")]
+        skontroluj("hlasitosť: tri súbory v poradí", o.data("konverzia_spustit", vybrane, volby) == 3)
+        faza = set()
+
+        def sleduj(s):
+            for u in s["konverzia"]["ulohy"]:
+                if u["stav"] == "bezi":
+                    faza.add(u["text"])
+            return all(u["stav"] not in ("caka", "bezi") for u in s["konverzia"]["ulohy"])
+        s = o.cakaj(sleduj, 240)
+        u1, u2, u3 = uloha(s, "E01.mkv"), uloha(s, "E02.mkv"), uloha(s, "hotovy.mp4")
+        skontroluj("hlasitosť: oba diely hotové, súbor so správnou hlasitosťou netreba meniť",
+                   u1["stav"] == "hotovo" and u2["stav"] == "hotovo" and u3["stav"] == "preskocene"
+                   and "Hlasitosť už sedí" in u3["text"] and abs(hotovy["i"] + 16) < 0.5,
+                   [(u["nazov"], u["stav"], u["text"]) for u in (u1, u2, u3)] + [hotovy])
+        skontroluj("hlasitosť: priebeh ukazuje meranie, doladenie aj kontrolu výsledku",
+                   {"Meriam hlasitosť…", "Konvertujem…", "Kontrolujem hlasitosť výsledku…"} <= faza, faza)
+        for n, u in (("E01", u1), ("E02", u2)):
+            vysl = seria / f"{n} (konverzia).mkv"
+            st, dl = ffprobe_stopy(vysl)
+            sk, en = zmeraj_hlasitost(vysl, "a:0"), zmeraj_hlasitost(vysl, "a:1")
+            skontroluj(f"hlasitosť {n}: obe stopy na −16 LUFS (±1 LU), špičky pod −1 dBTP, kodeky a dĺžka ostali",
+                       sk and en and abs(sk["i"] + 16) <= 1 and abs(en["i"] + 16) <= 1
+                       and sk["tp"] <= -0.9 and en["tp"] <= -0.9
+                       and st == [("video", "h264"), ("audio", "ac3"), ("audio", "aac")] and abs(dl - 8) < 0.3,
+                       (sk, en, st, dl))
+            skontroluj(f"hlasitosť {n}: obraz bitovo rovnaký ako originál (neprekódovaný)",
+                       md5_obrazu(vysl) == md5_obrazu(seria / f"{n}.mkv") != "", vysl)
+            h = {x["nazov"]: x for x in u["hlasitost"]}
+            skontroluj(f"hlasitosť {n}: prehľad pred a po pre každú stopu",
+                       set(h) == {"slk", "eng"} and all(x["po"] is not None and abs(x["po"] + 16) <= 1 for x in h.values())
+                       and abs(h["slk"]["pred"] - pred[f"{n}.mkv"][0]["i"]) < 0.3 and "LUFS" in u["text"], u)
+        skontroluj("hlasitosť: tichý dabing E01 – obmedzovač stiahol špičky",
+                   {x["nazov"]: x for x in u1["hlasitost"]}["slk"]["obmedzenie"] > 0, u1["hlasitost"])
+        skontroluj("hlasitosť: vedľa originálu (nie do priečinka pre konverzie), originály ostali",
+                   not konverzie.exists() and (seria / "E01.mkv").is_file(), list(seria.iterdir()))
+
+        # zjemnenie dynamiky na noc: menší rozsah hlasitosti, stále presne na cieľ
+        noc = d / "noc.mkv"
+        lra_pred = zmeraj_hlasitost(noc)["lra"]
+        o.data("konverzia_spustit", [{"cesta": str(noc), "koren": str(d)}],
+               {"profil": "zvuk", "hlasitost": -16, "noc": "silne"})
+        s = dokoncene()
+        u = uloha(s, "noc.mkv")
+        m = zmeraj_hlasitost(d / "noc (konverzia).mkv") if u["stav"] == "hotovo" else {}
+        skontroluj("hlasitosť: zjemnenie dynamiky na noc zmenší rozsah hlasitosti, cieľ −16 LUFS sedí",
+                   bool(m) and abs(m["i"] + 16) <= 1 and m["lra"] <= lra_pred - 4
+                   and md5_obrazu(d / "noc (konverzia).mkv") == md5_obrazu(noc), (u["text"], lra_pred, m))
+
+        # celý výber spolu (ako album): rozdiel medzi dielmi ostane, spolu sedia na cieli
+        alb = d / "Album"
+        a0, b0 = zmeraj_hlasitost(alb / "A.mka"), zmeraj_hlasitost(alb / "B.mka")
+        n = o.data("konverzia_spustit", [{"cesta": str(alb / x), "koren": str(alb)} for x in ("A.mka", "B.mka")],
+                   {"profil": "hlasitost", "hlasitost": -18, "seria": "spolu", "kam": "priecinok"})
+        s = dokoncene()
+        ua, ub = uloha(s, "A.mka"), uloha(s, "B.mka")
+        a1, b1 = (zmeraj_hlasitost(konverzie / "Album" / x) for x in ("A.mka", "B.mka"))
+        spolu = 10 * math.log10((10 ** (a1["i"] / 10) + 10 ** (b1["i"] / 10)) / 2)
+        skontroluj("hlasitosť: celý výber spolu – jeden posun pre všetky diely, rozdiel ostane, spolu −18 LUFS",
+                   n == 2 and ua["stav"] == "hotovo" and ub["stav"] == "hotovo"
+                   and abs((b1["i"] - a1["i"]) - (b0["i"] - a0["i"])) <= 0.3 and abs(spolu + 18) <= 0.6,
+                   (ua["text"], ub["text"], a0, b0, a1, b1, spolu))
+        skontroluj("hlasitosť: FLAC ostal FLAC, uložené do priečinka pre konverzie so štruktúrou zdroja",
+                   ffprobe_stopy(konverzie / "Album" / "A.mka")[0] == [("audio", "flac")])
+
+        # zrušenie počas merania: nič rozpracované neostane
+        o.data("konverzia_vycistit")
+        o.data("konverzia_spustit", [{"cesta": str(d / "dlhy.mka"), "koren": str(d)}], {"profil": "hlasitost"})
+        o.cakaj(lambda s: any(u["text"] == "Meriam hlasitosť…" and u["podiel"] > 0 for u in s["konverzia"]["ulohy"]), 60)
+        uid = o.data("stav")["konverzia"]["ulohy"][0]["id"]
+        o.data("konverzia_zrusit", [uid])
+        s = dokoncene(30)
+        zvysky = [x.name for x in d.iterdir() if "kometa-konverzia" in x.name or ("dlhy" in x.name and "(konverzia)" in x.name)]
+        skontroluj("hlasitosť: zrušená počas merania, bez rozpracovaných súborov",
+                   s["konverzia"]["ulohy"][0]["stav"] == "zrusene" and not zvysky, (s["konverzia"]["ulohy"], zvysky))
+        o.data("konverzia_vycistit")
+    finally:
+        o.zatvor()
+
+
+def konverzia_rozhranie(o: Okno, d: Path, konverzie: Path):
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         return
+    snimky = Path(os.environ.get("KOMETA_SNIMKY", D))
     with sync_playwright() as p:
         b = p.chromium.launch()
         s = b.new_page(viewport={"width": 1280, "height": 1100})
@@ -1382,21 +1583,36 @@ def konverzia_rozhranie(o: Okno, d: Path):
         s.get_by_role("heading", name="Konverzia", exact=True).wait_for(timeout=10000)
         s.get_by_label("Cesta k súboru alebo priečinku").fill(str(d / "Seriál"))
         s.get_by_role("button", name="Načítať").click()
-        s.get_by_text("E01.mkv").wait_for(timeout=20000)
+        s.get_by_text("E01.mkv").first.wait_for(timeout=20000)
         s.get_by_text("Len zvuk na AAC").click()
-        s.get_by_text("E01 (konverzia).mkv").first.wait_for(timeout=10000)
-        (Path(os.environ.get("KOMETA_SNIMKY", D)) / "konverzia.png").write_bytes(s.screenshot(full_page=True))
+        s.get_by_text("→ E01.mkv").first.wait_for(timeout=10000)
+        skontroluj("rozhranie konverzie: predvolene do priečinka pre konverzie (cesta je vidieť)",
+                   s.get_by_text("Konverzie sa ukladajú do").is_visible()
+                   and s.get_by_text(str(konverzie), exact=True).is_visible())
+        # hlasitosť: TV a mobil (−16 LUFS) – plán ukáže úpravu zvuku, obraz sa len skopíruje
+        s.get_by_text("TV a mobil", exact=True).click()
+        s.get_by_text("Upraví sa hlasitosť – obraz sa len skopíruje → E01.mkv").first.wait_for(timeout=10000)
+        s.get_by_text("Čo ktorá voľba robí").click()
+        skontroluj("rozhranie konverzie: vysvetlenie volieb hlasitosti",
+                   s.get_by_text("Zjemnenie dynamiky", exact=True).is_visible()
+                   and s.get_by_text("Celý výber spolu", exact=True).is_visible())
+        (snimky / "konverzia.png").write_bytes(s.screenshot(full_page=True))
         s.get_by_label("Konvertovať E02.mkv").uncheck()
         s.get_by_label("Konvertovať pesnicka.opus").uncheck()
         s.get_by_role("button", name="Konvertovať (1)").click()
         s.get_by_text("Hotovo", exact=True).first.wait_for(timeout=60000)
-        (Path(os.environ.get("KOMETA_SNIMKY", D)) / "konverzia-hotovo.png").write_bytes(s.screenshot(full_page=True))
-        st, _ = ffprobe_stopy(d / "Seriál" / "S01" / "E01 (konverzia).mkv")
-        skontroluj("rozhranie konverzie: načítanie cesty, profil, konverzia (obraz skopírovaný, zvuk AAC)",
-                   st[:2] == [("video", "av1" if "av1" in st[0][1] else st[0][1]), ("audio", "aac")] and st[0][1] != "h264", st)
+        s.get_by_label("Hlasitosť stôp E01.mkv").wait_for(timeout=5000)
+        (snimky / "konverzia-hotovo.png").write_bytes(s.screenshot(full_page=True))
+        prehlad = s.get_by_label("Hlasitosť stôp E01.mkv").inner_text()
+        vysl = konverzie / "Seriál" / "S01" / "E01.mkv"
+        st, _ = ffprobe_stopy(vysl)
+        m = zmeraj_hlasitost(vysl) if vysl.is_file() else {}
+        skontroluj("rozhranie konverzie: profil, hlasitosť −16 LUFS a priečinok pre konverzie (obraz skopírovaný, zvuk AAC)",
+                   st[:2] == [("video", st[0][1]), ("audio", "aac")] and st[0][1] != "h264"
+                   and bool(m) and abs(m["i"] + 16) <= 1, (st, m))
+        skontroluj("rozhranie konverzie: prehľad hlasitosti pred a po", "→" in prehlad and "LUFS" in prehlad, prehlad)
         skontroluj("rozhranie konverzie bez chýb JavaScriptu", not chyby, chyby)
         b.close()
-
 
 def prechod_osnovy(o: Okno, pr: Path, out: Path):
     """Lekcie, ktoré sa prepínajú kliknutím na tej istej stránke: Kometa prejde osnovu v prehliadači."""
@@ -2087,6 +2303,7 @@ def main() -> int:
         kurzy(out)
         lista_prehliadaca()
         konverzia(out)
+        konverzia_hlasitost(out)
         if sys.platform.startswith("linux"):
             doinstalovanie()
             priecinky()

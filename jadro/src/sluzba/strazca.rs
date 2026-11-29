@@ -241,13 +241,15 @@ pub fn skontroluj(v: &Arc<Vnutro>) {
                     .to_string(),
             );
         }
-        v.prostredie.oznam(
+        // klik na oznámenie ukáže Kometu na karte Sťahovanie – tam sú tieto odkazy
+        v.prostredie.oznam_so_strankou(
             "Kometa – zo schránky",
             &if n == 1 {
                 format!("Sťahujem: {}", do_frontu[0])
             } else {
                 format!("Pridané do sťahovania: {n}")
             },
+            "stahovanie",
         );
         v.zapis(format!("📋 Zo schránky do sťahovania: {n}"));
     }
@@ -259,13 +261,15 @@ pub fn skontroluj(v: &Arc<Vnutro>) {
         }
         v.strazca.lock().unwrap().zoznam.extend(odlozene);
         uloz(v);
-        v.prostredie.oznam(
+        // klik na oznámenie ukáže Kometu na karte Zo schránky
+        v.prostredie.oznam_so_strankou(
             "Kometa – zo schránky",
             &if pocet == 1 {
                 format!("Zachytený odkaz: {prvy}")
             } else {
                 format!("Zachytené odkazy: {pocet}")
             },
+            "schranka",
         );
     }
 }

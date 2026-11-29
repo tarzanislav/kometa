@@ -23,7 +23,8 @@ YouTube · Vimeo (aj vložené) · Facebook · Instagram · TikTok (bez vodoznak
 - **Front sťahovania**: viac súborov naraz, pauza a pokračovanie, front ostane uložený aj po reštarte.
 - **Jazykové stopy z YouTube**: z videí s preloženým zvukom stiahne vybrané jazyky a spojí ich s videom do jedného `.mkv` alebo `.mp4`. Predvolené poradie je CZ, SK, EN, PL, HU, RU (zmeníš ho ťahaním) a pôvodná stopa ide na koniec. Pri každom jazyku zvolíš AAC, Opus alebo oboje; stopy idú po jazykoch – CZ (AAC), CZ (Opus), SK (AAC)… Jazyky zvolíš aj pre celý playlist či kanál naraz.
 - **Titulky, kapitoly, údaje o videu a obrázok priamo v súbore** – v MKV aj v MP4, vlastným kódom bez FFmpeg. Titulky ku každému jazyku zvuku, kapitoly z YouTube, názov, autor, dátum, odkaz a popis videa, náhľad ako obrázok súboru; dabing a pôvodný jazyk sú označené (prehrávače a Jellyfin to ukážu).
-- **Konverzia videí a zvuku:** jeden súbor aj celé série v podpriečinkoch – napr. AV1 alebo VP9 → H.264, Opus → AAC, do MP4 pre TV a mobil alebo menšieho HEVC. Prekóduje sa len to, čo treba, obraz kóduje grafická karta (NVIDIA, Intel, AMD, Apple), ak ju máš.
+- **Konverzia videí a zvuku:** jeden súbor aj celé série v podpriečinkoch – napr. AV1 alebo VP9 → H.264, Opus → AAC, do MP4 pre TV a mobil alebo menšieho HEVC. Prekóduje sa len to, čo treba, obraz kóduje grafická karta (NVIDIA, Intel, AMD, Apple), ak ju máš. Výsledky idú do vlastného priečinka pre konverzie (oddelene od stiahnutých súborov) s rovnakou štruktúrou priečinkov ako zdroj.
+- **Rovnaká hlasitosť zvuku (EBU R128):** tiché dialógy, hlasné efekty aj rozdiely medzi dielmi seriálu sa vyrovnajú – zvuk sa celý zmeria a v dvoch prechodoch presne upraví na −16 LUFS (TV a mobil) alebo −23 LUFS (vysielanie), špičky pod −1 dBTP. Voliteľne zjemnenie dynamiky na nočné pozeranie. Obraz sa pri tom neprekóduje.
 - **Automatická aktualizácia:** nová verzia sa stiahne z GitHubu, overí kontrolným súčtom a nainštaluje, keď potvrdíš – inak sama pri ďalšom spustení.
 - Formáty: najlepšia kvalita, **Full HD 1080p presne** (keď ho video nemá, najbližšia kvalita), MP4 pre TV a mobil, najviac 1080p alebo 720p, MP3, zvuk v pôvodnej kvalite.
 
@@ -127,6 +128,8 @@ Zapni **Sledovať schránku**. Keď potom skopíruješ odkaz na YouTube, Webshar
 
 Kometa sa po zachytení sama prepne na kartu *Zo schránky* priamo k novým odkazom a na chvíľu ich zvýrazní – nie však, keď práve píšeš v Komete (prepínač **Ukázať zachytené odkazy**).
 
+Keď je Kometa v pozadí, zachytenie ohlási oznámením systému. **Klik na oznámenie** Kometu ukáže vpredu na karte *Zo schránky* (pri **Hneď stiahnuť** na karte *Sťahovanie*, kde odkaz práve je).
+
 Odkazy skopírované naraz (napr. všetky diely z fóra) sú pod spoločným nadpisom *Skopírované naraz* – celú skupinu označíš jedným kliknutím a priradíš jej heslo. Keď je heslo priamo v skopírovanom texte (riadok „Heslo: …“, „Password: …“), Kometa ho priradí odkazom z tej istej kópie sama (štítok *Heslo zo schránky*).
 
 ### Kurzy (aplikácia)
@@ -156,7 +159,18 @@ Karta *Konverzia* prevedie videá a zvuk do formátu, ktorý prehrá tvoj telev�
    - **Pre TV a mobil** – MP4 s H.264 a AAC, prehrá takmer každé zariadenie. Obraz AV1, VP9, HEVC alebo 10-bit sa prekóduje, H.264 sa len skopíruje. Textové titulky ostanú (ako text MP4).
    - **Len zvuk na AAC** – najrýchlejšie: Opus, Vorbis, FLAC, DTS… sa prevedú na AAC, obraz sa len skopíruje a formát (MKV, MP4) ostane.
    - **Menší súbor** – obraz HEVC (H.265), zvuk AAC.
-3. Kvalita (*Vysoká* je na nerozoznanie od originálu), kódovanie obrazu (*grafickou kartou, ak je*, alebo *len procesorom*), kam uložiť (vedľa originálu, alebo do `KONVERZIA` v priečinku na sťahovanie so zachovanou štruktúrou priečinkov) a či dať originál do Koša. Klikni na **Konvertovať**.
+   - **Len hlasitosť** – obraz, titulky, formát aj kodeky ostanú, upraví sa len hlasitosť zvuku (MKV ostane MKV, AC-3 ostane AC-3).
+3. Kvalita (*Vysoká* je na nerozoznanie od originálu), kódovanie obrazu (*grafickou kartou, ak je*, alebo *len procesorom*), kam uložiť a či dať originál do Koša.
+   - **Do priečinka pre konverzie** (predvolene) – vlastný priečinok, oddelený od stiahnutých súborov, aby sa nemiešali. Predvolene `Videá/Kometa konverzie`, zmeníš ho tlačidlom **Zmeniť…** priamo v karte. Štruktúra priečinkov ostane ako pri zdroji: zo série `Seriál/S01/E01.mkv` bude `<priečinok konverzií>/Seriál/S01/E01.mp4`.
+   - **Vedľa originálu.**
+4. **Hlasitosť zvuku** (voliteľne, pri každom profile) a klikni na **Konvertovať**.
+
+**Hlasitosť zvuku (EBU R128):** zvukové stopy bývajú nevyvážené – tiché dialógy, hlasné efekty, každý diel seriálu inak hlasný. Kometa každú stopu najprv celú zmeria podľa normy EBU R128 (hlasitosť tak, ako ju vníma ucho, rozsah hlasitosti a skutočné špičky) a potom ju zosilní či zoslabí presne o rozdiel k cieľu – v dvoch prechodoch, nie „za pochodu“. Hotový súbor ešte raz premeria.
+- **Cieľ:** *TV a mobil* −16 LUFS (odporúčané – dobre počuť aj z reproduktorov televízora či mobilu), *Ako vysielanie* −23 LUFS (norma európskej televízie, viac dynamiky pre domáce kino), alebo vlastný (−31 až −9 LUFS).
+- **Špičky −1 dBTP:** keď by zosilnený zvuk prerazil strop, obmedzovač stiahne len najhlasnejšie okamihy (pracuje so 4× zhusteným zvukom, aby chytil aj špičky medzi vzorkami, a zvuk ostane presne s obrazom). Kometa potom hlasitosť doladí. Keby muselo ísť o viac ako 10 dB, cieľ radšej mierne zníži a povie to.
+- **Zjemnenie dynamiky na noc:** *Mierne* alebo *Silné* – stíši hlasné pasáže, takže dialógy počuť a výbuchy nebudia. Pri zvuku 5.1 zdvihne stredový kanál s dialógmi, silné zjemnenie stíši aj basový kanál LFE.
+- **Viac súborov naraz:** *Každý diel zvlášť* – každý presne na cieľ, celá séria rovnako hlasná (zladia sa aj jazykové stopy). *Celý výber spolu* – jeden spoločný posun ako pri albume; zámerné rozdiely medzi dielmi ostanú.
+- **Obraz sa kvôli hlasitosti nikdy neprekóduje.** Zvuk sa zakóduje znova, ak sa dá rovnakým kodekom a aspoň s pôvodnou bitovou rýchlosťou. Stopa, ktorá už sedí, ostane úplne bez zmeny; súbor, v ktorom sedí všetko, Kometa preskočí.
 
 **Prečo je to rýchle:** prekóduje sa len to, čo treba – keď vadí len zvuk, obraz sa skopíruje bez zmeny a konverzia trvá sekundy. Obraz kóduje grafická karta (NVIDIA NVENC, Intel Quick Sync, AMD AMF, Apple VideoToolbox), ktorú Kometa sama nájde a vyskúša; bez nej procesor rýchlym nastavením s pevnou kvalitou. Keď grafická karta súbor nezvládne, Kometa ho prekóduje procesorom. Hotový súbor sa skontroluje (dĺžka a stopy) – až potom môže originál ísť do Koša. Súbory sa konvertujú po jednom, s priebehom, rýchlosťou a odhadom času; konverziu môžeš zrušiť.
 
@@ -170,7 +184,7 @@ Karta *Konverzia* prevedie videá a zvuk do formátu, ktorý prehrá tvoj telev�
 - **Zvuk vo videách z YouTube** (AAC + Opus, len AAC, len Opus) a **pokračovanie nedokončených sťahovaní po spustení**.
 - **Do stiahnutého videa vložiť:** údaje o videu, kapitoly, obrázok videa (každé sa dá vypnúť).
 - **Aktualizácie:** automaticky (predvolene zapnuté) a **Skontrolovať teraz**.
-- **Priečinok na sťahovanie.**
+- **Priečinok na sťahovanie.** (Konverzie majú vlastný priečinok – nastavíš ho v karte *Konverzia*.)
 - **Pomocníci:** **yt-dlp** a **Deno** (JavaScript, ktorý yt-dlp potrebuje na YouTube) si Kometa doinštaluje sama chvíľu po prvom spustení a raz denne skontroluje, či nie je nový yt-dlp (Deno pri novej hlavnej verzii) – z oficiálnych vydaní, overené kontrolným súčtom. Nepoužíva tie zo systému, takže nič netreba inštalovať zvlášť. FFmpeg (len MP3) sa dá doinštalovať jedným klikom. FFmpeg sa stiahne zo zostavení [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) (Windows, Linux) a pred použitím sa overí kontrolný súčet; v macOS ho nainštaluješ cez Homebrew (`brew install ffmpeg`).
 
 ## Ako funguje pokračovanie sťahovania
