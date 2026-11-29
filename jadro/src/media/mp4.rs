@@ -338,7 +338,13 @@ fn id_stopy(tkhd: &[u8]) -> u32 {
 /// Stopy, na ktoré táto stopa odkazuje ako na kapitoly (tref/chap).
 fn odkazy_chap(trak: &[u8]) -> Vec<u32> {
     vnorene(trak, &[b"tref", b"chap"])
-        .map(|c| c.chunks_exact(4).map(be32).collect())
+        .map(|c| {
+            c.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|x| u32::from_be_bytes(*x))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -362,8 +368,10 @@ fn text_vzorky(d: &[u8]) -> Option<String> {
     let t = &d[2..(2 + n).min(d.len())];
     let text = if t.starts_with(&[0xFE, 0xFF]) {
         let u: Vec<u16> = t[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes(*c))
             .collect();
         String::from_utf16_lossy(&u)
     } else {

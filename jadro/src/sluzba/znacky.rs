@@ -545,8 +545,10 @@ fn utf16(t: &str) -> Vec<u8> {
 
 fn meno_popisu(b: &[u8]) -> String {
     let jednotky: Vec<u16> = b
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
         .take_while(|c| *c != 0)
         .collect();
     String::from_utf16_lossy(&jednotky)
