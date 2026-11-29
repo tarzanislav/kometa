@@ -65,3 +65,12 @@ export function kratkyKod(kod: string): string {
   if (k === 'cs') return 'CZ'
   return kod.toUpperCase()
 }
+
+/** Hlasitosť v LUFS či dB so slovenskou čiarkou a skutočným mínusom: „−16“, „−24,3“. */
+export function lufs(x: number | null | undefined): string {
+  if (x == null || !isFinite(x)) return '–'
+  const okruhle = Math.abs(x - Math.round(x)) < 0.05
+  return x
+    .toLocaleString('sk-SK', { minimumFractionDigits: okruhle ? 0 : 1, maximumFractionDigits: okruhle ? 0 : 1 })
+    .replace(/^[-\u2212]/, '−')
+}

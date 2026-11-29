@@ -8,8 +8,12 @@
 //!   Apple VideoToolbox), inak procesor rýchlym nastavením s pevnou kvalitou (CRF);
 //! - hotový súbor sa skontroluje (dĺžka, stopy); až potom môže originál ísť do Koša.
 //!
+//! Hlasitosť zvuku (EBU R128) sa dá zjednotiť pri každom profile – zvuk sa zmeria a presne
+//! upraví (podrobnosti v [`super::hlasitost`]), obraz sa kvôli tomu nikdy neprekóduje.
+//!
 //! Kóduje FFmpeg (doinštaluje sa v Nastaveniach); súbory rozoberá ffprobe.
 
+use super::hlasitost::{self, lufs, Meranie, Uprava};
 use super::Vnutro;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -46,6 +50,14 @@ pub struct Stopa {
     pub sirka: u32,
     pub vyska: u32,
     pub kanaly: u32,
+    /// rozloženie kanálov zvuku („stereo“, „5.1(side)“)
+    pub rozlozenie: String,
+    /// vzorkovacia frekvencia zvuku (Hz)
+    pub frekvencia: u32,
+    /// formát vzoriek zvuku („s16“, „fltp“, „s32p“)
+    pub vzorky: String,
+    /// bitová rýchlosť (kb/s), ak ju súbor uvádza
+    pub kbps: u32,
     pub jazyk: String,
     pub nazov: String,
     /// obrázok súboru (obal), nie video
@@ -100,6 +112,15 @@ pub fn rozbor_z_ffprobe(v: &Value) -> Rozbor {
                         sirka: s["width"].as_u64().unwrap_or(0) as u32,
                         vyska: s["height"].as_u64().unwrap_or(0) as u32,
                         kanaly: s["channels"].as_u64().unwrap_or(0) as u32,
+                        rozlozenie: s["channel_layout"].as_str().unwrap_or("").to_string(),
+                        frekvencia: cislo(&s["sample_rate"]).unwrap_or(0.0) as u32,
+                        vzorky: s["sample_fmt"].as_str().unwrap_or("").to_string(),
+                        // MKV uvádza rýchlosť len v značkách (BPS)
+                        kbps: cislo(&s["bit_rate"])
+                            .or_else(|| cislo(&s["tags"]["BPS"]))
+                            .or_else(|| cislo(&s["tags"]["BPS-eng"]))
+                            .map(|b| (b / 1000.0).round() as u32)
+                            .unwrap_or(0),
                         jazyk: s["tags"]["language"]
                             .as_str()
                             .filter(|j| *j != "und")
@@ -200,20 +221,38 @@ fn auto() -> String {
 fn vedla() -> String {
     "vedla".into()
 }
+fn zvlast() -> String {
+    "zvlast".into()
+}
+
+/// Cieľ profilu „Len hlasitosť“, keď cieľ nie je zvolený (TV a mobil).
+pub const CIEL_PREDVOLENY: f64 = -16.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Volby {
     /// „tv“ – MP4 s H.264 a AAC (prehrá takmer všetko); „zvuk“ – len zvuk na AAC, obraz bez
-    /// zmeny; „hevc“ – obraz HEVC (menší súbor), zvuk AAC
+    /// zmeny; „hevc“ – obraz HEVC (menší súbor), zvuk AAC; „hlasitost“ – formát, obraz aj kodeky
+    /// ostanú, upraví sa len hlasitosť zvuku
     #[serde(default = "tv")]
     pub profil: String,
+    /// cieľová hlasitosť zvuku v LUFS (−16 TV a mobil, −23 ako vysielanie); bez hodnoty sa
+    /// hlasitosť nemení
+    #[serde(default)]
+    pub hlasitost: Option<f64>,
+    /// zjemnenie dynamiky na noc: „“ (vypnuté), „mierne“, „silne“
+    #[serde(default)]
+    pub noc: String,
+    /// viac súborov naraz: „zvlast“ – každý presne na cieľ; „spolu“ – celý výber jedným
+    /// posunom (ako album, zachová rozdiely medzi dielmi)
+    #[serde(default = "zvlast")]
+    pub seria: String,
     /// „vysoka“, „vyrovnana“, „mensia“ (súbor)
     #[serde(default = "vysoka")]
     pub kvalita: String,
     /// „auto“ – grafická karta, ak je; „procesor“
     #[serde(default = "auto")]
     pub akceleracia: String,
-    /// „vedla“ – vedľa originálu; „priecinok“ – do KONVERZIA v priečinku na sťahovanie
+    /// „vedla“ – vedľa originálu; „priecinok“ – do priečinka pre konverzie (so štruktúrou zdroja)
     #[serde(default = "vedla")]
     pub kam: String,
     /// originál po úspešnej a overenej konverzii do Koša
@@ -224,6 +263,150 @@ pub struct Volby {
 impl Default for Volby {
     fn default() -> Self {
         serde_json::from_value(json!({})).unwrap()
+    }
+}
+
+impl Volby {
+    /// Cieľová hlasitosť (LUFS), ak sa má hlasitosť upraviť.
+    pub fn ciel_hlasitosti(&self) -> Option<f64> {
+        match self.hlasitost.filter(|x| x.is_finite()) {
+            Some(x) => Some(x.clamp(hlasitost::CIEL_OD, hlasitost::CIEL_DO)),
+            None if self.profil == "hlasitost" => Some(CIEL_PREDVOLENY),
+            None => None,
+        }
+    }
+
+    /// Celý výber sa upraví spoločne (ako album).
+    pub fn spolu(&self) -> bool {
+        self.seria == "spolu" && self.ciel_hlasitosti().is_some()
+    }
+}
+
+/// Kodéry zvuku z knižníc, ktoré nemusí mať každé zostavenie FFmpeg.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Kodery {
+    pub mp3: bool,
+    pub opus: bool,
+    pub vorbis: bool,
+}
+
+impl Kodery {
+    /// Z výpisu `ffmpeg -encoders`.
+    pub fn z_vypisu(vypis: &str) -> Self {
+        let ma = |k: &str| vypis.contains(&format!(" {k} "));
+        Kodery {
+            mp3: ma("libmp3lame"),
+            opus: ma("libopus"),
+            vorbis: ma("libvorbis"),
+        }
+    }
+}
+
+/// Ako sa zakóduje zvuk s upravenou hlasitosťou (upravený zvuk sa nedá len skopírovať).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Kodovanie {
+    /// kodér FFmpeg („aac“, „ac3“, „libopus“, „flac“, „pcm_s16le“…)
+    pub koder: String,
+    /// bitová rýchlosť (kb/s) stratových kodekov
+    pub kbps: Option<u32>,
+    /// formát vzoriek bezstratového výsledku (16 bitov ostane 16 bitov)
+    pub vzorky: Option<&'static str>,
+}
+
+impl Kodovanie {
+    fn stratove(koder: &str, kbps: u32) -> Self {
+        Kodovanie {
+            koder: koder.into(),
+            kbps: Some(kbps),
+            vzorky: None,
+        }
+    }
+
+    fn bezstratove(koder: &str, vzorky: Option<&'static str>) -> Self {
+        Kodovanie {
+            koder: koder.into(),
+            kbps: None,
+            vzorky,
+        }
+    }
+
+    pub fn meno(&self) -> String {
+        match self.koder.as_str() {
+            "libopus" => "Opus".into(),
+            "libmp3lame" => "MP3".into(),
+            "libvorbis" => "Vorbis".into(),
+            k => meno_kodeku(k),
+        }
+    }
+
+    /// „AC-3 448 kb/s“, „FLAC bezstratovo“.
+    pub fn popis(&self) -> String {
+        match self.kbps {
+            Some(b) => format!("{} {b} kb/s", self.meno()),
+            None => format!("{} bezstratovo", self.meno()),
+        }
+    }
+}
+
+/// Udrží formát súboru (pre `-f`) zvuk z tohto kodéra?
+fn pasuje(format: &str, koder: &str) -> bool {
+    match format {
+        "mp4" => matches!(koder, "aac" | "ac3" | "eac3" | "libmp3lame" | "alac"),
+        "mp3" => koder == "libmp3lame",
+        "flac" => koder == "flac",
+        "wav" => koder.starts_with("pcm_"),
+        "ogg" => matches!(koder, "libvorbis" | "libopus" | "flac"),
+        "opus" => koder == "libopus",
+        _ => true,
+    }
+}
+
+/// Kodek zvuku s upravenou hlasitosťou: ostane pôvodný, ak ho FFmpeg vie dobre zakódovať a
+/// výsledok ho udrží (AAC, AC-3, E-AC-3, MP3; pri profile „Len hlasitosť“ aj Opus, Vorbis, FLAC,
+/// ALAC a PCM). Bitová rýchlosť aspoň ako originál. DTS sa zmení na AC-3, TrueHD na FLAC,
+/// ostatné na AAC.
+pub fn kodovanie_hlasitosti(s: &Stopa, format: &str, volny: bool, kodery: &Kodery) -> Kodovanie {
+    let ch = s.kanaly.max(1);
+    let viackanalovy = ch > 2;
+    let rychlost = |zaklad: u32, strop: u32| s.kbps.max(zaklad).min(strop);
+    let mp4 = format == "mp4";
+    let bezstratove_vzorky = |planarne: bool| -> Option<&'static str> {
+        let s16 = s.vzorky.starts_with("s16") || s.vzorky.starts_with("u8");
+        Some(match (s16, planarne) {
+            (true, false) => "s16",
+            (false, false) => "s32",
+            (true, true) => "s16p",
+            (false, true) => "s32p",
+        })
+    };
+    let aac = || Kodovanie::stratove("aac", rychlost(aac_kbps(ch), 512));
+    match s.kodek.as_str() {
+        "aac" => aac(),
+        "ac3" if ch <= 6 => {
+            Kodovanie::stratove("ac3", rychlost(if viackanalovy { 448 } else { 192 }, 640))
+        }
+        "eac3" if ch <= 6 => {
+            Kodovanie::stratove("eac3", rychlost(if viackanalovy { 640 } else { 256 }, 1024))
+        }
+        "mp3" if kodery.mp3 && ch <= 2 => Kodovanie::stratove("libmp3lame", rychlost(192, 320)),
+        "opus" if volny && kodery.opus && !mp4 => Kodovanie::stratove(
+            "libopus",
+            rychlost(if viackanalovy { 48 * ch } else { 128 }, 512),
+        ),
+        "vorbis" if volny && kodery.vorbis && !mp4 => Kodovanie::stratove(
+            "libvorbis",
+            rychlost(if viackanalovy { 64 * ch } else { 192 }, 500),
+        ),
+        "flac" if volny && !mp4 => Kodovanie::bezstratove("flac", bezstratove_vzorky(false)),
+        "alac" if volny && (mp4 || format == "matroska") => {
+            Kodovanie::bezstratove("alac", bezstratove_vzorky(true))
+        }
+        k if volny && k.starts_with("pcm_") && !mp4 => Kodovanie::bezstratove(k, None),
+        "truehd" | "mlp" if volny && !mp4 => {
+            Kodovanie::bezstratove("flac", bezstratove_vzorky(false))
+        }
+        "dts" if volny && !mp4 && ch <= 6 => Kodovanie::stratove("ac3", 640),
+        _ => aac(),
     }
 }
 
@@ -249,6 +432,8 @@ pub enum Akcia {
     Obraz(Kodek),
     /// prekódovať zvuk na AAC s touto bitovou rýchlosťou (kb/s)
     Zvuk(u32),
+    /// upraviť hlasitosť zvuku a zakódovať ho takto
+    Hlasitost(Kodovanie),
     /// previesť textové titulky („mov_text“ do MP4, „srt“ do MKV)
     Titulky(&'static str),
     /// stopa sa do výsledku nedá – prečo
@@ -257,11 +442,16 @@ pub enum Akcia {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
-    /// „mp4“ alebo „matroska“ (pre `-f`)
+    /// „mp4“, „matroska“; pri profile „Len hlasitosť“ aj „mp3“, „flac“, „wav“, „ogg“, „opus“
+    /// (pre `-f`)
     pub format: &'static str,
     /// prípona výsledku
     pub pripona: &'static str,
     pub stopy: Vec<(Stopa, Akcia)>,
+    /// cieľová hlasitosť zvuku (LUFS)
+    pub hlasitost: Option<f64>,
+    /// profil „Len hlasitosť“: keď niet čo upraviť, súbor sa nechá tak (ani formát sa nemení)
+    pub len_hlasitost: bool,
 }
 
 const ZVUK_OK: [&str; 4] = ["aac", "mp3", "ac3", "eac3"];
@@ -276,14 +466,27 @@ impl Plan {
 
     /// Netreba nič robiť: všetko sa kopíruje a formát súboru ostáva.
     pub fn netreba(&self, pripona_zdroja: &str) -> bool {
-        let rovnaky = match self.pripona {
-            "mp4" => matches!(pripona_zdroja, "mp4" | "m4v"),
-            "m4a" => pripona_zdroja == "m4a",
-            "mkv" => pripona_zdroja == "mkv",
-            "mka" => pripona_zdroja == "mka",
-            _ => false,
-        };
+        let rovnaky = self.len_hlasitost
+            || self.pripona == pripona_zdroja
+            || (self.pripona == "mp4" && pripona_zdroja == "m4v");
         rovnaky && self.stopy.iter().all(|(_, a)| *a == Akcia::Kopia)
+    }
+
+    /// Upraví sa hlasitosť niektorej stopy?
+    pub fn upravuje_hlasitost(&self) -> bool {
+        self.stopy
+            .iter()
+            .any(|(_, a)| matches!(a, Akcia::Hlasitost(_)))
+    }
+
+    /// Stopy výsledku: (poradie v origináli, poradie vo výsledku, akcia).
+    pub fn vystupne_stopy(&self) -> Vec<(usize, usize, &Akcia)> {
+        self.stopy
+            .iter()
+            .filter(|(_, a)| !matches!(a, Akcia::Vynechat(_)))
+            .enumerate()
+            .map(|(o, (s, a))| (s.index, o, a))
+            .collect()
     }
 
     /// Čo sa stane so stopami – pre človeka.
@@ -304,6 +507,11 @@ impl Plan {
                     Akcia::Kopia => format!("{co} {p} – bez zmeny"),
                     Akcia::Obraz(k) => format!("{co} {p} → {}", k.meno()),
                     Akcia::Zvuk(b) => format!("{co} {p} → AAC {b} kb/s"),
+                    Akcia::Hlasitost(k) => format!(
+                        "{co} {p} → hlasitosť {} LUFS, {}",
+                        lufs(self.hlasitost.unwrap_or(CIEL_PREDVOLENY)),
+                        k.popis()
+                    ),
                     Akcia::Titulky("mov_text") => format!("{co} {p} → text MP4"),
                     Akcia::Titulky(_) => format!("{co} {p} → SRT"),
                     Akcia::Vynechat(preco) => format!("{co} {p} – vynechané ({preco})"),
@@ -321,9 +529,112 @@ fn aac_kbps(kanaly: u32) -> u32 {
     }
 }
 
-/// Plán konverzie súboru pre zvolený profil.
+/// Formát výsledku profilu „Len hlasitosť“: ostane formát originálu; čo Kometa nezapíše
+/// (AVI, TS, WebM…), uloží do MKV, ktoré udrží všetko.
+fn format_originalu(pripona: &str, ma_obraz: bool) -> (&'static str, &'static str) {
+    let mp4 = if ma_obraz { "mp4" } else { "m4a" };
+    let mkv = if ma_obraz { "mkv" } else { "mka" };
+    match pripona {
+        "mp4" | "m4v" | "mov" | "3gp" | "m4a" | "aac" | "wma" => ("mp4", mp4),
+        "mp3" if !ma_obraz => ("mp3", "mp3"),
+        "flac" if !ma_obraz => ("flac", "flac"),
+        "wav" if !ma_obraz => ("wav", "wav"),
+        "ogg" if !ma_obraz => ("ogg", "ogg"),
+        "oga" if !ma_obraz => ("ogg", "oga"),
+        "opus" if !ma_obraz => ("opus", "opus"),
+        _ => ("matroska", mkv),
+    }
+}
+
+/// Plán profilu „Len hlasitosť“: všetko sa skopíruje, hlasitosť pridá [`s_hlasitostou`].
+fn naplanuj_len_hlasitost(r: &Rozbor, pripona_zdroja: &str) -> Plan {
+    let ma_obraz = r.stopy.iter().any(|s| s.druh == "video" && !s.obrazok);
+    let (format, pripona) = format_originalu(pripona_zdroja, ma_obraz);
+    let mp4 = format == "mp4";
+    let mkv = format == "matroska";
+    let stopy = r
+        .stopy
+        .iter()
+        .map(|s| {
+            let a = match s.druh.as_str() {
+                "video" if s.obrazok => {
+                    if matches!(s.kodek.as_str(), "mjpeg" | "png")
+                        && matches!(format, "mp4" | "matroska" | "mp3" | "flac")
+                    {
+                        Akcia::Kopia
+                    } else {
+                        Akcia::Vynechat("obal tento formát neudrží")
+                    }
+                }
+                "video" | "zvuk" => Akcia::Kopia,
+                "titulky" if mp4 => {
+                    if s.kodek == "mov_text" {
+                        Akcia::Kopia
+                    } else if TEXT_TITULKY.contains(&s.kodek.as_str()) {
+                        Akcia::Titulky("mov_text")
+                    } else {
+                        Akcia::Vynechat("titulky ako obrázky MP4 neudrží")
+                    }
+                }
+                "titulky" if mkv && s.kodek == "mov_text" => Akcia::Titulky("srt"),
+                "titulky" | "priloha" if mkv => Akcia::Kopia,
+                "titulky" => Akcia::Vynechat("titulky tento formát neudrží"),
+                "priloha" => Akcia::Vynechat("prílohy tento formát neudrží"),
+                _ => Akcia::Vynechat("neznáma stopa"),
+            };
+            (s.clone(), a)
+        })
+        .collect();
+    Plan {
+        format,
+        pripona,
+        stopy,
+        hlasitost: None,
+        len_hlasitost: true,
+    }
+}
+
+/// Zvukové stopy plánu dostanú úpravu hlasitosti na `ciel` (LUFS). Formát, ktorý by nový kodek
+/// neudržal (napr. MP3 bez kodéra LAME), sa zmení na M4A s AAC.
+pub fn s_hlasitostou(mut plan: Plan, ciel: f64, kodery: &Kodery) -> Plan {
+    let volny = plan.len_hlasitost;
+    plan.hlasitost = Some(ciel);
+    let nastav = |plan: &mut Plan| {
+        let format = plan.format;
+        for (s, a) in plan.stopy.iter_mut() {
+            if s.druh == "zvuk" && !matches!(a, Akcia::Vynechat(_)) {
+                *a = Akcia::Hlasitost(kodovanie_hlasitosti(s, format, volny, kodery));
+            }
+        }
+    };
+    nastav(&mut plan);
+    let zlyhava = plan.stopy.iter().any(|(_, a)| match a {
+        Akcia::Hlasitost(k) => !pasuje(plan.format, &k.koder),
+        _ => false,
+    });
+    if zlyhava {
+        plan.format = "mp4";
+        plan.pripona = "m4a";
+        nastav(&mut plan);
+    }
+    plan
+}
+
+/// Plán podľa všetkých volieb (profil aj hlasitosť).
+pub fn naplanuj_volby(r: &Rozbor, volby: &Volby, pripona_zdroja: &str, kodery: &Kodery) -> Plan {
+    let plan = naplanuj(r, &volby.profil, pripona_zdroja);
+    match volby.ciel_hlasitosti() {
+        Some(c) => s_hlasitostou(plan, c, kodery),
+        None => plan,
+    }
+}
+
+/// Plán konverzie súboru pre zvolený profil (bez úpravy hlasitosti).
 pub fn naplanuj(r: &Rozbor, profil: &str, pripona_zdroja: &str) -> Plan {
     let pripona_zdroja = pripona_zdroja.to_ascii_lowercase();
+    if profil == "hlasitost" {
+        return naplanuj_len_hlasitost(r, &pripona_zdroja);
+    }
     let ma_obraz = r.stopy.iter().any(|s| s.druh == "video" && !s.obrazok);
     let mp4_zdroj = matches!(
         pripona_zdroja.as_str(),
@@ -389,6 +700,8 @@ pub fn naplanuj(r: &Rozbor, profil: &str, pripona_zdroja: &str) -> Plan {
         format,
         pripona,
         stopy,
+        hlasitost: None,
+        len_hlasitost: false,
     }
 }
 
@@ -586,6 +899,7 @@ pub fn argumenty(
     plan: &Plan,
     volby: &Volby,
     a: Akcelerator,
+    upravy: &[Uprava],
 ) -> Vec<std::ffi::OsString> {
     let mut v: Vec<std::ffi::OsString> = vec![];
     let mut daj = |x: &str| v.push(x.into());
@@ -622,6 +936,21 @@ pub fn argumenty(
                 format!("-b:{o}"),
                 format!("{b}k"),
             ]),
+            Akcia::Hlasitost(k) => {
+                zvysok.extend([format!("-c:{o}"), k.koder.clone()]);
+                if let Some(b) = k.kbps {
+                    zvysok.extend([format!("-b:{o}"), format!("{b}k")]);
+                }
+                if let Some(f) = k.vzorky {
+                    zvysok.extend([format!("-sample_fmt:{o}"), f.to_string()]);
+                }
+                if let Some(u) = upravy
+                    .iter()
+                    .find(|u| u.index == s.index && u.bez_zmeny.is_none())
+                {
+                    zvysok.extend([format!("-filter:{o}"), u.filter()]);
+                }
+            }
             Akcia::Titulky(k) => zvysok.extend([format!("-c:{o}"), k.to_string()]),
             Akcia::Vynechat(_) => {}
         }
@@ -709,9 +1038,10 @@ pub fn najdi_subory(cesty: &[PathBuf], rekurzivne: bool) -> Vec<(PathBuf, PathBu
     out
 }
 
-/// Kam uložiť výsledok: vedľa originálu, alebo do `KONVERZIA` v priečinku na sťahovanie
-/// (so štruktúrou priečinkov od koreňa). Rovnaký názov ako originál (alebo existujúci súbor)
-/// dostane „(konverzia)“.
+/// Kam uložiť výsledok: vedľa originálu, alebo do priečinka pre konverzie `vystup` (vlastného,
+/// oddeleného od stiahnutých súborov) s rovnakou štruktúrou priečinkov ako zdroj – od vybraného
+/// priečinka („Seriál/S01/E01.mkv“), pri samostatnom súbore od jeho priečinka. Rovnaký názov
+/// ako originál (alebo existujúci súbor) dostane „(konverzia)“.
 pub fn ciel(zdroj: &Path, koren: &Path, pripona: &str, volby: &Volby, vystup: &Path) -> PathBuf {
     let priecinok = if volby.kam == "priecinok" {
         let nad = koren.parent().unwrap_or(koren);
@@ -720,7 +1050,7 @@ pub fn ciel(zdroj: &Path, koren: &Path, pripona: &str, volby: &Volby, vystup: &P
             .and_then(|p| p.strip_prefix(nad).ok())
             .map(Path::to_path_buf)
             .unwrap_or_default();
-        vystup.join("KONVERZIA").join(rel)
+        vystup.join(rel)
     } else {
         zdroj.parent().map(Path::to_path_buf).unwrap_or_default()
     };
@@ -821,6 +1151,56 @@ pub struct Uloha {
     pub velkost_pred: u64,
     pub velkost_po: Option<u64>,
     pub trvalo: Option<f64>,
+    /// súbory pridané naraz s voľbou „celý výber spolu“ – hlasitosť sa im upraví spoločne
+    #[serde(skip)]
+    pub skupina: Option<String>,
+    /// úpravy hlasitosti vypočítané vopred (pri celom výbere spolu)
+    #[serde(skip)]
+    pub upravy: Option<Vec<Uprava>>,
+    /// hlasitosť zvukových stôp pred a po
+    pub hlasitost: Vec<HlasitostStopy>,
+}
+
+/// Hlasitosť jednej zvukovej stopy v prehľade.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HlasitostStopy {
+    /// jazyk alebo „stopa N“
+    pub nazov: String,
+    /// LUFS pred úpravou
+    pub pred: Option<f64>,
+    /// LUFS výsledku (zmerané na hotovom súbore)
+    pub po: Option<f64>,
+    /// skutočná špička výsledku (dBTP)
+    pub spicka: Option<f64>,
+    /// o koľko dB obmedzovač stiahol najhlasnejšie miesta
+    pub obmedzenie: f64,
+    /// cieľ sa mierne znížil, aby sa zvuk neskreslil
+    pub znizeny: bool,
+    /// stopa ostala bez zmeny – „sedí“ alebo „ticho“
+    pub bez_zmeny: Option<&'static str>,
+}
+
+fn na_desatiny(x: f64) -> Option<f64> {
+    x.is_finite().then_some((x * 10.0).round() / 10.0)
+}
+
+impl HlasitostStopy {
+    fn z_upravy(u: &Uprava, vysledok: Option<&Meranie>) -> Self {
+        let zmena = u.bez_zmeny.is_none();
+        HlasitostStopy {
+            nazov: u.nazov.clone(),
+            pred: na_desatiny(u.pred.i),
+            po: vysledok.and_then(|m| na_desatiny(m.i)),
+            spicka: vysledok.and_then(|m| na_desatiny(m.tp)),
+            obmedzenie: if zmena {
+                na_desatiny(u.obmedzenie).unwrap_or(0.0)
+            } else {
+                0.0
+            },
+            znizeny: zmena && u.znizeny,
+            bez_zmeny: u.bez_zmeny,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -830,6 +1210,7 @@ pub struct Konverzie {
     pracovnik: bool,
     rozbory: HashMap<PathBuf, (u64, Option<SystemTime>, Rozbor)>,
     pub akcelerator: Option<Akcelerator>,
+    kodery: Option<Kodery>,
 }
 
 impl Konverzie {
@@ -845,6 +1226,7 @@ impl Konverzie {
                     "zdroj": u.zdroj,
                     "ciel": u.ciel,
                     "velkost_pred": u.velkost_pred, "velkost_po": u.velkost_po, "trvalo": u.trvalo,
+                    "hlasitost": u.hlasitost,
                 })
             })
             .collect();
@@ -875,6 +1257,23 @@ pub async fn rozbor(v: &Vnutro, ff: &Path, subor: &Path) -> Result<Rozbor, Strin
     Ok(r)
 }
 
+/// Kodéry zvuku, ktoré má FFmpeg (zistia sa raz).
+pub async fn kodery(v: &Vnutro, ff: &Path) -> Kodery {
+    if let Some(k) = v.konverzia.lock().unwrap().kodery {
+        return k;
+    }
+    let k = match ffmpeg_prikaz(ff)
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .await
+    {
+        Ok(o) => Kodery::z_vypisu(&String::from_utf8_lossy(&o.stdout)),
+        Err(_) => Kodery::default(),
+    };
+    v.konverzia.lock().unwrap().kodery = Some(k);
+    k
+}
+
 fn pripona(p: &Path) -> String {
     p.extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -887,7 +1286,8 @@ pub async fn pre_okno(v: &Arc<Vnutro>, subory: Vec<(PathBuf, PathBuf)>, volby: &
     let Some(ff) = v.nastroje.ffmpeg() else {
         return json!({"ffmpeg": false, "subory": []});
     };
-    let vystup = PathBuf::from(v.priecinok_vystupu());
+    let kodery = kodery(v, &ff).await;
+    let vystup = v.priecinok_konverzie();
     let vysledky: Vec<Value> = futures_util::stream::iter(subory)
         .map(|(subor, koren)| {
             let ff = ff.clone();
@@ -906,7 +1306,7 @@ pub async fn pre_okno(v: &Arc<Vnutro>, subory: Vec<(PathBuf, PathBuf)>, volby: &
                     .unwrap_or_default();
                 match rozbor(&v, &ff, &subor).await {
                     Ok(r) => {
-                        let plan = naplanuj(&r, &volby.profil, &pripona(&subor));
+                        let plan = naplanuj_volby(&r, volby, &pripona(&subor), &kodery);
                         let netreba = plan.netreba(&pripona(&subor));
                         let obraz: Vec<String> = r
                             .stopy
@@ -928,6 +1328,7 @@ pub async fn pre_okno(v: &Arc<Vnutro>, subory: Vec<(PathBuf, PathBuf)>, volby: &
                             "obraz": obraz, "zvuk": zvuk,
                             "titulky": r.stopy.iter().filter(|s| s.druh == "titulky").count(),
                             "plan": plan.popis(), "prekodovat_obraz": plan.obraz(), "netreba": netreba,
+                            "hlasitost": plan.upravuje_hlasitost(),
                             "ciel": ciel.as_ref().and_then(|c| c.file_name()).map(|n| n.to_string_lossy().into_owned()),
                             "vystup": plan.pripona.to_uppercase(),
                         })
@@ -945,10 +1346,12 @@ pub async fn pre_okno(v: &Arc<Vnutro>, subory: Vec<(PathBuf, PathBuf)>, volby: &
     json!({"ffmpeg": true, "subory": vysledky})
 }
 
-/// Pridá súbory do konverzie a spustí ju (ak ešte nebeží).
+/// Pridá súbory do konverzie a spustí ju (ak ešte nebeží). Súbory pridané naraz s voľbou
+/// „celý výber spolu“ tvoria skupinu so spoločnou úpravou hlasitosti.
 pub fn pridaj(v: &Arc<Vnutro>, subory: Vec<(PathBuf, PathBuf)>, volby: &Volby) -> usize {
     let mut k = v.konverzia.lock().unwrap();
-    let mut n = 0;
+    let skupina = volby.spolu().then(super::fronta::nove_id);
+    let mut nove: Vec<usize> = vec![];
     for (zdroj, koren) in subory {
         // ten istý súbor, ktorý ešte čaká alebo beží, sa nepridá znova
         if k.ulohy
@@ -958,6 +1361,7 @@ pub fn pridaj(v: &Arc<Vnutro>, subory: Vec<(PathBuf, PathBuf)>, volby: &Volby) -
             continue;
         }
         let velkost_pred = odtlacok(&zdroj).0;
+        nove.push(k.ulohy.len());
         k.ulohy.push(Uloha {
             id: super::fronta::nove_id(),
             zdroj,
@@ -973,9 +1377,18 @@ pub fn pridaj(v: &Arc<Vnutro>, subory: Vec<(PathBuf, PathBuf)>, volby: &Volby) -
             velkost_pred,
             velkost_po: None,
             trvalo: None,
+            skupina: skupina.clone(),
+            upravy: None,
+            hlasitost: vec![],
         });
-        n += 1;
     }
+    if nove.len() < 2 {
+        // jeden súbor „spolu“ je to isté ako „zvlášť“ – a ten sa ešte doladí presnejšie
+        for &i in &nove {
+            k.ulohy[i].skupina = None;
+        }
+    }
+    let n = nove.len();
     if n > 0 && !k.pracovnik {
         k.pracovnik = true;
         let v2 = v.clone();
@@ -1022,6 +1435,16 @@ fn uprav(v: &Vnutro, id: &str, f: impl FnOnce(&mut Uloha)) {
     }
 }
 
+fn najdi(v: &Vnutro, id: &str) -> Option<Uloha> {
+    v.konverzia
+        .lock()
+        .unwrap()
+        .ulohy
+        .iter()
+        .find(|u| u.id == id)
+        .cloned()
+}
+
 async fn pracuj(v: Arc<Vnutro>) {
     loop {
         let dalsia = {
@@ -1054,7 +1477,11 @@ async fn pracuj(v: Arc<Vnutro>) {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         match vysledok {
-            Ok(Koniec::Hotovo { ciel, text }) => {
+            Ok(Koniec::Hotovo {
+                ciel,
+                text,
+                hlasitost,
+            }) => {
                 let po = odtlacok(&ciel).0;
                 v.zapis(format!(
                     "🎞 Konverzia: {meno} → {} ({text})",
@@ -1068,11 +1495,15 @@ async fn pracuj(v: Arc<Vnutro>) {
                     x.velkost_po = Some(po);
                     x.ciel = Some(ciel);
                     x.trvalo = Some(trvalo);
+                    x.hlasitost = hlasitost;
                 });
             }
-            Ok(Koniec::Netreba) => uprav(&v, &u.id, |x| {
+            Ok(Koniec::Netreba { text, hlasitost }) => uprav(&v, &u.id, |x| {
                 x.stav = "preskocene".into();
-                x.text = "Súbor už vyhovuje – nie je čo konvertovať.".into();
+                x.podiel = 0.0;
+                x.zostava = None;
+                x.text = text;
+                x.hlasitost = hlasitost;
             }),
             Err(e) if t.is_cancelled() => {
                 let _ = e;
@@ -1096,8 +1527,411 @@ async fn pracuj(v: Arc<Vnutro>) {
 }
 
 enum Koniec {
-    Hotovo { ciel: PathBuf, text: String },
-    Netreba,
+    Hotovo {
+        ciel: PathBuf,
+        text: String,
+        hlasitost: Vec<HlasitostStopy>,
+    },
+    Netreba {
+        text: String,
+        hlasitost: Vec<HlasitostStopy>,
+    },
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hlasitosť: meranie a výpočet úprav
+// ---------------------------------------------------------------------------------------------
+
+/// Zvuková stopa, ktorej sa upraví hlasitosť.
+#[derive(Debug, Clone)]
+pub struct StopaHlasitosti {
+    pub stopa: Stopa,
+    /// do prehľadu: jazyk („slk“, druhá slovenská „slk 2“) alebo „stopa N“
+    pub nazov: String,
+    /// kodér výsledku (podľa neho rezerva pod stropom špičiek)
+    pub koder: String,
+}
+
+/// Zvukové stopy plánu, ktorým sa upraví hlasitosť. Podľa mena sa pri celom výbere spolu
+/// zladia rovnaké stopy všetkých dielov (slovenský dabing so slovenským dabingom).
+pub fn stopy_hlasitosti(plan: &Plan) -> Vec<StopaHlasitosti> {
+    let zvuk: Vec<&Stopa> = plan
+        .stopy
+        .iter()
+        .filter(|(s, _)| s.druh == "zvuk")
+        .map(|(s, _)| s)
+        .collect();
+    plan.stopy
+        .iter()
+        .filter_map(|(s, a)| match a {
+            Akcia::Hlasitost(k) => Some((s, k)),
+            _ => None,
+        })
+        .map(|(s, k)| {
+            let poradie = zvuk.iter().position(|x| x.index == s.index).unwrap_or(0);
+            let skor = zvuk[..poradie]
+                .iter()
+                .filter(|x| x.jazyk == s.jazyk)
+                .count();
+            let nazov = if s.jazyk.is_empty() {
+                format!("stopa {}", poradie + 1)
+            } else if skor > 0 {
+                format!("{} {}", s.jazyk, skor + 1)
+            } else {
+                s.jazyk.clone()
+            };
+            StopaHlasitosti {
+                stopa: s.clone(),
+                nazov,
+                koder: k.koder.clone(),
+            }
+        })
+        .collect()
+}
+
+fn nova_uprava(s: &StopaHlasitosti, m: Meranie) -> Uprava {
+    Uprava::nova(
+        s.stopa.index,
+        s.nazov.clone(),
+        s.stopa.frekvencia,
+        m,
+        &s.koder,
+    )
+}
+
+fn indexy(stopy: &[StopaHlasitosti]) -> Vec<(usize, String)> {
+    stopy
+        .iter()
+        .map(|s| (s.stopa.index, String::new()))
+        .collect()
+}
+
+/// Zmeria hlasitosť stôp `(poradie stopy, reťazec filtrov pred meraním)` súboru; priebeh hlási
+/// do úlohy `id`.
+#[allow(clippy::too_many_arguments)]
+async fn zmeraj(
+    v: &Arc<Vnutro>,
+    id: &str,
+    t: &CancellationToken,
+    ff: &Path,
+    subor: &Path,
+    stopy: &[(usize, String)],
+    trvanie: Option<f64>,
+    text: &str,
+) -> Result<Vec<Meranie>, String> {
+    if stopy.is_empty() {
+        return Ok(vec![]);
+    }
+    let text = text.to_string();
+    uprav(v, id, |x| {
+        x.text = text;
+        x.podiel = 0.0;
+        x.rychlost = None;
+        x.zostava = None;
+        x.kodovac = "meranie hlasitosti (EBU R128)".into();
+    });
+    let (ok, vypis) = ffmpeg_s_priebehom(
+        v,
+        id,
+        t,
+        ff,
+        hlasitost::argumenty_merania(subor, stopy),
+        trvanie,
+    )
+    .await?;
+    if !ok {
+        return Err(format!(
+            "Meranie hlasitosti zlyhalo: {}",
+            posledna_chyba(&vypis)
+        ));
+    }
+    let m = hlasitost::rozbor_merania(&vypis);
+    (0..stopy.len())
+        .map(|n| {
+            m.get(&n)
+                .copied()
+                .ok_or_else(|| "Meranie hlasitosti nevrátilo výsledok.".to_string())
+        })
+        .collect()
+}
+
+/// Zmeria tie úpravy, pre ktoré `retazec` vráti reťazec filtrov; výsledok podľa poradia stopy.
+#[allow(clippy::too_many_arguments)]
+async fn zmeraj_vyber(
+    v: &Arc<Vnutro>,
+    id: &str,
+    t: &CancellationToken,
+    ff: &Path,
+    subor: &Path,
+    upravy: &[Uprava],
+    retazec: impl Fn(&Uprava) -> Option<String>,
+    trvanie: Option<f64>,
+    text: &str,
+) -> Result<HashMap<usize, Meranie>, String> {
+    let vyber: Vec<(usize, String)> = upravy
+        .iter()
+        .filter_map(|u| retazec(u).map(|r| (u.index, r)))
+        .collect();
+    let m = zmeraj(v, id, t, ff, subor, &vyber, trvanie, text).await?;
+    Ok(vyber.iter().map(|(i, _)| *i).zip(m).collect())
+}
+
+fn rozlozenie(stopy: &[StopaHlasitosti], index: usize) -> String {
+    stopy
+        .iter()
+        .find(|s| s.stopa.index == index)
+        .map(|s| s.stopa.rozlozenie.clone())
+        .unwrap_or_default()
+}
+
+/// Úpravy hlasitosti jedného súboru: 1. meranie, 2. pri zjemnení dynamiky meranie po ňom,
+/// 3. zisk na cieľ, 4. pri obmedzovači premeranie celého reťazca a doladenie.
+#[allow(clippy::too_many_arguments)]
+async fn priprav_hlasitost(
+    v: &Arc<Vnutro>,
+    id: &str,
+    t: &CancellationToken,
+    ff: &Path,
+    zdroj: &Path,
+    r: &Rozbor,
+    plan: &Plan,
+    volby: &Volby,
+) -> Result<Vec<Uprava>, String> {
+    let ciel = plan.hlasitost.unwrap_or(CIEL_PREDVOLENY);
+    let stopy = stopy_hlasitosti(plan);
+    let m = zmeraj(
+        v,
+        id,
+        t,
+        ff,
+        zdroj,
+        &indexy(&stopy),
+        r.trvanie,
+        "Meriam hlasitosť…",
+    )
+    .await?;
+    let mut upravy: Vec<Uprava> = stopy
+        .iter()
+        .zip(m)
+        .map(|(s, m)| nova_uprava(s, m))
+        .collect();
+    let mut po_noci: HashMap<usize, Meranie> = HashMap::new();
+    if !volby.noc.is_empty() {
+        for u in upravy.iter_mut().filter(|u| u.bez_zmeny.is_none()) {
+            if let Some(f) = hlasitost::filter_noci(&volby.noc, &rozlozenie(&stopy, u.index)) {
+                let pred = Uprava::predzosilnenie_noci(u.pred.i);
+                u.zjemnit(f, pred);
+            }
+        }
+        po_noci = zmeraj_vyber(
+            v,
+            id,
+            t,
+            ff,
+            zdroj,
+            &upravy,
+            |u| u.noc.as_ref().map(|_| u.retazec_pred_ziskom()),
+            r.trvanie,
+            "Meriam po zjemnení dynamiky…",
+        )
+        .await?;
+    }
+    for u in upravy.iter_mut() {
+        let m = po_noci.get(&u.index).copied().unwrap_or(u.pred);
+        u.urci(ciel - m.i, &m);
+    }
+    for kolo in 1..=hlasitost::KOL_DOLADENIA {
+        let text = if kolo == 1 {
+            "Dolaďujem hlasitosť po obmedzení špičiek…".to_string()
+        } else {
+            format!("Dolaďujem hlasitosť po obmedzení špičiek ({kolo}. kolo)…")
+        };
+        let namerane = zmeraj_vyber(
+            v,
+            id,
+            t,
+            ff,
+            zdroj,
+            &upravy,
+            |u| u.doladit().then(|| u.filter()),
+            r.trvanie,
+            &text,
+        )
+        .await?;
+        if namerane.is_empty() {
+            break;
+        }
+        for u in upravy.iter_mut() {
+            if let Some(m) = namerane.get(&u.index) {
+                u.dolad(m);
+            }
+        }
+    }
+    Ok(upravy)
+}
+
+/// Spoločná hlasitosť rovnakých stôp (podľa mena) všetkých dielov.
+fn spolocne_podla_mena(
+    diely: &[DielSerie],
+    hodnota: impl Fn(&DielSerie, &Uprava) -> Option<f64>,
+) -> HashMap<String, f64> {
+    let mut skupiny: HashMap<String, Vec<(f64, f64)>> = HashMap::new();
+    for d in diely {
+        for u in &d.upravy {
+            if let Some(i) = hodnota(d, u) {
+                skupiny
+                    .entry(u.nazov.clone())
+                    .or_default()
+                    .push((i, d.trvanie));
+            }
+        }
+    }
+    skupiny
+        .into_iter()
+        .filter_map(|(k, m)| hlasitost::spolocna(&m).map(|i| (k, i)))
+        .collect()
+}
+
+struct DielSerie {
+    id: String,
+    zdroj: PathBuf,
+    trvanie: f64,
+    stopy: Vec<StopaHlasitosti>,
+    upravy: Vec<Uprava>,
+    po_noci: HashMap<usize, Meranie>,
+}
+
+/// Celý výber spolu (ako album): zmerajú sa všetky diely skupiny a rovnaké stopy dostanú jeden
+/// spoločný posun – zámerné rozdiely medzi dielmi ostanú. Diel, ktorý sa nedá zmerať, sa
+/// skonvertuje samostatne (a chybu ukáže sám). Chyba sa vráti len pri zrušení.
+async fn zmeraj_seriu(v: &Arc<Vnutro>, prvy: &Uloha, t: &CancellationToken) -> Result<(), String> {
+    let Some(skupina) = prvy.skupina.clone() else {
+        return Ok(());
+    };
+    let Some(ff) = v.nastroje.ffmpeg() else {
+        return Ok(());
+    };
+    let kodery = kodery(v, &ff).await;
+    let ciel = prvy.volby.ciel_hlasitosti().unwrap_or(CIEL_PREDVOLENY);
+    let noc = prvy.volby.noc.clone();
+    let clenovia: Vec<Uloha> = v
+        .konverzia
+        .lock()
+        .unwrap()
+        .ulohy
+        .iter()
+        .filter(|x| x.skupina.as_ref() == Some(&skupina) && (x.id == prvy.id || x.stav == "caka"))
+        .cloned()
+        .collect();
+    let n = clenovia.len();
+    let mut diely: Vec<DielSerie> = vec![];
+    let vyrad = |id: &str| uprav(v, id, |x| x.skupina = None);
+    for (i, c) in clenovia.iter().enumerate() {
+        let text = format!("Meriam hlasitosť celého výberu ({}/{n})…", i + 1);
+        let zmerany = async {
+            let r = rozbor(v, &ff, &c.zdroj).await?;
+            let plan = naplanuj_volby(&r, &c.volby, &pripona(&c.zdroj), &kodery);
+            let stopy = stopy_hlasitosti(&plan);
+            let m = zmeraj(
+                v,
+                &prvy.id,
+                t,
+                &ff,
+                &c.zdroj,
+                &indexy(&stopy),
+                r.trvanie,
+                &text,
+            )
+            .await?;
+            Ok::<_, String>((r.trvanie, stopy, m))
+        }
+        .await;
+        match zmerany {
+            Ok((trvanie, stopy, m)) => {
+                let upravy = stopy
+                    .iter()
+                    .zip(m)
+                    .map(|(s, m)| nova_uprava(s, m))
+                    .collect();
+                diely.push(DielSerie {
+                    id: c.id.clone(),
+                    zdroj: c.zdroj.clone(),
+                    trvanie: trvanie.unwrap_or(1.0),
+                    stopy,
+                    upravy,
+                    po_noci: HashMap::new(),
+                });
+                if c.id != prvy.id {
+                    uprav(v, &c.id, |x| {
+                        x.text = "Hlasitosť zmeraná – čaká na konverziu".into()
+                    });
+                }
+            }
+            Err(e) if t.is_cancelled() => return Err(e),
+            Err(_) => vyrad(&c.id),
+        }
+    }
+    if !noc.is_empty() {
+        let pred = spolocne_podla_mena(&diely, |_, u| u.bez_zmeny.is_none().then_some(u.pred.i));
+        for d in diely.iter_mut() {
+            for u in d.upravy.iter_mut().filter(|u| u.bez_zmeny.is_none()) {
+                let filtre = hlasitost::filter_noci(&noc, &rozlozenie(&d.stopy, u.index));
+                if let (Some(f), Some(i)) = (filtre, pred.get(&u.nazov)) {
+                    u.zjemnit(f, Uprava::predzosilnenie_noci(*i));
+                }
+            }
+        }
+        let pocet = diely.len();
+        let mut zle: Vec<String> = vec![];
+        for (i, d) in diely.iter_mut().enumerate() {
+            let text = format!("Meriam po zjemnení dynamiky ({}/{pocet})…", i + 1);
+            match zmeraj_vyber(
+                v,
+                &prvy.id,
+                t,
+                &ff,
+                &d.zdroj,
+                &d.upravy,
+                |u| u.noc.as_ref().map(|_| u.retazec_pred_ziskom()),
+                Some(d.trvanie),
+                &text,
+            )
+            .await
+            {
+                Ok(m) => d.po_noci = m,
+                Err(e) if t.is_cancelled() => return Err(e),
+                Err(_) => zle.push(d.id.clone()),
+            }
+        }
+        for id in &zle {
+            vyrad(id);
+        }
+        diely.retain(|d| !zle.contains(&d.id));
+    }
+    let spolocne = spolocne_podla_mena(&diely, |d, u| {
+        u.bez_zmeny
+            .is_none()
+            .then(|| d.po_noci.get(&u.index).copied().unwrap_or(u.pred).i)
+    });
+    for d in diely.iter_mut() {
+        for u in d.upravy.iter_mut() {
+            let m = d.po_noci.get(&u.index).copied().unwrap_or(u.pred);
+            match spolocne.get(&u.nazov) {
+                Some(i) => u.urci(ciel - i, &m),
+                None => u.urci(ciel - m.i, &m),
+            }
+        }
+        let upravy = d.upravy.clone();
+        uprav(v, &d.id, |x| x.upravy = Some(upravy));
+    }
+    Ok(())
+}
+
+fn pocet_stop(n: usize) -> String {
+    match n {
+        1 => "1 stopy".into(),
+        n => format!("{n} stôp"),
+    }
 }
 
 async fn konvertuj(v: &Arc<Vnutro>, u: &Uloha, t: &CancellationToken) -> Result<Koniec, String> {
@@ -1108,10 +1942,47 @@ async fn konvertuj(v: &Arc<Vnutro>, u: &Uloha, t: &CancellationToken) -> Result<
     if !u.zdroj.is_file() {
         return Err("Súbor už nie je na disku.".into());
     }
+    let kodery = kodery(v, &ff).await;
     let r = rozbor(v, &ff, &u.zdroj).await?;
-    let plan = naplanuj(&r, &u.volby.profil, &pripona(&u.zdroj));
-    if plan.netreba(&pripona(&u.zdroj)) {
-        return Ok(Koniec::Netreba);
+    let pripona_zdroja = pripona(&u.zdroj);
+    let povodny = naplanuj(&r, &u.volby.profil, &pripona_zdroja);
+    let mut plan = naplanuj_volby(&r, &u.volby, &pripona_zdroja, &kodery);
+    // hlasitosť: zmerať a vypočítať úpravy (pri celom výbere spolu vopred pre všetky diely)
+    let mut upravy: Vec<Uprava> = vec![];
+    if plan.upravuje_hlasitost() {
+        let mut vopred = u.upravy.clone();
+        if vopred.is_none() && u.skupina.is_some() {
+            zmeraj_seriu(v, u, t).await?;
+            vopred = najdi(v, &u.id).and_then(|x| x.upravy);
+        }
+        upravy = match vopred {
+            Some(x) => x,
+            None => priprav_hlasitost(v, &u.id, t, &ff, &u.zdroj, &r, &plan, &u.volby).await?,
+        };
+        // stopy, ktoré už sedia (alebo sú ticho), sa nemenia – ostane im pôvodný plán
+        for (i, (s, a)) in plan.stopy.iter_mut().enumerate() {
+            let upravi = upravy
+                .iter()
+                .any(|x| x.index == s.index && x.bez_zmeny.is_none());
+            if matches!(a, Akcia::Hlasitost(_)) && !upravi {
+                *a = povodny.stopy[i].1.clone();
+            }
+        }
+    }
+    let mut prehlad: Vec<HlasitostStopy> = upravy
+        .iter()
+        .map(|x| HlasitostStopy::z_upravy(x, None))
+        .collect();
+    if plan.netreba(&pripona_zdroja) {
+        let text = if upravy.is_empty() {
+            "Súbor už vyhovuje – nie je čo konvertovať."
+        } else {
+            "Hlasitosť už sedí – nie je čo meniť."
+        };
+        return Ok(Koniec::Netreba {
+            text: text.into(),
+            hlasitost: prehlad,
+        });
     }
     let mut akc = PROCESOR;
     if plan.obraz() && u.volby.akceleracia != "procesor" {
@@ -1126,7 +1997,7 @@ async fn konvertuj(v: &Arc<Vnutro>, u: &Uloha, t: &CancellationToken) -> Result<
             }
         };
     }
-    let vystup = PathBuf::from(v.priecinok_vystupu());
+    let vystup = v.priecinok_konverzie();
     let ciel = ciel(&u.zdroj, &u.koren, plan.pripona, &u.volby, &vystup);
     let priecinok = ciel.parent().map(Path::to_path_buf).unwrap_or_default();
     std::fs::create_dir_all(&priecinok).map_err(|e| format!("Priečinok sa nedá vytvoriť: {e}"))?;
@@ -1134,7 +2005,7 @@ async fn konvertuj(v: &Arc<Vnutro>, u: &Uloha, t: &CancellationToken) -> Result<
         ".{}.kometa-konverzia",
         ciel.file_name().unwrap_or_default().to_string_lossy()
     ));
-    let mut vysledok = spusti_ffmpeg(v, u, t, &ff, &docasny, &plan, akc, r.trvanie).await;
+    let mut vysledok = spusti_ffmpeg(v, u, t, &ff, &docasny, &plan, akc, r.trvanie, &upravy).await;
     if vysledok.is_err() && !t.is_cancelled() && akc != PROCESOR {
         // grafická karta zlyhala (napr. nepodporovaný formát) – ešte raz procesorom
         v.zapis(format!(
@@ -1142,7 +2013,7 @@ async fn konvertuj(v: &Arc<Vnutro>, u: &Uloha, t: &CancellationToken) -> Result<
             akc.nazov
         ));
         akc = PROCESOR;
-        vysledok = spusti_ffmpeg(v, u, t, &ff, &docasny, &plan, akc, r.trvanie).await;
+        vysledok = spusti_ffmpeg(v, u, t, &ff, &docasny, &plan, akc, r.trvanie, &upravy).await;
     }
     if let Err(e) = vysledok {
         let _ = std::fs::remove_file(&docasny);
@@ -1187,6 +2058,59 @@ async fn konvertuj(v: &Arc<Vnutro>, u: &Uloha, t: &CancellationToken) -> Result<
             "Kontrola výsledku neprešla: {e}. Originál ostal bez zmeny."
         ));
     }
+    // kontrola hlasitosti: upravené stopy sa zmerajú na hotovom súbore
+    let kontrolovane: Vec<(usize, &Uprava)> = plan
+        .vystupne_stopy()
+        .into_iter()
+        .filter_map(|(i, o, a)| match a {
+            Akcia::Hlasitost(_) => upravy
+                .iter()
+                .find(|x| x.index == i && x.bez_zmeny.is_none())
+                .map(|x| (o, x)),
+            _ => None,
+        })
+        .collect();
+    if !kontrolovane.is_empty() {
+        let kodovac = najdi(v, &u.id).map(|x| x.kodovac).unwrap_or_default();
+        let stopy: Vec<(usize, String)> = kontrolovane
+            .iter()
+            .map(|(o, _)| (*o, String::new()))
+            .collect();
+        let namerane = zmeraj(
+            v,
+            &u.id,
+            t,
+            &ff,
+            &docasny,
+            &stopy,
+            r.trvanie,
+            "Kontrolujem hlasitosť výsledku…",
+        )
+        .await;
+        let chyba = match &namerane {
+            Err(e) => Some(e.clone()),
+            Ok(m) => kontrolovane
+                .iter()
+                .zip(m)
+                .find_map(|((_, x), m)| hlasitost::vysledok_sedi(x, m).err()),
+        };
+        if let Some(e) = chyba {
+            let _ = std::fs::remove_file(&docasny);
+            if t.is_cancelled() {
+                return Err(e);
+            }
+            return Err(format!(
+                "Kontrola hlasitosti neprešla: {e}. Originál ostal bez zmeny."
+            ));
+        }
+        uprav(v, &u.id, |x| x.kodovac = kodovac);
+        let namerane = namerane.unwrap_or_default();
+        for ((_, x), m) in kontrolovane.iter().zip(&namerane) {
+            if let Some(p) = prehlad.iter_mut().find(|p| p.nazov == x.nazov) {
+                *p = HlasitostStopy::z_upravy(x, Some(m));
+            }
+        }
+    }
     let mut ciel = ciel;
     std::fs::rename(&docasny, &ciel).map_err(|e| format!("Výsledok sa nedá uložiť: {e}"))?;
     let mut text = if plan.obraz() {
@@ -1204,6 +2128,33 @@ async fn konvertuj(v: &Arc<Vnutro>, u: &Uloha, t: &CancellationToken) -> Result<
     } else {
         "obraz bez zmeny".to_string()
     };
+    let upravene: Vec<&HlasitostStopy> = prehlad.iter().filter(|p| p.bez_zmeny.is_none()).collect();
+    let zmena = |p: &HlasitostStopy| {
+        format!(
+            "{} → {}",
+            p.pred.map(lufs).unwrap_or_default(),
+            p.po.map(lufs).unwrap_or_default()
+        )
+    };
+    match upravene.as_slice() {
+        [] => {}
+        [p] => text.push_str(&format!(", hlasitosť {} LUFS", zmena(p))),
+        p if p.len() <= 3 => {
+            let stopy: Vec<String> = p
+                .iter()
+                .map(|p| format!("{} {}", p.nazov, zmena(p)))
+                .collect();
+            text.push_str(&format!(", hlasitosť {} LUFS", stopy.join(" · ")))
+        }
+        p => text.push_str(&format!(
+            ", hlasitosť {} na {} LUFS",
+            pocet_stop(p.len()),
+            lufs(plan.hlasitost.unwrap_or(CIEL_PREDVOLENY))
+        )),
+    }
+    if upravene.iter().any(|p| p.znizeny) {
+        text.push_str(" – cieľ mierne znížený, aby sa zvuk neskreslil");
+    }
     if u.volby.do_kosa {
         let zdroj = u.zdroj.clone();
         let zmazany = tokio::task::spawn_blocking(move || trash::delete(&zdroj).is_ok())
@@ -1224,43 +2175,54 @@ async fn konvertuj(v: &Arc<Vnutro>, u: &Uloha, t: &CancellationToken) -> Result<
             text.push_str(", originál sa nepodarilo dať do Koša");
         }
     }
-    Ok(Koniec::Hotovo { ciel, text })
+    Ok(Koniec::Hotovo {
+        ciel,
+        text,
+        hlasitost: prehlad,
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn spusti_ffmpeg(
+fn posledna_chyba(vypis: &str) -> String {
+    let riadky: Vec<&str> = vypis
+        .lines()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .collect();
+    riadky
+        .iter()
+        .rev()
+        .find(|r| {
+            let r = r.to_ascii_lowercase();
+            r.contains("error") || r.contains("invalid") || r.contains("no such")
+        })
+        .or(riadky.last())
+        .map(|r| r.to_string())
+        .unwrap_or_else(|| "neznáma chyba".into())
+}
+
+/// Spustí FFmpeg a hlási priebeh do úlohy `id` (`-progress pipe:1`). Vráti, či skončil
+/// úspešne, a jeho výpis. Pri zrušení ho zastaví a vráti chybu „Zrušené“.
+async fn ffmpeg_s_priebehom(
     v: &Arc<Vnutro>,
-    u: &Uloha,
+    id: &str,
     t: &CancellationToken,
     ff: &Path,
-    docasny: &Path,
-    plan: &Plan,
-    akc: Akcelerator,
+    args: Vec<std::ffi::OsString>,
     trvanie: Option<f64>,
-) -> Result<(), String> {
+) -> Result<(bool, String), String> {
     let mut c = ffmpeg_prikaz(ff);
-    c.args(argumenty(&u.zdroj, docasny, plan, &u.volby, akc))
+    c.args(args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let kodovac = if plan.obraz() {
-        akc.nazov.to_string()
-    } else {
-        "len kopírovanie a zvuk".to_string()
-    };
-    uprav(v, &u.id, |x| {
-        x.kodovac = kodovac;
-        x.text = "Konvertujem…".into();
-        x.podiel = 0.0;
-    });
     let mut d = c.spawn().map_err(|e| format!("FFmpeg sa nespustil: {e}"))?;
     let stdout = d.stdout.take().unwrap();
     let mut stderr = d.stderr.take().unwrap();
-    let chyby = tokio::spawn(async move {
+    let vypis = tokio::spawn(async move {
         let mut s = String::new();
         let _ = stderr.read_to_string(&mut s).await;
         s
     });
-    let id = u.id.clone();
+    let id = id.to_string();
     let v2 = v.clone();
     let priebeh = tokio::spawn(async move {
         let mut riadky = tokio::io::BufReader::new(stdout).lines();
@@ -1304,23 +2266,51 @@ async fn spusti_ffmpeg(
         _ = t.cancelled() => {
             let _ = d.kill().await;
             let _ = priebeh.await;
-            let _ = std::fs::remove_file(docasny);
             return Err("Zrušené".into());
         }
     };
     let _ = priebeh.await;
-    let chyby = chyby.await.unwrap_or_default();
-    if stav.success() {
-        Ok(())
+    let vypis = vypis.await.unwrap_or_default();
+    Ok((stav.success(), vypis))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn spusti_ffmpeg(
+    v: &Arc<Vnutro>,
+    u: &Uloha,
+    t: &CancellationToken,
+    ff: &Path,
+    docasny: &Path,
+    plan: &Plan,
+    akc: Akcelerator,
+    trvanie: Option<f64>,
+    upravy: &[Uprava],
+) -> Result<(), String> {
+    let kodovac = if plan.obraz() {
+        akc.nazov.to_string()
+    } else if plan.upravuje_hlasitost() {
+        "obraz sa kopíruje, upravuje sa zvuk".to_string()
     } else {
-        let posledna = chyby
-            .lines()
-            .rev()
-            .find(|r| !r.trim().is_empty())
-            .unwrap_or("neznáma chyba")
-            .trim()
-            .to_string();
-        Err(format!("FFmpeg skončil s chybou: {posledna}"))
+        "len kopírovanie a zvuk".to_string()
+    };
+    uprav(v, &u.id, |x| {
+        x.kodovac = kodovac;
+        x.text = "Konvertujem…".into();
+        x.podiel = 0.0;
+        x.rychlost = None;
+        x.zostava = None;
+    });
+    let args = argumenty(&u.zdroj, docasny, plan, &u.volby, akc, upravy);
+    match ffmpeg_s_priebehom(v, &u.id, t, ff, args, trvanie).await {
+        Ok((true, _)) => Ok(()),
+        Ok((false, vypis)) => Err(format!(
+            "FFmpeg skončil s chybou: {}",
+            posledna_chyba(&vypis)
+        )),
+        Err(e) => {
+            let _ = std::fs::remove_file(docasny);
+            Err(e)
+        }
     }
 }
 
@@ -1427,6 +2417,7 @@ mod skusky {
             &p,
             &Volby::default(),
             KANDIDATI[0],
+            &[],
         );
         let a: Vec<String> = a.iter().map(|x| x.to_string_lossy().into_owned()).collect();
         let t = a.join(" ");
@@ -1448,7 +2439,14 @@ mod skusky {
             kvalita: "mensia".into(),
             ..Volby::default()
         };
-        let a = argumenty(Path::new("a.mkv"), Path::new("b"), &p, &volby, PROCESOR);
+        let a = argumenty(
+            Path::new("a.mkv"),
+            Path::new("b"),
+            &p,
+            &volby,
+            PROCESOR,
+            &[],
+        );
         let t: Vec<String> = a.iter().map(|x| x.to_string_lossy().into_owned()).collect();
         let t = t.join(" ");
         assert!(!t.contains("-hwaccel"), "{t}");
@@ -1457,6 +2455,299 @@ mod skusky {
             "{t}"
         );
         assert!(t.ends_with("-f matroska b"), "{t}");
+    }
+
+    const VSETKY: Kodery = Kodery {
+        mp3: true,
+        opus: true,
+        vorbis: true,
+    };
+
+    fn film() -> Rozbor {
+        rozbor_z_ffprobe(&json!({
+            "format": {"duration": "2700"},
+            "streams": [
+                {"index": 0, "codec_type": "video", "codec_name": "hevc", "width": 1920, "height": 1080, "pix_fmt": "yuv420p10le"},
+                {"index": 1, "codec_type": "audio", "codec_name": "ac3", "channels": 6, "channel_layout": "5.1(side)", "sample_rate": "48000", "sample_fmt": "fltp", "bit_rate": "384000", "tags": {"language": "slk"}},
+                {"index": 2, "codec_type": "audio", "codec_name": "opus", "channels": 2, "channel_layout": "stereo", "sample_rate": "48000", "tags": {"language": "eng", "BPS": "96000"}},
+                {"index": 3, "codec_type": "audio", "codec_name": "flac", "channels": 2, "sample_rate": "44100", "sample_fmt": "s16", "tags": {"language": "slk", "title": "Komentár"}},
+                {"index": 4, "codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle"},
+                {"index": 5, "codec_type": "attachment", "codec_name": "ttf"}
+            ]
+        }))
+    }
+
+    #[test]
+    fn rozbor_zvuku() {
+        let r = film();
+        let s = &r.stopy[1];
+        assert_eq!(
+            (
+                s.rozlozenie.as_str(),
+                s.frekvencia,
+                s.vzorky.as_str(),
+                s.kbps
+            ),
+            ("5.1(side)", 48_000, "fltp", 384)
+        );
+        assert_eq!(r.stopy[2].kbps, 96); // MKV: rýchlosť zo značky BPS
+        assert_eq!(r.stopy[3].frekvencia, 44_100);
+        let k =
+            Kodery::z_vypisu(" A....D aac  AAC\n A....D libmp3lame  MP3\n A....D libopus Opus\n");
+        assert_eq!(
+            k,
+            Kodery {
+                mp3: true,
+                opus: true,
+                vorbis: false
+            }
+        );
+    }
+
+    #[test]
+    fn volby_hlasitosti() {
+        let v: Volby = serde_json::from_value(json!({"profil": "zvuk"})).unwrap();
+        assert_eq!(
+            (v.ciel_hlasitosti(), v.noc.as_str(), v.seria.as_str()),
+            (None, "", "zvlast")
+        );
+        let v: Volby = serde_json::from_value(json!({"profil": "hlasitost"})).unwrap();
+        assert_eq!(v.ciel_hlasitosti(), Some(-16.0));
+        let v: Volby =
+            serde_json::from_value(json!({"profil": "tv", "hlasitost": -23, "seria": "spolu"}))
+                .unwrap();
+        assert_eq!(v.ciel_hlasitosti(), Some(-23.0));
+        assert!(v.spolu());
+        // nezmyselný cieľ sa obmedzí
+        let v: Volby = serde_json::from_value(json!({"hlasitost": -2})).unwrap();
+        assert_eq!(v.ciel_hlasitosti(), Some(hlasitost::CIEL_DO));
+        let v: Volby = serde_json::from_value(json!({"seria": "spolu"})).unwrap();
+        assert!(!v.spolu()); // bez hlasitosti nie je čo robiť spolu
+    }
+
+    #[test]
+    fn plan_len_hlasitost() {
+        // MKV ostane MKV, obraz HEVC 10-bit aj titulky PGS a prílohy sa skopírujú
+        let p = naplanuj_volby(
+            &film(),
+            &serde_json::from_value(json!({"profil": "hlasitost"})).unwrap(),
+            "mkv",
+            &VSETKY,
+        );
+        assert_eq!(
+            (p.format, p.pripona, p.hlasitost),
+            ("matroska", "mkv", Some(-16.0))
+        );
+        assert!(!p.obraz() && p.upravuje_hlasitost());
+        assert_eq!(p.stopy[0].1, Akcia::Kopia);
+        assert_eq!(p.stopy[4].1, Akcia::Kopia);
+        assert_eq!(p.stopy[5].1, Akcia::Kopia);
+        // kodek ostane: AC-3 (aspoň 448 kb/s pri 5.1), Opus, FLAC 16-bit
+        assert_eq!(
+            p.stopy[1].1,
+            Akcia::Hlasitost(Kodovanie {
+                koder: "ac3".into(),
+                kbps: Some(448),
+                vzorky: None
+            })
+        );
+        assert_eq!(
+            p.stopy[2].1,
+            Akcia::Hlasitost(Kodovanie {
+                koder: "libopus".into(),
+                kbps: Some(128),
+                vzorky: None
+            })
+        );
+        assert_eq!(
+            p.stopy[3].1,
+            Akcia::Hlasitost(Kodovanie {
+                koder: "flac".into(),
+                kbps: None,
+                vzorky: Some("s16")
+            })
+        );
+        assert_eq!(
+            p.popis()[1],
+            "zvuk AC-3 5.1 (slk) → hlasitosť −16 LUFS, AC-3 448 kb/s"
+        );
+        assert_eq!(
+            p.popis()[3],
+            "zvuk FLAC 2.0 (slk) → hlasitosť −16 LUFS, FLAC bezstratovo"
+        );
+        // bez kodéra Opus: AAC
+        let p2 = naplanuj_volby(
+            &film(),
+            &serde_json::from_value(json!({"profil": "hlasitost"})).unwrap(),
+            "mkv",
+            &Kodery::default(),
+        );
+        assert_eq!(
+            p2.stopy[2].1,
+            Akcia::Hlasitost(Kodovanie {
+                koder: "aac".into(),
+                kbps: Some(192),
+                vzorky: None
+            })
+        );
+        // bez hlasitosti by sa nerobilo nič – súbor netreba
+        let bez = naplanuj(&film(), "hlasitost", "mkv");
+        assert!(bez.netreba("mkv"));
+        // AVI ani TS Kometa nezapíše – MKV; keď hlasitosť sedí, ani ten sa nerobí
+        let r = rozbor_z_ffprobe(&json!({"streams": [
+            {"index": 0, "codec_type": "video", "codec_name": "mpeg4", "width": 720, "height": 576},
+            {"index": 1, "codec_type": "audio", "codec_name": "mp3", "channels": 2, "bit_rate": "128000"}]}));
+        let p = naplanuj(&r, "hlasitost", "avi");
+        assert_eq!((p.format, p.pripona), ("matroska", "mkv"));
+        assert!(p.netreba("avi"));
+        let p = s_hlasitostou(p, -16.0, &VSETKY);
+        assert_eq!(
+            p.stopy[1].1,
+            Akcia::Hlasitost(Kodovanie {
+                koder: "libmp3lame".into(),
+                kbps: Some(192),
+                vzorky: None
+            })
+        );
+        assert!(!p.netreba("avi"));
+    }
+
+    #[test]
+    fn plan_hlasitost_v_ostatnych_profiloch() {
+        let tv: Volby = serde_json::from_value(json!({"profil": "tv", "hlasitost": -16})).unwrap();
+        let p = naplanuj_volby(&film(), &tv, "mkv", &VSETKY);
+        // obraz HEVC 10-bit sa pre TV prekóduje ako predtým – kvôli profilu, nie kvôli hlasitosti
+        assert_eq!(p.stopy[0].1, Akcia::Obraz(Kodek::H264));
+        // AC-3 ostane AC-3, Opus a FLAC sa v profile TV menia na AAC
+        assert!(matches!(&p.stopy[1].1, Akcia::Hlasitost(k) if k.koder == "ac3"));
+        assert!(matches!(&p.stopy[2].1, Akcia::Hlasitost(k) if k.koder == "aac"));
+        assert!(matches!(&p.stopy[3].1, Akcia::Hlasitost(k) if k.koder == "aac"));
+        // profil „len zvuk“ s hlasitosťou: obraz sa skopíruje
+        let z: Volby = serde_json::from_value(json!({"profil": "zvuk", "hlasitost": -23})).unwrap();
+        let p = naplanuj_volby(&film(), &z, "mkv", &VSETKY);
+        assert_eq!(p.stopy[0].1, Akcia::Kopia);
+        assert!(p.popis()[1].contains("hlasitosť −23 LUFS"));
+        // MP3 bez kodéra LAME: zvuk z MP3 skončí ako M4A s AAC
+        let mp3 = rozbor_z_ffprobe(&json!({"streams": [
+            {"index": 0, "codec_type": "audio", "codec_name": "mp3", "channels": 2, "bit_rate": "320000"},
+            {"index": 1, "codec_type": "video", "codec_name": "mjpeg", "disposition": {"attached_pic": 1}}]}));
+        let h: Volby = serde_json::from_value(json!({"profil": "hlasitost"})).unwrap();
+        let p = naplanuj_volby(&mp3, &h, "mp3", &VSETKY);
+        assert_eq!((p.format, p.pripona), ("mp3", "mp3"));
+        assert!(
+            matches!(&p.stopy[0].1, Akcia::Hlasitost(k) if k.koder == "libmp3lame" && k.kbps == Some(320))
+        );
+        assert_eq!(p.stopy[1].1, Akcia::Kopia); // obal ostane
+        let p = naplanuj_volby(&mp3, &h, "mp3", &Kodery::default());
+        assert_eq!((p.format, p.pripona), ("mp4", "m4a"));
+        assert!(
+            matches!(&p.stopy[0].1, Akcia::Hlasitost(k) if k.koder == "aac" && k.kbps == Some(320))
+        );
+        // WAV ostane WAV (PCM)
+        let wav = rozbor_z_ffprobe(
+            &json!({"streams": [{"index": 0, "codec_type": "audio", "codec_name": "pcm_s24le", "channels": 2}]}),
+        );
+        let p = naplanuj_volby(&wav, &h, "wav", &VSETKY);
+        assert_eq!(
+            (p.format, &p.stopy[0].1),
+            (
+                "wav",
+                &Akcia::Hlasitost(Kodovanie {
+                    koder: "pcm_s24le".into(),
+                    kbps: None,
+                    vzorky: None
+                })
+            )
+        );
+    }
+
+    #[test]
+    fn mena_stop_hlasitosti() {
+        let h: Volby = serde_json::from_value(json!({"profil": "hlasitost"})).unwrap();
+        let p = naplanuj_volby(&film(), &h, "mkv", &VSETKY);
+        let mena: Vec<String> = stopy_hlasitosti(&p).into_iter().map(|s| s.nazov).collect();
+        assert_eq!(mena, ["slk", "eng", "slk 2"]);
+        let r = rozbor_z_ffprobe(&json!({"streams": [
+            {"index": 0, "codec_type": "video", "codec_name": "h264"},
+            {"index": 1, "codec_type": "audio", "codec_name": "aac", "channels": 2},
+            {"index": 2, "codec_type": "audio", "codec_name": "aac", "channels": 2}]}));
+        let p = naplanuj_volby(&r, &h, "mp4", &VSETKY);
+        let mena: Vec<String> = stopy_hlasitosti(&p).into_iter().map(|s| s.nazov).collect();
+        assert_eq!(mena, ["stopa 1", "stopa 2"]);
+    }
+
+    #[test]
+    fn argumenty_s_hlasitostou() {
+        let h: Volby =
+            serde_json::from_value(json!({"profil": "hlasitost", "hlasitost": -16})).unwrap();
+        let p = naplanuj_volby(&film(), &h, "mkv", &VSETKY);
+        let mut u1 = Uprava::nova(
+            1,
+            "slk".into(),
+            48_000,
+            Meranie {
+                i: -24.0,
+                lra: 15.0,
+                tp: -0.5,
+            },
+            "ac3",
+        );
+        u1.urci(8.0, &u1.pred.clone());
+        let mut u3 = Uprava::nova(
+            3,
+            "slk 2".into(),
+            44_100,
+            Meranie {
+                i: -14.0,
+                lra: 5.0,
+                tp: -6.0,
+            },
+            "flac",
+        );
+        u3.urci(-2.0, &u3.pred.clone());
+        let a = argumenty(
+            Path::new("/v/film.mkv"),
+            Path::new("/v/.film (konverzia).mkv.kometa-konverzia"),
+            &p,
+            &h,
+            PROCESOR,
+            &[u1, u3],
+        );
+        let t: Vec<String> = a.iter().map(|x| x.to_string_lossy().into_owned()).collect();
+        let t = t.join(" ");
+        // obraz sa nikdy neprekóduje
+        assert!(t.contains("-map 0:0 -c:0 copy"), "{t}");
+        assert!(!t.contains("-hwaccel"), "{t}");
+        assert!(t.contains("-map 0:1 -c:1 ac3 -b:1 448k -filter:1 volume=8.00dB:precision=float,aresample=192000,alimiter="), "{t}");
+        // stopa bez úpravy v zozname sa len prekóduje (sem by sa nedostala – vráti sa jej kópia)
+        assert!(
+            t.contains("-map 0:2 -c:2 libopus -b:2 128k -map 0:3"),
+            "{t}"
+        );
+        assert!(t.contains("-map 0:3 -c:3 flac -sample_fmt:3 s16 -filter:3 volume=-2.00dB:precision=float -map 0:4 -c:4 copy"), "{t}");
+        assert!(
+            t.ends_with("-f matroska /v/.film (konverzia).mkv.kometa-konverzia"),
+            "{t}"
+        );
+        // výstupné poradie stôp
+        let o: Vec<(usize, usize)> = p
+            .vystupne_stopy()
+            .into_iter()
+            .map(|(i, o, _)| (i, o))
+            .collect();
+        assert_eq!(o, [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5)]);
+        let tv = naplanuj_volby(
+            &film(),
+            &serde_json::from_value(json!({"profil": "tv", "hlasitost": -16})).unwrap(),
+            "mkv",
+            &VSETKY,
+        );
+        let o: Vec<(usize, usize)> = tv
+            .vystupne_stopy()
+            .into_iter()
+            .map(|(i, o, _)| (i, o))
+            .collect();
+        assert_eq!(o, [(0, 0), (1, 1), (2, 2), (3, 3)]); // PGS a príloha MP4 neudrží
     }
 
     #[test]
@@ -1503,14 +2794,14 @@ mod skusky {
             ciel(&e1, &s, "mkv", &v, &d),
             s.join("S01/E01 (konverzia 2).mkv")
         );
-        // do KONVERZIA so štruktúrou od vybraného priečinka
+        // do priečinka pre konverzie so štruktúrou od vybraného priečinka
         let v = Volby {
             kam: "priecinok".into(),
             ..Volby::default()
         };
         assert_eq!(
             ciel(&e1, &s, "mp4", &v, &d.join("out")),
-            d.join("out/KONVERZIA/Seriál/S01/E01.mp4")
+            d.join("out/Seriál/S01/E01.mp4")
         );
         let _ = std::fs::remove_dir_all(&d);
     }

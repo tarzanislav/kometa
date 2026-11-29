@@ -13,6 +13,10 @@ pub trait Prostredie: Send + Sync {
     fn schranka(&self) -> String;
     /// Otvorí priečinok, prípadne v ňom označí súbor.
     fn otvor(&self, priecinok: &Path, oznac: Option<&Path>);
+    /// Výber priečinka, kam sa ukladajú konverzie. Prázdny reťazec = zrušené.
+    fn vyber_priecinok_konverzie(&self, zaciatok: &str) -> String {
+        vyber_priecinok_konverzie(zaciatok)
+    }
     /// Výber súborov (alebo priečinkov) na konverziu – viac naraz. Prázdne = zrušené.
     fn vyber_na_konverziu(&self, priecinky: bool, zaciatok: &str) -> Vec<String> {
         vyber_na_konverziu(priecinky, zaciatok)
@@ -33,6 +37,12 @@ pub trait Prostredie: Send + Sync {
     }
     /// Krátke systémové oznámenie (aj keď je okno v pozadí).
     fn oznam(&self, _nadpis: &str, _text: &str) {}
+    /// Oznámenie, po ktorého kliknutí sa okno ukáže na karte `stranka` („schranka“,
+    /// „stahovanie“) – aplikácia vtedy zavolá [`super::Sluzba::ukaz_stranku`].
+    fn oznam_so_strankou(&self, nadpis: &str, text: &str, stranka: &str) {
+        let _ = stranka;
+        self.oznam(nadpis, text);
+    }
 
     /// Zavrie Kometu (pred inštaláciou aktualizácie). Aplikácia zavrie okno a uloží front.
     fn ukonci(&self) {
@@ -110,6 +120,20 @@ fn as_retazec(s: &str) -> String {
 }
 
 impl Prostredie for Systemove {
+    fn oznam_so_strankou(&self, nadpis: &str, text: &str, stranka: &str) {
+        // pre skúšky: oznámenia sa zapíšu do súboru (nadpis, text, karta po kliknutí)
+        if let Some(f) = skuska("KOMETA_SKUSKA_OZNAMENIA") {
+            use std::io::Write;
+            if let Ok(mut s) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(f)
+            {
+                let _ = writeln!(s, "{nadpis}\t{text}\t{stranka}");
+            }
+        }
+    }
+
     fn sleduje_schranku(&self) -> bool {
         skuska("KOMETA_SKUSKA_SCHRANKA").is_some()
     }
@@ -332,6 +356,57 @@ impl Prostredie for Systemove {
                 .stderr(Stdio::null())
                 .spawn();
         }
+    }
+}
+
+/// Výber priečinka pre konverzie dialógom systému. Pre skúšky (`KOMETA_SKUSKA_PRIECINOK`) sa
+/// cesta prečíta zo súboru.
+pub fn vyber_priecinok_konverzie(zaciatok: &str) -> String {
+    if let Some(f) = skuska("KOMETA_SKUSKA_PRIECINOK") {
+        return std::fs::read_to_string(f)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+    }
+    let nadpis = "Kam ukladať konverzie";
+    #[cfg(windows)]
+    {
+        let s = format!(
+            "Add-Type -AssemblyName System.Windows.Forms;$d=New-Object System.Windows.Forms.FolderBrowserDialog;\
+             $d.Description='{nadpis}';$d.UseDescriptionForTitle=$true;$d.ShowNewFolderButton=$true;$d.SelectedPath={};\
+             if($d.ShowDialog() -eq 'OK'){{$d.SelectedPath}}",
+            ps_retazec(zaciatok)
+        );
+        powershell(&s).unwrap_or_default()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut s = format!("POSIX path of (choose folder with prompt \"{nadpis}\"");
+        if Path::new(zaciatok).is_dir() {
+            s.push_str(&format!(
+                " default location (POSIX file {})",
+                as_retazec(zaciatok)
+            ));
+        }
+        s.push(')');
+        spusti("osascript", &["-e", &s])
+            .map(|p| p.trim_end_matches('/').to_string())
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let z = format!("{}/", zaciatok.trim_end_matches('/'));
+        spusti(
+            "zenity",
+            &[
+                "--file-selection",
+                "--directory",
+                &format!("--title={nadpis}"),
+                &format!("--filename={z}"),
+            ],
+        )
+        .or_else(|| spusti("kdialog", &["--getexistingdirectory", zaciatok]))
+        .unwrap_or_default()
     }
 }
 

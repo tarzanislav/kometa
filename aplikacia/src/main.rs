@@ -53,6 +53,20 @@ impl Prostredie for Okno {
             .unwrap_or_default()
     }
 
+    fn vyber_priecinok_konverzie(&self, zaciatok: &str) -> String {
+        let mut d = self.app.dialog().file().set_title("Kam ukladať konverzie");
+        if Path::new(zaciatok).is_dir() {
+            d = d.set_directory(zaciatok);
+        }
+        if let Some(w) = self.app.get_webview_window("main") {
+            d = d.set_parent(&w);
+        }
+        d.blocking_pick_folder()
+            .and_then(|p| p.into_path().ok())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
     fn vyber_na_konverziu(&self, priecinky: bool, zaciatok: &str) -> Vec<String> {
         let mut d = self.app.dialog().file();
         if Path::new(zaciatok).is_dir() {
@@ -125,6 +139,10 @@ impl Prostredie for Okno {
     }
 
     fn oznam(&self, nadpis: &str, text: &str) {
+        self.oznam_so_strankou(nadpis, text, "");
+    }
+
+    fn oznam_so_strankou(&self, nadpis: &str, text: &str, stranka: &str) {
         // keď je Kometa vpredu, stačí jej vlastný zoznam – oznámenie len v pozadí
         let vpredu = self
             .app
@@ -132,13 +150,12 @@ impl Prostredie for Okno {
             .and_then(|w| w.is_focused().ok())
             .unwrap_or(false);
         if !vpredu {
-            let _ = self
-                .app
-                .notification()
-                .builder()
-                .title(nadpis)
-                .body(text)
-                .show();
+            let mut o = self.app.notification().builder().title(nadpis).body(text);
+            if !stranka.is_empty() {
+                // po kliknutí sa okno ukáže na tejto karte (pozri `klik_na_oznamenie`)
+                o = o.extra("stranka", stranka);
+            }
+            let _ = o.show();
         }
     }
 
@@ -247,6 +264,29 @@ async fn volaj(
     Ok(s.volaj(&metoda, args).await)
 }
 
+/// Klik na oznámenie: Kometa sa ukáže vpredu a – ak oznámenie patrí ku karte (napr. odkaz zo
+/// schránky) – prepne sa na ňu.
+fn klik_na_oznamenie(app: &tauri::AppHandle, akcia: &tauri_plugin_notification::ActionPerformed) {
+    if akcia.action_id() != "tap" {
+        return;
+    }
+    let stranka = akcia
+        .notification()
+        .and_then(|o| o.extra().get("stranka"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !stranka.is_empty() {
+        if let Some(s) = app.try_state::<Sluzba>() {
+            s.ukaz_stranku(stranka);
+        }
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
 fn main() {
     // sťahovania bežia na vlastnom runtime – nezávisle od okna
     let rt = Arc::new(
@@ -289,6 +329,10 @@ fn main() {
                 "aplikacia",
                 env!("CARGO_PKG_VERSION"),
             ));
+            let h = app.handle().clone();
+            let _ = app
+                .notification()
+                .on_action(move |akcia| klik_na_oznamenie(&h, akcia));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![volaj])

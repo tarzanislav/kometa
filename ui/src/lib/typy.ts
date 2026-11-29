@@ -160,6 +160,8 @@ export interface SuborKonverzie {
   /** čo sa stane so stopami */
   plan?: string[]
   prekodovat_obraz?: boolean
+  /** upraví sa hlasitosť zvuku */
+  hlasitost?: boolean
   /** súbor už vyhovuje */
   netreba?: boolean
   /** názov výsledku */
@@ -182,6 +184,26 @@ export interface UlohaKonverzie {
   velkost_pred: number
   velkost_po: number | null
   trvalo: number | null
+  /** hlasitosť zvukových stôp pred a po */
+  hlasitost?: HlasitostStopy[]
+}
+
+/** Hlasitosť jednej zvukovej stopy po konverzii (EBU R128). */
+export interface HlasitostStopy {
+  /** jazyk alebo „stopa N“ */
+  nazov: string
+  /** LUFS pred úpravou */
+  pred: number | null
+  /** LUFS výsledku (zmerané na hotovom súbore) */
+  po: number | null
+  /** skutočná špička výsledku (dBTP) */
+  spicka: number | null
+  /** o koľko dB obmedzovač stiahol najhlasnejšie miesta */
+  obmedzenie: number
+  /** cieľ sa mierne znížil, aby sa zvuk neskreslil */
+  znizeny: boolean
+  /** stopa ostala bez zmeny */
+  bez_zmeny: 'sedí' | 'ticho' | null
 }
 
 /** Odkaz v textovom súbore s materiálmi (napr. zdieľaný priečinok). */
@@ -221,6 +243,8 @@ export interface Stav {
   aktualizacia?: StavAktualizacie
   /** strážca schránky: zachytené odkazy (len aplikácia) */
   zachytene?: Zachyteny[]
+  /** karta, na ktorú sa má okno prepnúť (klik na oznámenie) */
+  ukaz_stranku?: string | null
   /** okno prehliadača kurzov (null = zatvorené) */
   prehliadac?: { adresa: string; titulok: string } | null
   polozky: Polozka[]

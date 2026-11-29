@@ -91,12 +91,20 @@ function sledujSchranku(s: Stav): void {
   }
 }
 
+// Klik na oznámenie (napr. „Kometa – zo schránky“): okno sa ukáže na karte, ku ktorej patrí.
+const STRANKY: readonly Stranka[] = ['stahovanie', 'schranka', 'kurzy', 'jazyky', 'konverzia', 'ucty', 'nastavenia']
+function ukazStranku(stranka: string | null | undefined): void {
+  if (!stranka || !(STRANKY as readonly string[]).includes(stranka) || app.dialog) return
+  app.stranka = stranka as Stranka
+}
+
 let casovac = 0
 export async function obnovovat(): Promise<void> {
   clearTimeout(casovac)
   try {
     app.stav = await volaj<Stav>('stav')
     sledujSchranku(app.stav)
+    ukazStranku(app.stav.ukaz_stranku)
     app.spojenie = true
   } catch {
     app.spojenie = false

@@ -41,8 +41,9 @@ pub const ZVUK: [(&str, &str); 3] = [
 ];
 
 /// Kľúče, ktoré smie meniť okno.
-pub const KLUCE_OKNA: [&str; 30] = [
+pub const KLUCE_OKNA: [&str; 31] = [
     "outdir",
+    "konverzia_priecinok",
     "dl_preset",
     "parallel",
     "connections",
@@ -221,6 +222,18 @@ pub fn predvoleny_vystup() -> PathBuf {
     videa.unwrap_or_else(stiahnute).join("Kometa")
 }
 
+/// Predvolený priečinok pre konverzie – oddelený od stiahnutých súborov, aby sa nemiešali:
+/// `Videá/Kometa konverzie`, inak vedľa priečinka Stiahnuté.
+pub fn predvolene_konverzie() -> PathBuf {
+    let videa = znamy_priecinok(Znamy::Videa).filter(|p| p.is_dir());
+    let stiahnute = || {
+        znamy_priecinok(Znamy::Stiahnute)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| domov().join("Downloads"))
+    };
+    videa.unwrap_or_else(stiahnute).join("Kometa konverzie")
+}
+
 /// Predvolené priečinky starších verzií (pevne `~/Videos/Kometa` a `~/Downloads/Kometa`) –
 /// pri presmerovaných alebo preložených priečinkoch ukazovali na zlé miesto.
 fn stare_predvolene() -> [PathBuf; 2] {
@@ -378,6 +391,7 @@ impl Nastavenia {
 fn predvolene() -> Map<String, Value> {
     let v = json!({
         "outdir": "",
+        "konverzia_priecinok": "",
         "langs": PREDVOLENE_JAZYKY,
         "mode": "video",
         "include_original": true,
@@ -442,6 +456,8 @@ pub fn over(k: &str, v: &Value) -> Option<Value> {
                 s.to_string()
             })
         }
+        // prázdny = predvolený priečinok pre konverzie
+        "konverzia_priecinok" => json!(v.as_str().unwrap_or("").trim()),
         "dl_preset" => jedno_z(v, &formaty, "video"),
         "parallel" => json!(cele(v)?.clamp(1, 6)),
         "connections" => json!(cele(v)?.clamp(1, 16)),
