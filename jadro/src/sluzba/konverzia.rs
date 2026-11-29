@@ -56,6 +56,8 @@ pub struct Stopa {
     pub frekvencia: u32,
     /// formát vzoriek zvuku („s16“, „fltp“, „s32p“)
     pub vzorky: String,
+    /// bitová hĺbka bezstratového zvuku (16, 24), ak ju súbor uvádza
+    pub bity: u32,
     /// bitová rýchlosť (kb/s), ak ju súbor uvádza
     pub kbps: u32,
     pub jazyk: String,
@@ -68,6 +70,11 @@ pub struct Stopa {
 pub struct Rozbor {
     pub trvanie: Option<f64>,
     pub stopy: Vec<Stopa>,
+    /// značky súboru a prvej zvukovej stopy (kľúče malými písmenami) – pre formáty, ktoré
+    /// knižnica značiek nečíta (WMA, MKA)
+    pub znacky: std::collections::BTreeMap<String, String>,
+    /// celková bitová rýchlosť súboru (kb/s)
+    pub kbps: u32,
 }
 
 fn cislo(v: &Value) -> Option<f64> {
@@ -115,6 +122,13 @@ pub fn rozbor_z_ffprobe(v: &Value) -> Rozbor {
                         rozlozenie: s["channel_layout"].as_str().unwrap_or("").to_string(),
                         frekvencia: cislo(&s["sample_rate"]).unwrap_or(0.0) as u32,
                         vzorky: s["sample_fmt"].as_str().unwrap_or("").to_string(),
+                        bity: if typ == "audio" {
+                            cislo(&s["bits_per_raw_sample"])
+                                .or_else(|| cislo(&s["bits_per_sample"]))
+                                .unwrap_or(0.0) as u32
+                        } else {
+                            0
+                        },
                         // MKV uvádza rýchlosť len v značkách (BPS)
                         kbps: cislo(&s["bit_rate"])
                             .or_else(|| cislo(&s["tags"]["BPS"]))
@@ -133,9 +147,30 @@ pub fn rozbor_z_ffprobe(v: &Value) -> Rozbor {
                 .collect()
         })
         .unwrap_or_default();
+    let mut znacky = std::collections::BTreeMap::new();
+    let zvuk = v["streams"]
+        .as_array()
+        .and_then(|a| a.iter().find(|s| s["codec_type"].as_str() == Some("audio")));
+    // značky stopy (Ogg ich má pri stope) dopĺňajú značky súboru
+    for t in [zvuk.map(|s| &s["tags"]), Some(&v["format"]["tags"])]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(m) = t.as_object() {
+            for (k, x) in m {
+                if let Some(x) = x.as_str() {
+                    znacky.insert(k.to_lowercase(), x.to_string());
+                }
+            }
+        }
+    }
     Rozbor {
         trvanie: cislo(&v["format"]["duration"]).filter(|d| *d > 0.0),
         stopy,
+        znacky,
+        kbps: cislo(&v["format"]["bit_rate"])
+            .map(|b| (b / 1000.0).round() as u32)
+            .unwrap_or(0),
     }
 }
 
@@ -740,7 +775,7 @@ const KANDIDATI: [Akcelerator; 4] = [
     },
 ];
 
-fn ffmpeg_prikaz(ff: &Path) -> tokio::process::Command {
+pub(crate) fn ffmpeg_prikaz(ff: &Path) -> tokio::process::Command {
     let mut c = tokio::process::Command::new(ff);
     #[cfg(windows)]
     c.creation_flags(0x0800_0000); // bez okna konzoly
@@ -994,6 +1029,15 @@ pub fn je_media(p: &Path) -> bool {
 /// Súbory na konverziu: vybraté súbory a obsah priečinkov (s podpriečinkami, ak `rekurzivne`).
 /// Ku každému aj koreň – priečinok, od ktorého sa zachová štruktúra pri ukladaní inam.
 pub fn najdi_subory(cesty: &[PathBuf], rekurzivne: bool) -> Vec<(PathBuf, PathBuf)> {
+    najdi_subory_podla(cesty, rekurzivne, je_media)
+}
+
+/// [`najdi_subory`] pre súbory, ktoré vyberie `je_media`.
+pub(crate) fn najdi_subory_podla(
+    cesty: &[PathBuf],
+    rekurzivne: bool,
+    je_media: fn(&Path) -> bool,
+) -> Vec<(PathBuf, PathBuf)> {
     let mut out: Vec<(PathBuf, PathBuf)> = vec![];
     for c in cesty {
         if c.is_file() {
@@ -1043,7 +1087,25 @@ pub fn najdi_subory(cesty: &[PathBuf], rekurzivne: bool) -> Vec<(PathBuf, PathBu
 /// priečinka („Seriál/S01/E01.mkv“), pri samostatnom súbore od jeho priečinka. Rovnaký názov
 /// ako originál (alebo existujúci súbor) dostane „(konverzia)“.
 pub fn ciel(zdroj: &Path, koren: &Path, pripona: &str, volby: &Volby, vystup: &Path) -> PathBuf {
-    let priecinok = if volby.kam == "priecinok" {
+    ciel_so_strukturou(
+        zdroj,
+        koren,
+        pripona,
+        volby.kam == "priecinok",
+        vystup,
+        &|_| false,
+    )
+}
+
+/// Priečinok výsledku: vedľa originálu, alebo v priečinku `vystup` so štruktúrou zdroja od
+/// priečinka nad koreňom (vybraný priečinok sa zachová ako prvý stupeň).
+pub(crate) fn priecinok_so_strukturou(
+    zdroj: &Path,
+    koren: &Path,
+    do_priecinka: bool,
+    vystup: &Path,
+) -> PathBuf {
+    if do_priecinka {
         let nad = koren.parent().unwrap_or(koren);
         let rel = zdroj
             .parent()
@@ -1053,13 +1115,27 @@ pub fn ciel(zdroj: &Path, koren: &Path, pripona: &str, volby: &Volby, vystup: &P
         vystup.join(rel)
     } else {
         zdroj.parent().map(Path::to_path_buf).unwrap_or_default()
-    };
+    }
+}
+
+/// [`ciel`] s ďalšími obsadenými menami (`obsadene`) – súbory, ktoré dostanú iné úlohy tej istej
+/// dávky, ešte nie sú na disku.
+pub(crate) fn ciel_so_strukturou(
+    zdroj: &Path,
+    koren: &Path,
+    pripona: &str,
+    do_priecinka: bool,
+    vystup: &Path,
+    obsadene: &dyn Fn(&Path) -> bool,
+) -> PathBuf {
+    let priecinok = priecinok_so_strukturou(zdroj, koren, do_priecinka, vystup);
     let kmen = zdroj
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "video".into());
+    let volny = |c: &Path| c != zdroj && !c.exists() && !obsadene(c);
     let c = priecinok.join(format!("{kmen}.{pripona}"));
-    if c != zdroj && !c.exists() {
+    if volny(&c) {
         return c;
     }
     (1..)
@@ -1071,7 +1147,7 @@ pub fn ciel(zdroj: &Path, koren: &Path, pripona: &str, volby: &Volby, vystup: &P
             };
             priecinok.join(format!("{kmen} {k}.{pripona}"))
         })
-        .find(|c| !c.exists())
+        .find(|c| volny(c))
         .unwrap()
 }
 
@@ -1234,7 +1310,7 @@ impl Konverzie {
     }
 }
 
-fn odtlacok(p: &Path) -> (u64, Option<SystemTime>) {
+pub(crate) fn odtlacok(p: &Path) -> (u64, Option<SystemTime>) {
     std::fs::metadata(p)
         .map(|m| (m.len(), m.modified().ok()))
         .unwrap_or((0, None))
@@ -1274,7 +1350,7 @@ pub async fn kodery(v: &Vnutro, ff: &Path) -> Kodery {
     k
 }
 
-fn pripona(p: &Path) -> String {
+pub(crate) fn pripona(p: &Path) -> String {
     p.extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default()
@@ -1740,33 +1816,13 @@ async fn priprav_hlasitost(
         let m = po_noci.get(&u.index).copied().unwrap_or(u.pred);
         u.urci(ciel - m.i, &m);
     }
-    for kolo in 1..=hlasitost::KOL_DOLADENIA {
-        let text = if kolo == 1 {
-            "Dolaďujem hlasitosť po obmedzení špičiek…".to_string()
-        } else {
-            format!("Dolaďujem hlasitosť po obmedzení špičiek ({kolo}. kolo)…")
-        };
-        let namerane = zmeraj_vyber(
-            v,
-            id,
-            t,
-            ff,
-            zdroj,
-            &upravy,
-            |u| u.doladit().then(|| u.filter()),
-            r.trvanie,
-            &text,
-        )
-        .await?;
-        if namerane.is_empty() {
-            break;
-        }
-        for u in upravy.iter_mut() {
-            if let Some(m) = namerane.get(&u.index) {
-                u.dolad(m);
-            }
-        }
-    }
+    let trvanie = r.trvanie;
+    hlasitost::dolad_upravy(&mut upravy, |vyber, kolo| async move {
+        let text = hlasitost::text_doladenia(kolo);
+        let m = zmeraj(v, id, t, ff, zdroj, &vyber, trvanie, &text).await?;
+        Ok(vyber.iter().map(|(i, _)| *i).zip(m).collect())
+    })
+    .await?;
     Ok(upravy)
 }
 
@@ -2182,7 +2238,7 @@ async fn konvertuj(v: &Arc<Vnutro>, u: &Uloha, t: &CancellationToken) -> Result<
     })
 }
 
-fn posledna_chyba(vypis: &str) -> String {
+pub(crate) fn posledna_chyba(vypis: &str) -> String {
     let riadky: Vec<&str> = vypis
         .lines()
         .map(str::trim)
@@ -2200,15 +2256,35 @@ fn posledna_chyba(vypis: &str) -> String {
         .unwrap_or_else(|| "neznáma chyba".into())
 }
 
-/// Spustí FFmpeg a hlási priebeh do úlohy `id` (`-progress pipe:1`). Vráti, či skončil
-/// úspešne, a jeho výpis. Pri zrušení ho zastaví a vráti chybu „Zrušené“.
-async fn ffmpeg_s_priebehom(
-    v: &Arc<Vnutro>,
-    id: &str,
+/// Priebeh FFmpeg z `-progress pipe:1`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Priebeh {
+    /// spracovaný čas (s)
+    pub cas: f64,
+    /// koľkonásobok reálneho času
+    pub rychlost: Option<f64>,
+}
+
+impl Priebeh {
+    /// Podiel hotového a odhad zostávajúceho času pri známej dĺžke.
+    pub fn podiel_a_zostava(&self, trvanie: Option<f64>) -> (Option<f64>, Option<f64>) {
+        let podiel = trvanie.map(|d| (self.cas / d).clamp(0.0, 1.0));
+        let zostava = match (trvanie, self.rychlost) {
+            (Some(d), Some(r)) => Some(((d - self.cas).max(0.0)) / r),
+            _ => None,
+        };
+        (podiel, zostava)
+    }
+}
+
+/// Spustí FFmpeg (argumenty s `-progress pipe:1`) a každý ohlásený priebeh pošle do `hlas`.
+/// Vráti, či skončil úspešne, a jeho výpis (stderr). Pri zrušení ho zastaví a vráti chybu
+/// „Zrušené“.
+pub(crate) async fn spusti_s_priebehom(
     t: &CancellationToken,
     ff: &Path,
     args: Vec<std::ffi::OsString>,
-    trvanie: Option<f64>,
+    mut hlas: impl FnMut(Priebeh) + Send + 'static,
 ) -> Result<(bool, String), String> {
     let mut c = ffmpeg_prikaz(ff);
     c.args(args)
@@ -2222,12 +2298,12 @@ async fn ffmpeg_s_priebehom(
         let _ = stderr.read_to_string(&mut s).await;
         s
     });
-    let id = id.to_string();
-    let v2 = v.clone();
     let priebeh = tokio::spawn(async move {
         let mut riadky = tokio::io::BufReader::new(stdout).lines();
-        let mut cas = 0.0f64;
-        let mut rychlost: Option<f64> = None;
+        let mut p = Priebeh {
+            cas: 0.0,
+            rychlost: None,
+        };
         while let Ok(Some(r)) = riadky.next_line().await {
             if let Some(x) = r
                 .strip_prefix("out_time_us=")
@@ -2235,10 +2311,10 @@ async fn ffmpeg_s_priebehom(
             {
                 // obe hodnoty sú v mikrosekundách
                 if let Ok(us) = x.trim().parse::<f64>() {
-                    cas = us / 1_000_000.0;
+                    p.cas = us / 1_000_000.0;
                 }
             } else if let Some(x) = r.strip_prefix("speed=") {
-                rychlost = x
+                p.rychlost = x
                     .trim()
                     .trim_end_matches('x')
                     .trim()
@@ -2246,18 +2322,7 @@ async fn ffmpeg_s_priebehom(
                     .ok()
                     .filter(|r: &f64| *r > 0.0);
             } else if r.starts_with("progress=") {
-                let podiel = trvanie.map(|d| (cas / d).clamp(0.0, 1.0));
-                let zostava = match (trvanie, rychlost) {
-                    (Some(d), Some(r)) => Some(((d - cas).max(0.0)) / r),
-                    _ => None,
-                };
-                uprav(&v2, &id, |x| {
-                    if let Some(p) = podiel {
-                        x.podiel = p;
-                    }
-                    x.rychlost = rychlost;
-                    x.zostava = zostava;
-                });
+                hlas(p);
             }
         }
     });
@@ -2272,6 +2337,30 @@ async fn ffmpeg_s_priebehom(
     let _ = priebeh.await;
     let vypis = vypis.await.unwrap_or_default();
     Ok((stav.success(), vypis))
+}
+
+/// Spustí FFmpeg a hlási priebeh do úlohy konverzie `id`.
+async fn ffmpeg_s_priebehom(
+    v: &Arc<Vnutro>,
+    id: &str,
+    t: &CancellationToken,
+    ff: &Path,
+    args: Vec<std::ffi::OsString>,
+    trvanie: Option<f64>,
+) -> Result<(bool, String), String> {
+    let id = id.to_string();
+    let v2 = v.clone();
+    spusti_s_priebehom(t, ff, args, move |p| {
+        let (podiel, zostava) = p.podiel_a_zostava(trvanie);
+        uprav(&v2, &id, |x| {
+            if let Some(p) = podiel {
+                x.podiel = p;
+            }
+            x.rychlost = p.rychlost;
+            x.zostava = zostava;
+        });
+    })
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]

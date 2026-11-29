@@ -767,7 +767,7 @@ impl super::Citac for CitacMkv {
             for i in 0..self.detaily.len() {
                 match hlava(self, i, koniec) {
                     Some(t) => {
-                        if najlepsia.map_or(true, |(_, x)| t < x) {
+                        if najlepsia.is_none_or(|(_, x)| t < x) {
                             najlepsia = Some((i, t));
                         }
                     }

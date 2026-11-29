@@ -13,6 +13,7 @@ pub mod konverzia;
 pub mod kurzy;
 pub mod nastavenia;
 pub mod nastroje;
+pub mod nazvy;
 pub mod osnova;
 pub mod pomocnici;
 pub mod prehlad;
@@ -23,6 +24,8 @@ pub mod strazca;
 pub mod ucty;
 pub mod ytdlp;
 pub mod zdroje;
+pub mod znacky;
+pub mod zvuk;
 
 use crate::chyba::{Chyba, Vysledok};
 use crate::udalosti;
@@ -90,6 +93,17 @@ pub const METODY: &[&str] = &[
     "konverzia_vycistit",
     "konverzia_priecinok_vybrat",
     "konverzia_priecinok_otvorit",
+    "zvuk_info",
+    "zvuk_vybrat",
+    "zvuk_nacitaj",
+    "zvuk_plan",
+    "zvuk_obal",
+    "zvuk_obal_vybrat",
+    "zvuk_znacky_z_nazvu",
+    "zvuk_spustit",
+    "zvuk_zrusit",
+    "zvuk_vycistit",
+    "zvuk_ulozit_znacky",
     "subory_na_zmazanie",
     "zmazat_subory",
     "pozastavit_vsetko",
@@ -151,6 +165,8 @@ pub struct Vnutro {
     pub aktualizacia: Mutex<aktualizacie::StavAktualizacie>,
     /// konverzia videí a zvuku (FFmpeg)
     pub konverzia: Mutex<konverzia::Konverzie>,
+    /// konverzia zvuku (FFmpeg, značky, ReplayGain)
+    pub zvuk: Mutex<zvuk::KonverzieZvuku>,
     /// karta, ktorú má okno ukázať (po kliknutí na oznámenie) – okno si ju vezme pri ďalšom stave
     ukaz_stranku: Mutex<Option<String>>,
     rt: tokio::runtime::Handle,
@@ -285,6 +301,7 @@ impl Sluzba {
             prihlasenia: Mutex::new(vec![]),
             kurz_aktivny: Mutex::new(None),
             konverzia: Mutex::new(Default::default()),
+            zvuk: Mutex::new(Default::default()),
             ukaz_stranku: Mutex::new(None),
             z_prehliadaca: Mutex::new(Default::default()),
             aktualizacia: Mutex::new(aktualizacie::StavAktualizacie::default()),
@@ -698,6 +715,98 @@ impl Sluzba {
                 self.blokujuco(move |v| v.prostredie.otvor(&p, None)).await;
                 Value::Null
             }
+            "zvuk_info" => {
+                let ff = v.nastroje.ffmpeg();
+                let kodery = match &ff {
+                    Some(ff) => Some(konverzia::kodery(v, ff).await),
+                    None => None,
+                };
+                json!({
+                    "ffmpeg": ff.is_some(),
+                    "priecinok": v.priecinok_konverzie(),
+                    "ffmpeg_doinstalovatelny": nastroje::ffmpeg_doinstalovatelny(),
+                    "kodery": kodery.map(|k| json!({"mp3": k.mp3, "opus": k.opus, "vorbis": k.vorbis})),
+                    "jadra": zvuk::naraz_podla_jadier(),
+                    "vzor": nazvy::VZOR_PREDVOLENY,
+                })
+            }
+            "zvuk_vybrat" => {
+                let priecinky = arg::<bool>(a, 0)?;
+                let start = v.priecinok_vystupu();
+                json!(self.blokujuco(move |v| v.prostredie.vyber_zvuk(priecinky, &start)).await)
+            }
+            "zvuk_nacitaj" => {
+                let cesty: Vec<PathBuf> = arg::<Vec<String>>(a, 0)?
+                    .into_iter()
+                    .map(|c| PathBuf::from(c.trim().trim_matches('"')))
+                    .filter(|c| !c.as_os_str().is_empty())
+                    .collect();
+                let rekurzivne = arg::<Option<bool>>(a, 1)?.unwrap_or(true);
+                if let Some(c) = cesty.iter().find(|c| !c.exists()) {
+                    return Err(chyba(format!("Nenašiel som: {}", c.display())));
+                }
+                let subory = tokio::task::spawn_blocking(move || {
+                    konverzia::najdi_subory_podla(&cesty, rekurzivne, zvuk::je_zvuk)
+                })
+                .await
+                .unwrap_or_default();
+                zvuk::nacitaj(v, subory).await
+            }
+            "zvuk_plan" => {
+                let volby: zvuk::VolbyZvuku = arg::<Option<zvuk::VolbyZvuku>>(a, 1)?.unwrap_or_default();
+                zvuk::plan(v, arg::<Vec<zvuk::SuborZOkna>>(a, 0)?, &volby).await
+            }
+            "zvuk_obal" => zvuk::nahlad_suboru(v, Path::new(&arg::<String>(a, 0)?)).await,
+            "zvuk_obal_vybrat" => {
+                let start = v.priecinok_vystupu();
+                let p = self.blokujuco(move |v| v.prostredie.vyber_obrazok(&start)).await;
+                if p.is_empty() {
+                    Value::Null
+                } else {
+                    zvuk::nahlad_obrazka(v, Path::new(&p)).await.map_err(chyba)?
+                }
+            }
+            "zvuk_znacky_z_nazvu" => {
+                let vzor = arg::<String>(a, 1)?;
+                let cesty = arg::<Vec<String>>(a, 0)?;
+                json!(cesty
+                    .iter()
+                    .map(|c| nazvy::znacky_z_nazvu(Path::new(c), &vzor))
+                    .collect::<Vec<_>>())
+            }
+            "zvuk_spustit" => {
+                let volby: zvuk::VolbyZvuku = arg::<Option<zvuk::VolbyZvuku>>(a, 1)?.unwrap_or_default();
+                if v.nastroje.ffmpeg().is_none() {
+                    return Err(chyba("Na konverziu treba FFmpeg – doinštaluj ho tlačidlom v karte Konverzia zvuku."));
+                }
+                let subory: Vec<zvuk::SuborZOkna> = arg::<Vec<zvuk::SuborZOkna>>(a, 0)?
+                    .into_iter()
+                    .filter(|s| s.cesta.is_file())
+                    .collect();
+                json!(zvuk::pridaj(v, subory, &volby))
+            }
+            "zvuk_zrusit" => {
+                zvuk::zrus(v, &arg::<Vec<String>>(a, 0)?);
+                Value::Null
+            }
+            "zvuk_vycistit" => {
+                zvuk::vycisti(v);
+                Value::Null
+            }
+            "zvuk_ulozit_znacky" => {
+                if !arg::<bool>(a, 1)? {
+                    return Err(chyba("Značky sa do originálov uložia až po potvrdení v okne."));
+                }
+                let subory: Vec<zvuk::SuborZOkna> = arg::<Vec<zvuk::SuborZOkna>>(a, 0)?
+                    .into_iter()
+                    .filter(|s| s.cesta.is_file())
+                    .collect();
+                let (n, chyby) = zvuk::uloz_do_originalov(v, subory).await;
+                json!({
+                    "ulozene": n,
+                    "chyby": chyby.iter().map(|(n, e)| json!({"nazov": n, "chyba": e})).collect::<Vec<_>>(),
+                })
+            }
             "kurz_prehlad_otvorit" => {
                 let c = PathBuf::from(arg::<String>(a, 0)?);
                 // len stránka prehľadu kurzu, nič iné
@@ -1040,6 +1149,7 @@ impl Sluzba {
             "setrne_prestavka": prestavka,
             "prehliadac_materialy": self.priecinok_z_prehliadaca().to_string_lossy(),
             "konverzia": self.v.konverzia.lock().unwrap().pre_okno(),
+            "zvuk": self.v.zvuk.lock().unwrap().pre_okno(),
             "graf": graf,
             "jazyky": self.v.jazyky.stav(),
             "ucty": self.v.ucty.stav(),

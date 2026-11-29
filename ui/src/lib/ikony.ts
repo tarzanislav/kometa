@@ -50,6 +50,8 @@ export const IKONY = {
   viac: 'M5.5 12h.01M12 12h.01M18.5 12h.01',
   kurz: 'M3 8l9-4 9 4-9 4zM7 10v5c0 1.5 2.2 3 5 3s5-1.5 5-3v-5M21 8v5',
   balik: 'M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8M8 6l8 4',
+  upravit: 'M4.5 19.5l1.2-4.2L15.8 5.2a2 2 0 0 1 2.9 0l.1.1a2 2 0 0 1 0 2.9L8.7 18.3zM13.8 7.2l3 3',
+  obrazok: 'M4.5 6A1.5 1.5 0 0 1 6 4.5h12A1.5 1.5 0 0 1 19.5 6v12a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 18zM4.5 16l4.5-4.5 4 4 2.5-2.5 4 4M15 9.5h.01',
 } as const
 
 export type MenoIkony = keyof typeof IKONY

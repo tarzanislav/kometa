@@ -1579,8 +1579,8 @@ def konverzia_rozhranie(o: Okno, d: Path, konverzie: Path):
         chyby = []
         s.on("pageerror", lambda e: chyby.append(str(e)))
         s.goto(o.url)
-        s.get_by_role("button", name="Konverzia").first.click()
-        s.get_by_role("heading", name="Konverzia", exact=True).wait_for(timeout=10000)
+        s.get_by_role("button", name="Konverzia videa").first.click()
+        s.get_by_role("heading", name="Konverzia videa", exact=True).wait_for(timeout=10000)
         s.get_by_label("Cesta k súboru alebo priečinku").fill(str(d / "Seriál"))
         s.get_by_role("button", name="Načítať").click()
         s.get_by_text("E01.mkv").first.wait_for(timeout=20000)
@@ -1613,6 +1613,340 @@ def konverzia_rozhranie(o: Okno, d: Path, konverzie: Path):
         skontroluj("rozhranie konverzie: prehľad hlasitosti pred a po", "→" in prehlad and "LUFS" in prehlad, prehlad)
         skontroluj("rozhranie konverzie bez chýb JavaScriptu", not chyby, chyby)
         b.close()
+
+def ffprobe_znacky(subor: Path) -> tuple:
+    """Značky (kľúče malými písmenami), stopy (druh, kodek, obal) a dĺžka – nezávisle od Komety."""
+    r = subprocess.run([FP, "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(subor)],
+                       capture_output=True, text=True)
+    j = json.loads(r.stdout or "{}")
+    z = {}
+    for x in j.get("streams", []):
+        if x.get("codec_type") == "audio":
+            z.update({k.lower(): v for k, v in x.get("tags", {}).items()})
+    z.update({k.lower(): v for k, v in j.get("format", {}).get("tags", {}).items()})
+    stopy = [(x["codec_type"], x["codec_name"], x.get("disposition", {}).get("attached_pic", 0))
+             for x in j.get("streams", [])]
+    return z, stopy, float(j.get("format", {}).get("duration", 0) or 0)
+
+
+def zmeraj_spolu(subory: list) -> float:
+    """Hlasitosť skladieb zahraných za sebou (filter concat + ebur128) – nezávislé meranie albumu."""
+    a = [FF, "-hide_banner", "-nostdin", "-nostats"]
+    for x in subory:
+        a += ["-i", str(x)]
+    graf = "".join(f"[{i}:a:0]" for i in range(len(subory))) + f"concat=n={len(subory)}:v=0:a=1,ebur128=framelog=quiet[x]"
+    r = subprocess.run(a + ["-filter_complex", graf, "-map", "[x]", "-f", "null", "-"], capture_output=True, text=True)
+    for riadok in r.stderr.split("Summary:")[-1].splitlines():
+        if riadok.strip().startswith("I:"):
+            return float(riadok.split()[1])
+    return float("nan")
+
+
+def md5_zvuku(subor: Path) -> str:
+    """Odtlačok dekódovaného zvuku – rovnaký len pri bitovo rovnakom zvuku."""
+    r = subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-i", str(subor), "-map", "0:a:0", "-f", "md5", "-"],
+                       capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+ALBUM_ZVUKU = [
+    # (súbor, názov, amplitúda ružového šumu, sekúnd) – hlasná, veľmi tichá a stredná skladba
+    ("01 Usvit.flac", "Úsvit nad Tatrami", 0.8, 7),
+    ("02 Polnoc.flac", "Polnoc: čas? snov", 0.12, 6),
+    ("03 Kometa.flac", "Kométa*", 0.35, 8),
+]
+
+
+def priprav_album_zvuku(d: Path) -> Path:
+    """Vymyslený album „Hviezdny prach“ (Zlatá Kométa): tri skladby FLAC s rôznou hlasitosťou, značkami a obalom;
+    skladba iného albumu v ďalšom priečinku; dlhé súbory na súbežný prevod a zrušenie."""
+    hudba = d / "Hudba"
+    alb = hudba / "Zlatá Kométa - Hviezdny prach"
+    ine = hudba / "Iný album"
+    for x in (alb, ine, d / "dlhe"):
+        x.mkdir(parents=True, exist_ok=True)
+
+    def ff_run(*a):
+        subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", *a], check=True)
+
+    ff_run("-f", "lavfi", "-i", "testsrc2=s=320x320", "-frames:v", "1", str(d / "obal.jpg"))
+    ff_run("-f", "lavfi", "-i", "mandelbrot=s=300x300", "-frames:v", "1", str(d / "iny-obal.png"))
+    for i, (subor, nazov, a, sek) in enumerate(ALBUM_ZVUKU, 1):
+        ff_run("-f", "lavfi", "-i", f"anoisesrc=d={sek}:c=pink:r=44100:a={a}:s={i}", "-i", str(d / "obal.jpg"),
+               "-map", "0:a", "-map", "1:v", "-af", "pan=stereo|c0=c0|c1=c0", "-c:a", "flac", "-sample_fmt", "s16",
+               "-c:v", "copy",
+               "-disposition:v", "attached_pic", "-metadata", f"title={nazov}", "-metadata", "artist=Zlatá Kométa",
+               "-metadata", "album_artist=Zlatá Kométa", "-metadata", "album=Hviezdny prach", "-metadata", "date=2024",
+               "-metadata", "genre=Pop", "-metadata", f"track={i}/3", "-metadata", "disc=1", str(alb / subor))
+    # iný album (24 bit, 48 kHz) bez obalu v súbore – obal je v priečinku (folder.jpg)
+    ff_run("-f", "lavfi", "-i", "anoisesrc=d=5:c=pink:r=48000:a=0.2:s=7", "-af", "pan=stereo|c0=c0|c1=c0",
+           "-c:a", "flac", "-metadata", "title=Strieborná", "-metadata", "artist=Strieborný Mesiac",
+           "-metadata", "album=Iný album", "-metadata", "track=1", str(ine / "01 Strieborna.flac"))
+    shutil.copy(d / "obal.jpg", ine / "folder.jpg")
+    for n in (1, 2):
+        ff_run("-f", "lavfi", "-i", f"anoisesrc=d=600:c=pink:r=44100:a=0.1:s={n}", "-c:a", "flac",
+               "-compression_level", "0", str(d / "dlhe" / f"dlhy{n}.flac"))
+    return hudba
+
+
+def konverzia_zvuku(out: Path):
+    print("Konverzia zvuku (formáty, značky, obal, triedenie, ReplayGain, EBU R128)")
+    if not FF or not FP:
+        print("  FFmpeg nie je nainštalovaný – preskakujem")
+        return
+    d = D / "zvuk"
+    hudba = priprav_album_zvuku(d)
+    alb = hudba / "Zlatá Kométa - Hviezdny prach"
+    konverzie = D / "konverzie-zvuk"
+    (d / "obrazok.txt").write_text(str(d / "iny-obal.png") + "\n", encoding="utf-8")
+    (d / "vyber.txt").write_text(str(hudba) + "\n", encoding="utf-8")
+    o = Okno(D / "cfg-zvuk", KOMETA_FFMPEG=FF, XDG_DATA_HOME=str(D / "xdg-zvuk"),
+             KOMETA_SKUSKA_VYBER=str(d / "vyber.txt"), KOMETA_SKUSKA_OBRAZOK=str(d / "obrazok.txt"))
+
+    def dokoncene(sekund=180):
+        return o.cakaj(lambda s: all(u["stav"] not in ("caka", "bezi") for u in s["zvuk"]["ulohy"]), sekund)
+
+    def spusti(subory, volby, sekund=180):
+        o.data("zvuk_vycistit")
+        n = o.data("zvuk_spustit", subory, volby)
+        s = dokoncene(sekund)
+        return n, {u["nazov"]: u for u in s["zvuk"]["ulohy"]}
+
+    def rg(text):
+        return float(text.split()[0])
+
+    try:
+        o.data("ulozit_nastavenia", {"outdir": str(out), "konverzia_priecinok": str(konverzie)})
+        i = o.data("zvuk_info")
+        skontroluj("zvuk: FFmpeg a kodéry LAME, Opus, Vorbis", i["ffmpeg"] and all(i["kodery"].values())
+                   and 1 <= i["jadra"] <= 8 and i["priecinok"] == str(konverzie), i)
+        cesty = o.data("zvuk_vybrat", True)
+        r = o.data("zvuk_nacitaj", cesty, True)
+        po = {x["nazov"]: x for x in r["subory"]}
+        skontroluj("zvuk: načítané skladby aj z podpriečinkov (bez obrázkov)",
+                   sorted(po) == ["01 Strieborna.flac", "01 Usvit.flac", "02 Polnoc.flac", "03 Kometa.flac"], sorted(po))
+        u1 = po["01 Usvit.flac"]
+        z1 = u1["znacky"]
+        skontroluj("zvuk: formát, dĺžka, značky a obal zo súboru",
+                   u1["format"] == "FLAC 44,1 kHz 16 bit" and abs(u1["trvanie"] - 7) < 0.1 and u1["obal"] == "subor"
+                   and z1["interpret"] == "Zlatá Kométa" and z1["album"] == "Hviezdny prach" and z1["cislo"] == 1
+                   and z1["skladieb"] == 3 and z1["rok"] == "2024" and z1["nazov"] == "Úsvit nad Tatrami", u1)
+        skontroluj("zvuk: obal z priečinka (folder.jpg)", po["01 Strieborna.flac"]["obal"] == "priecinok",
+                   po["01 Strieborna.flac"])
+        n = o.data("zvuk_obal", u1["cesta"])
+        skontroluj("zvuk: náhľad obalu", (n["nahlad"] or "").startswith("data:image/jpeg;base64,") and n["zdroj"] == "subor",
+                   str(n)[:200])
+        z = o.data("zvuk_znacky_z_nazvu", [u1["cesta"], po["02 Polnoc.flac"]["cesta"]], "{cislo} {nazov}")
+        skontroluj("zvuk: značky z názvu súboru podľa vzoru",
+                   z[0]["cislo"] == 1 and z[0]["nazov"] == "Usvit" and z[1]["cislo"] == 2, z)
+        album = [po[x[0]] for x in ALBUM_ZVUKU]
+        vsetky = album + [po["01 Strieborna.flac"]]
+        zoznam = [{"cesta": x["cesta"], "koren": x["koren"], "znacky": x["znacky"]} for x in vsetky]
+        vzor = {"pomenovanie": "vzor", "vzor": "{interpret}/{album} ({rok})/{cislo} - {nazov}"}
+        p = {x["cesta"]: x for x in o.data("zvuk_plan", zoznam, {"format": "mp3", **vzor})["subory"]}
+        p2 = p[album[1]["cesta"]]
+        skontroluj("zvuk: plán – triedenie podľa vzoru, zakázané znaky vo Windows sa nahradia, prekódovanie",
+                   p2["ciel"].replace("\\", "/") == "Zlatá Kométa/Hviezdny prach (2024)/02 - Polnoc - čas snov.mp3"
+                   and p2["postup"] == "prekodovat" and "MP3 VBR V2" in p2["popis"]
+                   and p[vsetky[3]["cesta"]]["ciel"].replace("\\", "/") == "Strieborný Mesiac/Iný album/01 - Strieborná.mp3", p)
+        p = o.data("zvuk_plan", zoznam[:1], {"format": "flac"})["subory"][0]
+        skontroluj("zvuk: FLAC → FLAC sa neprekóduje (len značky)", p["postup"] == "kopia" and "bez prekódovania" in p["popis"], p)
+        p = o.data("zvuk_plan", zoznam[:1], {"format": "mp3", "pomenovanie": "vzor", "vzor": "{autor}/{nazov}"})
+        skontroluj("zvuk: chyba vo vzore sa povie", "{autor}" in (p["chyba_vzoru"] or ""), p)
+
+        # nezávislé meranie zdrojov
+        zdroje = [alb / x[0] for x in ALBUM_ZVUKU]
+        pred = {x.name: zmeraj_hlasitost(x) for x in zdroje}
+        pred["01 Strieborna.flac"] = zmeraj_hlasitost(hudba / "Iný album" / "01 Strieborna.flac")
+        i_album = zmeraj_spolu(zdroje)
+        priemer = sum(pred[x.name]["i"] for x in zdroje) / 3
+        skontroluj("zvuk: skúšobný album – skladby majú rôznu hlasitosť, album ≠ priemer skladieb",
+                   pred["01 Usvit.flac"]["i"] - pred["02 Polnoc.flac"]["i"] > 12 and abs(i_album - priemer) > 3,
+                   (pred, i_album, priemer))
+
+        # MP3 V2 + ReplayGain, triedenie podľa vzoru, viac naraz
+        n, ulohy = spusti(zoznam, {"format": "mp3", **vzor, "hlasitost": "replaygain", "naraz": 4})
+        skontroluj("zvuk MP3: všetky hotové", n == 4 and all(u["stav"] == "hotovo" for u in ulohy.values()),
+                   [(u["nazov"], u["stav"], u["text"]) for u in ulohy.values()])
+        k = konverzie / "Zlatá Kométa" / "Hviezdny prach (2024)"
+        mp3 = [k / "01 - Úsvit nad Tatrami.mp3", k / "02 - Polnoc - čas snov.mp3", k / "03 - Kométa.mp3"]
+        ine = konverzie / "Strieborný Mesiac" / "Iný album" / "01 - Strieborná.mp3"
+        skontroluj("zvuk MP3: roztriedené podľa vzoru", all(x.is_file() for x in mp3 + [ine]),
+                   sorted(str(x) for x in konverzie.rglob("*")))
+        znacky = [ffprobe_znacky(x) for x in mp3]
+        z, st, dl = znacky[1]
+        skontroluj("zvuk MP3: značky, obal a dĺžka", z.get("title") == "Polnoc: čas? snov" and z.get("artist") == "Zlatá Kométa"
+                   and z.get("album") == "Hviezdny prach" and z.get("track") == "2/3" and z.get("date", "").startswith("2024")
+                   and ("audio", "mp3", 0) in st and ("video", "mjpeg", 1) in st and abs(dl - 6) < 0.15, (z, st, dl))
+        sedi = all(re.fullmatch(r"-?\d+\.\d\d dB", zz.get("replaygain_track_gain", "")) for zz, _, _ in znacky)
+        odchylky = [abs(rg(zz["replaygain_track_gain"]) - (-18 - pred[x[0]]["i"])) for (zz, _, _), x in zip(znacky, ALBUM_ZVUKU)]
+        skontroluj("zvuk MP3: ReplayGain skladby = −18 LUFS − nezávislé meranie (±0,15 dB), formát „-6.48 dB“",
+                   sedi and max(odchylky) <= 0.15, (odchylky, [zz.get("replaygain_track_gain") for zz, _, _ in znacky]))
+        albumy = {zz.get("replaygain_album_gain") for zz, _, _ in znacky}
+        a_gain = rg(next(iter(albumy)))
+        skontroluj("zvuk MP3: rovnaký album gain na všetkých skladbách albumu = −18 − hlasitosť albumu za sebou (±0,3 dB)",
+                   len(albumy) == 1 and abs(a_gain - (-18 - i_album)) <= 0.3 and abs(a_gain - (-18 - priemer)) > 2,
+                   (albumy, i_album, priemer))
+        z4 = ffprobe_znacky(ine)[0]
+        spicky = [float(zz["replaygain_track_peak"]) for zz, _, _ in znacky]
+        skontroluj("zvuk MP3: iný album má vlastný album gain, špičky ako lineárna skutočná špička",
+                   z4.get("replaygain_album_gain") == z4.get("replaygain_track_gain") != next(iter(albumy))
+                   and all(abs(sp - 10 ** (pred[x[0]]["tp"] / 20)) < 0.02 for sp, x in zip(spicky, ALBUM_ZVUKU))
+                   and float(znacky[0][0]["replaygain_album_peak"]) == max(spicky), (z4, spicky))
+        skontroluj("zvuk MP3: obal z priečinka sa vložil do skladby bez obalu", ("video", "mjpeg", 1) in ffprobe_znacky(ine)[1])
+        u = ulohy["02 Polnoc.flac"]
+        skontroluj("zvuk MP3: prehľad ReplayGain v úlohe", u["hlasitost"] and u["hlasitost"]["zisk_albumu"] is not None
+                   and "ReplayGain" in u["text"] and u["postup"] == "prekodovat", u)
+
+        # Opus + ReplayGain → len R128_* (Q7.8 voči −23 LUFS)
+        n, ulohy = spusti(zoznam[:3], {"format": "opus", "hlasitost": "replaygain"})
+        ko = konverzie / "Hudba" / "Zlatá Kométa - Hviezdny prach"
+        opus = [ko / x[0].replace(".flac", ".opus") for x in ALBUM_ZVUKU]
+        zo = [ffprobe_znacky(x) for x in opus]
+        r128 = [int(zz.get("r128_track_gain", "x")) if zz.get("r128_track_gain", "").lstrip("-").isdigit() else None
+                for zz, _, _ in zo]
+        skontroluj("zvuk Opus: štruktúra zdroja, R128_TRACK_GAIN = (−23 − I) × 256 (±0,15 dB), bez REPLAYGAIN_*",
+                   all(x.is_file() for x in opus) and None not in r128
+                   and all(abs(q / 256 - (-23 - pred[x[0]]["i"])) <= 0.15 for q, x in zip(r128, ALBUM_ZVUKU))
+                   and not any(k.startswith("replaygain") for zz, _, _ in zo for k in zz), (r128, zo[0][0]))
+        skontroluj("zvuk Opus: rovnaký R128_ALBUM_GAIN, obal, kodek Opus",
+                   len({zz.get("r128_album_gain") for zz, _, _ in zo}) == 1
+                   and abs(int(zo[0][0]["r128_album_gain"]) / 256 - (-23 - i_album)) <= 0.3
+                   and all(("audio", "opus", 0) in st and ("video", "mjpeg", 1) in st for _, st, _ in zo), zo)
+
+        # AAC (M4A) + ReplayGain: voľné atómy com.apple.iTunes:replaygain_*
+        n, ulohy = spusti(zoznam[:1], {"format": "aac", "aac": 192, "hlasitost": "replaygain"})
+        za, sta, _ = ffprobe_znacky(ko / "01 Usvit.m4a")
+        skontroluj("zvuk AAC: M4A so značkami, obalom a ReplayGain",
+                   ("audio", "aac", 0) in sta and ("video", "mjpeg", 1) in sta and za.get("title") == "Úsvit nad Tatrami"
+                   and abs(rg(za.get("replaygain_track_gain", "99 dB")) - (-18 - pred["01 Usvit.flac"]["i"])) <= 0.15
+                   and "replaygain_album_gain" in za, (za, sta))
+        (ko / "01 Usvit.m4a").unlink()  # ALAC nižšie má tiež príponu M4A
+
+        # WMA (značky zapíše FFmpeg, obal vlastný zápis WM/Picture) a Ogg Vorbis
+        n, ulohy = spusti(zoznam[1:2], {"format": "wma", "hlasitost": "replaygain"})
+        zw, stw, _ = ffprobe_znacky(ko / "02 Polnoc.wma")
+        skontroluj("zvuk WMA: značky, ReplayGain a obal (WM/Picture)",
+                   ("audio", "wmav2", 0) in stw and ("video", "mjpeg", 1) in stw and zw.get("title") == "Polnoc: čas? snov"
+                   and zw.get("album") == "Hviezdny prach" and zw.get("track", "").startswith("2")
+                   and abs(rg(zw.get("replaygain_track_gain", "99 dB")) - (-18 - pred["02 Polnoc.flac"]["i"])) <= 0.15,
+                   (zw, stw, [(u["stav"], u["text"]) for u in ulohy.values()]))
+        n, ulohy = spusti(zoznam[2:3], {"format": "vorbis", "vorbis": 4})
+        zv, stv, _ = ffprobe_znacky(ko / "03 Kometa.ogg")
+        skontroluj("zvuk Ogg Vorbis: značky a obal", ("audio", "vorbis", 0) in stv and ("video", "mjpeg", 1) in stv
+                   and zv.get("title") == "Kométa*" and zv.get("artist") == "Zlatá Kométa", (zv, stv))
+
+        # ALAC + úprava EBU R128 po skladbách na −16 LUFS
+        n, ulohy = spusti(zoznam[:3], {"format": "alac", "hlasitost": "r128", "ciel": -16})
+        alac = [ko / x[0].replace(".flac", ".m4a") for x in ALBUM_ZVUKU]
+        po_ = [zmeraj_hlasitost(x) if x.is_file() else {} for x in alac]
+        skontroluj("zvuk ALAC: úprava EBU R128 – každá skladba na −16 LUFS (±1 LU), bez starých ReplayGain",
+                   all(m and abs(m["i"] + 16) <= 1 and m["tp"] <= -0.5 for m in po_)
+                   and all(ffprobe_znacky(x)[1][0][:2] == ("audio", "alac") for x in alac)
+                   and not any(k.startswith("replaygain") for k in ffprobe_znacky(alac[0])[0]),
+                   (po_, [(u["stav"], u["text"]) for u in ulohy.values()]))
+        u = ulohy["02 Polnoc.flac"]
+        skontroluj("zvuk ALAC: prehľad pred a po v úlohe", u["hlasitost"] and abs(u["hlasitost"]["po"] + 16) <= 1
+                   and abs(u["hlasitost"]["pred"] - pred["02 Polnoc.flac"]["i"]) < 0.3 and "LUFS" in u["text"], u)
+
+        # WAV + úprava EBU R128 podľa albumu na −18 LUFS: jeden posun, rozdiely ostanú
+        n, ulohy = spusti(zoznam[:3], {"format": "wav", "hlasitost": "r128", "ciel": -18, "album": True})
+        wav = [ko / x[0].replace(".flac", ".wav") for x in ALBUM_ZVUKU]
+        po_ = [zmeraj_hlasitost(x) if x.is_file() else {} for x in wav]
+        posuny = [m["i"] - pred[x[0]]["i"] for m, x in zip(po_, ALBUM_ZVUKU)] if all(po_) else []
+        skontroluj("zvuk WAV: album na −18 LUFS jedným posunom (rozdiely skladieb ostali)",
+                   len(posuny) == 3 and max(posuny) - min(posuny) <= 0.3 and abs(zmeraj_spolu(wav) + 18) <= 0.5,
+                   (posuny, [(u["stav"], u["text"]) for u in ulohy.values()]))
+        zw, stw, dlw = ffprobe_znacky(wav[1])
+        skontroluj("zvuk WAV: 16 bit, značky a dĺžka", ("audio", "pcm_s16le", 0) in stw and zw.get("title") == "Polnoc: čas? snov"
+                   and zw.get("album") == "Hviezdny prach" and abs(dlw - 6) < 0.05, (zw, stw, dlw))
+
+        # FLAC → FLAC bez zmeny zvuku: kópia, len upravené značky a iný obal (vedľa originálu)
+        upravene = dict(album[0]["znacky"], album="Hviezdny prach (remaster)")
+        obal = o.data("zvuk_obal_vybrat")
+        n, ulohy = spusti([{"cesta": album[0]["cesta"], "koren": album[0]["koren"], "znacky": upravene,
+                            "obal": {"subor": obal["cesta"]}}], {"format": "flac", "kam": "vedla"})
+        kopia = alb / "01 Usvit (konverzia).flac"
+        zk, stk, _ = ffprobe_znacky(kopia)
+        skontroluj("zvuk FLAC: bez prekódovania (zvuk bitovo rovnaký), nové značky a obal zo súboru, vedľa originálu",
+                   ulohy["01 Usvit.flac"]["postup"] == "kopia" and md5_zvuku(kopia) == md5_zvuku(zdroje[0]) != ""
+                   and zk.get("album") == "Hviezdny prach (remaster)" and ("video", "png", 1) in stk
+                   and obal["nahlad"].startswith("data:image/jpeg"), (ulohy["01 Usvit.flac"], zk, stk))
+
+        # značky do originálov len s potvrdením
+        orig = d / "original.flac"
+        shutil.copy(zdroje[2], orig)
+        nove = dict(album[2]["znacky"], nazov="Kométa (nový názov)")
+        r = o.volaj("zvuk_ulozit_znacky", [{"cesta": str(orig), "znacky": nove}], False)
+        skontroluj("zvuk: značky do originálov bez potvrdenia odmietne", not r["ok"]
+                   and ffprobe_znacky(orig)[0].get("title") == "Kométa*", r)
+        r = o.data("zvuk_ulozit_znacky", [{"cesta": str(orig), "znacky": nove}], True)
+        zo2, sto2, _ = ffprobe_znacky(orig)
+        skontroluj("zvuk: značky do originálu po potvrdení (zvuk aj obal ostali)",
+                   r["ulozene"] == 1 and zo2.get("title") == "Kométa (nový názov)" and ("video", "mjpeg", 1) in sto2
+                   and md5_zvuku(orig) == md5_zvuku(zdroje[2]), (r, zo2))
+
+        # súbežný prevod a zrušenie: oba dlhé súbory bežia naraz, zrušia sa počas merania
+        dlhe = [{"cesta": str(d / "dlhe" / f"dlhy{n}.flac"), "koren": str(d / "dlhe")} for n in (1, 2)]
+        o.data("zvuk_vycistit")
+        o.data("zvuk_spustit", dlhe, {"format": "mp3", "hlasitost": "replaygain", "naraz": 2})
+        s = o.cakaj(lambda s: sum(u["stav"] == "bezi" and u["podiel"] > 0 for u in s["zvuk"]["ulohy"]) == 2, 60)
+        naraz = sum(u["stav"] == "bezi" for u in s["zvuk"]["ulohy"])
+        o.data("zvuk_zrusit", [u["id"] for u in s["zvuk"]["ulohy"]])
+        s = dokoncene(30)
+        zvysky = [x.name for x in (konverzie / "dlhe").rglob("*")] if (konverzie / "dlhe").exists() else []
+        skontroluj("zvuk: dva súbory naraz, zrušené počas merania bez rozpracovaných súborov",
+                   naraz == 2 and all(u["stav"] == "zrusene" for u in s["zvuk"]["ulohy"]) and not zvysky,
+                   (naraz, s["zvuk"]["ulohy"], zvysky))
+        o.data("zvuk_vycistit")
+        konverzia_zvuku_rozhranie(o, hudba, konverzie)
+    finally:
+        o.zatvor()
+
+
+def konverzia_zvuku_rozhranie(o: Okno, hudba: Path, konverzie: Path):
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return
+    snimky = Path(os.environ.get("KOMETA_SNIMKY", D))
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        s = b.new_page(viewport={"width": 1280, "height": 1200})
+        chyby = []
+        s.on("pageerror", lambda e: chyby.append(str(e)))
+        s.goto(o.url)
+        s.get_by_role("button", name="Konverzia zvuku").first.click()
+        s.get_by_role("heading", name="Konverzia zvuku", exact=True).wait_for(timeout=10000)
+        s.get_by_label("Cesta k zvukovému súboru alebo priečinku").fill(str(hudba / "Iný album"))
+        s.get_by_role("button", name="Načítať").click()
+        s.get_by_text("01. Strieborný Mesiac – Strieborná").wait_for(timeout=20000)
+        s.get_by_text("Opus", exact=True).click()
+        s.get_by_role("radiogroup", name="Hlasitosť").get_by_text("ReplayGain", exact=True).click()
+        s.get_by_text("→ Iný album/01 Strieborna.opus").wait_for(timeout=10000)
+        s.get_by_role("img", name="Obal 01 Strieborna.flac").wait_for(timeout=10000)
+        s.get_by_label("Upraviť značky 01 Strieborna.flac").click()
+        s.get_by_role("group", name="Značky 01 Strieborna.flac").get_by_label("Názov").fill("Strieborná noc")
+        s.get_by_role("group", name="Značky 01 Strieborna.flac").get_by_label("Názov").press("Tab")
+        s.get_by_text("Podľa značiek", exact=True).click()
+        s.get_by_text("Ukážka: Strieborný Mesiac/Iný album/01 - Strieborná noc.opus").wait_for(timeout=10000)
+        s.get_by_text("Čo zvoliť").click()
+        skontroluj("rozhranie zvuku: porovnanie ReplayGain a úpravy EBU R128",
+                   s.get_by_role("heading", name="ReplayGain").is_visible()
+                   and s.get_by_role("heading", name="Úprava EBU R128").is_visible())
+        (snimky / "konverzia-zvuku.png").write_bytes(s.screenshot(full_page=True))
+        s.get_by_role("button", name="Konvertovať (1)").click()
+        s.get_by_text("Hotovo", exact=True).first.wait_for(timeout=60000)
+        s.get_by_label("Hlasitosť 01 Strieborna.flac").wait_for(timeout=5000)
+        (snimky / "konverzia-zvuku-hotovo.png").write_bytes(s.screenshot(full_page=True))
+        vysl = konverzie / "Strieborný Mesiac" / "Iný album" / "01 - Strieborná noc.opus"
+        z, st, _ = ffprobe_znacky(vysl) if vysl.is_file() else ({}, [], 0)
+        skontroluj("rozhranie zvuku: výber formátu, úprava značky, triedenie a prevod do Opus s R128",
+                   ("audio", "opus", 0) in st and z.get("title") == "Strieborná noc" and "r128_track_gain" in z,
+                   (sorted(str(x) for x in konverzie.rglob("*.opus")), z, st))
+        skontroluj("rozhranie zvuku bez chýb JavaScriptu", not chyby, chyby)
+        b.close()
+
 
 def prechod_osnovy(o: Okno, pr: Path, out: Path):
     """Lekcie, ktoré sa prepínajú kliknutím na tej istej stránke: Kometa prejde osnovu v prehliadači."""
@@ -2304,6 +2638,7 @@ def main() -> int:
         lista_prehliadaca()
         konverzia(out)
         konverzia_hlasitost(out)
+        konverzia_zvuku(out)
         if sys.platform.startswith("linux"):
             doinstalovanie()
             priecinky()

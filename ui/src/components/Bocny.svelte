@@ -18,13 +18,15 @@
         app.init?.funkcie?.strazca && { id: 'schranka', text: 'Zo schránky', ikona: 'schranka' },
         app.init?.funkcie?.kurzy && { id: 'kurzy', text: 'Kurzy', ikona: 'kurz' },
         { id: 'jazyky', text: 'Jazykové stopy', ikona: 'jazyky' },
-        { id: 'konverzia', text: 'Konverzia', ikona: 'konverzia' },
+        { id: 'konverzia', text: 'Konverzia videa', ikona: 'konverzia' },
+        { id: 'zvuk', text: 'Konverzia zvuku', ikona: 'hudba' },
         { id: 'ucty', text: 'Účty', ikona: 'ucty' },
         { id: 'nastavenia', text: 'Nastavenia', ikona: 'nastavenia' },
       ] as ({ id: Stranka; text: string; ikona: MenoIkony } | false | undefined)[]
     ).filter((x): x is { id: Stranka; text: string; ikona: MenoIkony } => !!x),
   )
   const zachytenych = $derived(app.stav?.zachytene?.length ?? 0)
+  const zvukBezi = $derived(app.stav?.zvuk?.ulohy.filter((u) => u.stav === 'caka' || u.stav === 'bezi').length ?? 0)
 
   const rezimy: { id: 'auto' | 'den' | 'noc'; text: string; ikona: MenoIkony }[] = [
     { id: 'auto', text: 'Podľa systému', ikona: 'auto' },
@@ -67,6 +69,9 @@
           {/if}
           {#if p.id === 'schranka' && zachytenych}
             <span class="odznak cisla" title="Zachytené odkazy">{zachytenych}</span>
+          {/if}
+          {#if p.id === 'zvuk' && zvukBezi}
+            <span class="odznak cisla" title="Konverzia zvuku beží">{zvukBezi}</span>
           {/if}
           {#if p.id === 'jazyky' && app.stav?.jazyky.busy}
             <span class="bodka" title="Sťahujú sa jazyky"></span>

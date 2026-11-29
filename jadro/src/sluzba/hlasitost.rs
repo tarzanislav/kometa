@@ -58,6 +58,13 @@ pub struct Meranie {
 /// Graf filtrov na meranie: každá stopa `(index, reťazec pred meraním)` dostane vlastné meradlo
 /// `ebur128@kN`, podľa ktorého sa výsledok nájde vo výpise.
 pub fn graf_merania(stopy: &[(usize, String)]) -> String {
+    graf_merania_s(stopy, false)
+}
+
+/// [`graf_merania`]; s `bloky` meradlo vypíše aj hlasitosť každého 400 ms úseku (pre presnú
+/// hlasitosť albumu, [`hlasitost_albumu`]).
+pub fn graf_merania_s(stopy: &[(usize, String)], bloky: bool) -> String {
+    let log = if bloky { "verbose" } else { "quiet" };
     stopy
         .iter()
         .enumerate()
@@ -67,7 +74,7 @@ pub fn graf_merania(stopy: &[(usize, String)]) -> String {
             } else {
                 format!("{pred},")
             };
-            format!("[0:{index}]{pred}ebur128@k{n}=peak=true:framelog=quiet[k{n}]")
+            format!("[0:{index}]{pred}ebur128@k{n}=peak=true:framelog={log}[k{n}]")
         })
         .collect::<Vec<_>>()
         .join(";")
@@ -75,12 +82,17 @@ pub fn graf_merania(stopy: &[(usize, String)]) -> String {
 
 /// Argumenty FFmpeg pre meranie (bez cesty k programu). Obraz, titulky a dáta sa ani nečítajú.
 pub fn argumenty_merania(zdroj: &Path, stopy: &[(usize, String)]) -> Vec<OsString> {
+    argumenty_merania_s(zdroj, stopy, false)
+}
+
+/// [`argumenty_merania`]; s `bloky` aj s hlasitosťou úsekov ([`bloky_merania`]).
+pub fn argumenty_merania_s(zdroj: &Path, stopy: &[(usize, String)], bloky: bool) -> Vec<OsString> {
     let mut v: Vec<OsString> = [
         "-hide_banner",
         "-nostdin",
         "-nostats",
         "-loglevel",
-        "info",
+        if bloky { "verbose" } else { "info" },
         "-vn",
         "-sn",
         "-dn",
@@ -91,7 +103,7 @@ pub fn argumenty_merania(zdroj: &Path, stopy: &[(usize, String)]) -> Vec<OsStrin
     .collect();
     v.push(zdroj.as_os_str().to_owned());
     v.push("-filter_complex".into());
-    v.push(graf_merania(stopy).into());
+    v.push(graf_merania_s(stopy, bloky).into());
     for n in 0..stopy.len() {
         for x in ["-map", &format!("[k{n}]"), "-f", "null", "-"] {
             v.push(x.into());
@@ -159,6 +171,118 @@ pub fn rozbor_merania(vypis: &str) -> HashMap<usize, Meranie> {
     }
     uloz(&mut aktualne);
     out
+}
+
+/// Hlasitosť 400 ms úsekov z výpisu meradiel `ebur128@kN` (`framelog=verbose`): poradie meradla →
+/// hodnoty M v poradí, ako idú za sebou. Meradlo ich hlási každých 100 ms – sú to presne úseky,
+/// z ktorých norma počíta celkovú hlasitosť (400 ms, prekrytie 75 %). Prvé hodnoty, kým sa úsek
+/// nenaplní, sú −120,7 a bránu neprejdú.
+pub fn bloky_merania(vypis: &str) -> HashMap<usize, Vec<f64>> {
+    let mut out: HashMap<usize, Vec<f64>> = HashMap::new();
+    for riadok in vypis.lines() {
+        let Some(poz) = riadok.find("ebur128@k") else {
+            continue;
+        };
+        let zvysok = &riadok[poz + "ebur128@k".len()..];
+        let cislo: String = zvysok.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let Ok(n) = cislo.parse::<usize>() else {
+            continue;
+        };
+        let Some(m) = zvysok.find(" M:") else {
+            continue;
+        };
+        if !zvysok.contains(" t:") {
+            continue;
+        }
+        let hodnota = zvysok[m + 3..].split_whitespace().next().unwrap_or("");
+        if let Ok(x) = hodnota.parse::<f64>() {
+            out.entry(n).or_default().push(x);
+        }
+    }
+    out
+}
+
+/// Absolútna brána normy EBU R128 / ITU-R BS.1770 (LUFS).
+pub const BRANA_ABSOLUTNA: f64 = -70.0;
+/// Relatívna brána: o toľko LU pod hlasitosťou úsekov nad absolútnou bránou.
+pub const BRANA_RELATIVNA: f64 = 10.0;
+
+fn energia(lufs: f64) -> f64 {
+    10f64.powf(lufs / 10.0)
+}
+
+/// Celková hlasitosť (LUFS) z hlasitostí 400 ms úsekov – dvojitá brána presne podľa normy:
+/// úseky tichšie ako −70 LUFS sa vynechajú, z ostatných sa vypočíta energetický priemer a
+/// vynechajú sa aj úseky o viac ako 10 LU tichšie; výsledok je energetický priemer zvyšku.
+/// Posun −0,691 dB v definícii LUFS sa pri priemere energií vyruší, preto stačia hodnoty M.
+pub fn brana(bloky: impl IntoIterator<Item = f64> + Clone) -> Option<f64> {
+    let nad = |prah: f64| {
+        let (mut sucet, mut n) = (0.0, 0usize);
+        for b in bloky.clone() {
+            if b.is_finite() && b > prah {
+                sucet += energia(b);
+                n += 1;
+            }
+        }
+        (n > 0).then(|| 10.0 * (sucet / n as f64).log10())
+    };
+    let absolutna = nad(BRANA_ABSOLUTNA)?;
+    nad((absolutna - BRANA_RELATIVNA).max(BRANA_ABSOLUTNA))
+}
+
+/// Hlasitosť celého albumu: brána nad **zjednotenými** úsekmi všetkých skladieb – akoby album hral
+/// bez prestávky. Nie je to priemer hlasitostí skladieb: tichá pasáž, ktorá v hlasnom albume
+/// neprejde relatívnou bránou, sa nepočíta, hoci v tichej skladbe samotnej by sa počítala.
+pub fn hlasitost_albumu(skladby: &[&[f64]]) -> Option<f64> {
+    brana(skladby.iter().flat_map(|s| s.iter().copied()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// ReplayGain 2.0 a R128 (Opus)
+// ---------------------------------------------------------------------------------------------
+
+/// Referenčná hlasitosť ReplayGain 2.0 (LUFS).
+pub const REFERENCIA_RG: f64 = -18.0;
+/// Referenčná hlasitosť značiek R128 v Opus (LUFS, RFC 7845).
+pub const REFERENCIA_R128: f64 = -23.0;
+
+/// Zisk ReplayGain (dB) pre hlasitosť `i`.
+pub fn zisk_rg(i: f64) -> f64 {
+    REFERENCIA_RG - i
+}
+
+/// Zisk ReplayGain do značky: „-6.48 dB“ (bodka, dve desatinné miesta – ako to čítajú prehrávače).
+pub fn text_zisku_rg(zisk: f64) -> String {
+    let z = (zisk * 100.0).round() / 100.0;
+    let z = if z == 0.0 { 0.0 } else { z };
+    format!("{z:.2} dB")
+}
+
+/// Skutočná špička (dBTP) ako lineárna hodnota pre značku ReplayGain („0.988553“).
+pub fn text_spicky_rg(tp: f64) -> String {
+    let lin = if tp.is_finite() {
+        10f64.powf(tp / 20.0)
+    } else {
+        0.0
+    };
+    format!("{lin:.6}")
+}
+
+/// Zisk R128 do Opus: celé číslo v Q7.8 (dB × 256) voči −23 LUFS, v rozsahu 16-bitového čísla.
+pub fn zisk_r128(i: f64) -> i32 {
+    ((REFERENCIA_R128 - i) * 256.0)
+        .round()
+        .clamp(i16::MIN as f64, i16::MAX as f64) as i32
+}
+
+/// Zisk ReplayGain zo zisku R128 (Opus) a naopak – líšia sa referenciou (−18 a −23 LUFS).
+pub fn rg_z_r128(q78: i32) -> f64 {
+    q78 as f64 / 256.0 + (REFERENCIA_RG - REFERENCIA_R128)
+}
+
+/// Zisk ReplayGain prevedený na R128 (Q7.8).
+pub fn r128_z_rg(zisk: f64) -> i32 {
+    zisk_r128(REFERENCIA_RG - zisk)
 }
 
 /// Spoločná hlasitosť viacerých stôp (napr. celej série) – energetický priemer vážený dĺžkou,
@@ -452,6 +576,45 @@ impl Uprava {
         }
         f.join(",")
     }
+}
+
+/// Text priebehu doladenia (`kolo` od 1).
+pub fn text_doladenia(kolo: usize) -> String {
+    if kolo == 1 {
+        "Dolaďujem hlasitosť po obmedzení špičiek…".to_string()
+    } else {
+        format!("Dolaďujem hlasitosť po obmedzení špičiek ({kolo}. kolo)…")
+    }
+}
+
+/// Doladenie úprav po obmedzovači: najviac [`KOL_DOLADENIA`] kôl. V každom sa premerajú celé
+/// reťazce úprav, ktoré to potrebujú – `zmeraj` dostane `(poradie stopy, reťazec filtrov)` a číslo
+/// kola a vráti merania podľa poradia stopy.
+pub async fn dolad_upravy<F, Fut>(upravy: &mut [Uprava], mut zmeraj: F) -> Result<(), String>
+where
+    F: FnMut(Vec<(usize, String)>, usize) -> Fut,
+    Fut: std::future::Future<Output = Result<HashMap<usize, Meranie>, String>>,
+{
+    for kolo in 1..=KOL_DOLADENIA {
+        let vyber: Vec<(usize, String)> = upravy
+            .iter()
+            .filter(|u| u.doladit())
+            .map(|u| (u.index, u.filter()))
+            .collect();
+        if vyber.is_empty() {
+            break;
+        }
+        let namerane = zmeraj(vyber, kolo).await?;
+        if namerane.is_empty() {
+            break;
+        }
+        for u in upravy.iter_mut() {
+            if let Some(m) = namerane.get(&u.index) {
+                u.dolad(m);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Hlasitosť pre človeka: „−16“, „−24,3“.
@@ -779,6 +942,112 @@ mod skusky {
         let s = spolocna(&[(-20.0, 300.0), (-26.0, 100.0), (-70.0, 500.0)]).unwrap();
         assert!((s - -20.90).abs() < 0.01, "{s}");
         assert_eq!(spolocna(&[(-70.0, 10.0)]), None);
+    }
+
+    #[test]
+    fn bloky_z_vypisu() {
+        let vypis = "[ebur128@k0 @ 0x55e67dffb880] EBU +9 scale\n\
+[ebur128@k0 @ 0x55e6] t: 0.0999773  TARGET:-23 LUFS    M:-120.7 S:-120.7     I: -70.0 LUFS       LRA:   0.0 LU  FTPK: -22.5 -22.5 dBFS  TPK: -22.5 -22.5 dBFS\n\
+[ebur128@k1 @ 0x55e7] t: 0.1  TARGET:-23 LUFS    M: -18.0 S:-120.7     I: -70.0 LUFS\n\
+[ebur128@k0 @ 0x55e6] t: 0.399977   TARGET:-23 LUFS    M: -31.7 S:-120.7     I: -31.7 LUFS       LRA:   0.0 LU\n\
+[ebur128@k0 @ 0x55e6] Summary:\n\
+    I:         -31.7 LUFS\n";
+        let b = bloky_merania(vypis);
+        assert_eq!(b[&0], vec![-120.7, -31.7]);
+        assert_eq!(b[&1], vec![-18.0]);
+        assert_eq!(rozbor_merania(vypis)[&0].i, -31.7);
+    }
+
+    #[test]
+    fn brana_podla_normy() {
+        // rovnaké úseky: výsledok je ich hlasitosť; ticho (−120,7) a úseky pod −70 sa nepočítajú
+        let b = [-120.7, -120.7, -20.0, -20.0, -75.0];
+        assert!((brana(b).unwrap() - -20.0).abs() < 1e-9);
+        assert_eq!(brana([-120.7, -80.0]), None);
+        // relatívna brána: úsek o viac ako 10 LU pod priemerom (−20 a −35 → priemer ≈ −23,0)
+        // vypadne, takže výsledok je −20, nie energetický priemer všetkých úsekov
+        let b = [-20.0, -35.0];
+        assert!((brana(b).unwrap() - -20.0).abs() < 1e-9);
+        // úsek tesne nad relatívnou bránou sa počíta
+        let b = [-20.0, -28.0];
+        let s = 10.0 * ((energia(-20.0) + energia(-28.0)) / 2.0).log10();
+        assert!((brana(b).unwrap() - s).abs() < 1e-9);
+    }
+
+    #[test]
+    fn album_brana_nie_priemer() {
+        // hlasná skladba (−10 LUFS) a tichá (−24 LUFS), rovnako dlhé
+        let hlasna = vec![-10.0; 40];
+        let ticha = vec![-24.0; 40];
+        let a = hlasitost_albumu(&[&hlasna, &ticha]).unwrap();
+        // tichá skladba je o 14 LU tichšia ako hlasitosť nad absolútnou bránou (≈ −12,9) –
+        // v albume ju relatívna brána vynechá, album má hlasitosť hlasnej skladby
+        assert!((a - -10.0).abs() < 1e-9, "{a}");
+        let priemer_cisel = (-10.0 + -24.0) / 2.0;
+        let energeticky = spolocna(&[(-10.0, 1.0), (-24.0, 1.0)]).unwrap();
+        assert!((a - priemer_cisel).abs() > 5.0 && (a - energeticky).abs() > 2.0);
+        // skladby bližšie k sebe: brána ich nechá obe – výsledok je priemer energií úsekov
+        let ticha = vec![-16.0; 20];
+        let a = hlasitost_albumu(&[&hlasna, &ticha]).unwrap();
+        let ocakavane = 10.0 * ((40.0 * energia(-10.0) + 20.0 * energia(-16.0)) / 60.0).log10();
+        assert!((a - ocakavane).abs() < 1e-9, "{a}");
+        // v rámci skladby: dlhé ticho v strede sa nepočíta ani pri albume
+        let s_tichom: Vec<f64> = [vec![-14.0; 30], vec![-120.7; 30]].concat();
+        assert!((hlasitost_albumu(&[&s_tichom]).unwrap() - -14.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn replaygain_a_r128() {
+        assert_eq!(text_zisku_rg(zisk_rg(-11.52)), "-6.48 dB");
+        assert_eq!(text_zisku_rg(zisk_rg(-24.0)), "6.00 dB");
+        assert_eq!(text_zisku_rg(zisk_rg(-18.001)), "0.00 dB");
+        assert_eq!(text_spicky_rg(-0.1), "0.988553");
+        assert_eq!(text_spicky_rg(0.0), "1.000000");
+        assert_eq!(text_spicky_rg(f64::NEG_INFINITY), "0.000000");
+        // Opus: Q7.8 voči −23 LUFS
+        assert_eq!(zisk_r128(-23.0), 0);
+        assert_eq!(zisk_r128(-11.52), -2939); // −11,48 dB × 256
+        assert_eq!(zisk_r128(-30.0), 1792);
+        assert_eq!(zisk_r128(200.0), -32768);
+        // prevod medzi ReplayGain a R128 (rozdiel referencií 5 dB)
+        assert!((rg_z_r128(-2939) - -6.48).abs() < 0.01);
+        assert_eq!(r128_z_rg(-6.48), -2939);
+    }
+
+    #[tokio::test]
+    async fn doladenie_upravy() {
+        let m = Meranie {
+            i: -24.0,
+            lra: 10.0,
+            tp: -0.5,
+        };
+        let mut upravy = vec![Uprava::nova(1, "x".into(), 48_000, m, "aac")];
+        upravy[0].urci(8.0, &m);
+        let mut kola = vec![];
+        dolad_upravy(&mut upravy, |vyber, kolo| {
+            kola.push((kolo, vyber.len()));
+            async move {
+                // obmedzovač zoberie 1 LU, potom sedí
+                let i = if kolo == 1 { -17.0 } else { -16.1 };
+                Ok(vyber
+                    .into_iter()
+                    .map(|(n, _)| {
+                        (
+                            n,
+                            Meranie {
+                                i,
+                                lra: 9.0,
+                                tp: -1.5,
+                            },
+                        )
+                    })
+                    .collect())
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(kola, [(1, 1), (2, 1)]);
+        assert!(upravy[0].presne && (upravy[0].zisk - 9.0).abs() < 1e-9);
     }
 
     #[test]

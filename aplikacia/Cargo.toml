@@ -5,7 +5,7 @@ edition = "2021"
 description = "Kometa – aplikácia s vlastným jadrom v Ruste (Tauri)"
 license = "MIT"
 repository = "https://github.com/tarzanislav/kometa"
-rust-version = "1.80"
+rust-version = "1.89"
 publish = false
 
 [[bin]]
