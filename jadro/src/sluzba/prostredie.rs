@@ -92,7 +92,7 @@ fn skuska_prehliadaca(subor: &str) -> Option<std::path::PathBuf> {
     skuska("KOMETA_SKUSKA_PREHLIADAC").map(|d| Path::new(&d).join(subor))
 }
 
-fn spusti(prikaz: &str, argumenty: &[&str]) -> Option<String> {
+pub(crate) fn spusti(prikaz: &str, argumenty: &[&str]) -> Option<String> {
     let mut c = Command::new(prikaz);
     c.args(argumenty).stdin(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -109,7 +109,7 @@ fn spusti(prikaz: &str, argumenty: &[&str]) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn powershell(skript: &str) -> Option<String> {
+pub(crate) fn powershell(skript: &str) -> Option<String> {
     let s = format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8;{skript}");
     spusti(
         "powershell.exe",
@@ -118,7 +118,7 @@ fn powershell(skript: &str) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn ps_retazec(s: &str) -> String {
+pub(crate) fn ps_retazec(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 

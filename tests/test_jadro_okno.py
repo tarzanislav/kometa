@@ -230,6 +230,14 @@ class Server(http.server.SimpleHTTPRequestHandler):
                 return self.posli(200, (D / "akt" / "latest.json").read_text(encoding="utf-8"), "application/json")
             f = D / "akt" / meno
             return self.posli(200, f.read_bytes(), "application/octet-stream") if f.is_file() else self.posli(404, "")
+        if u.path.startswith("/mb/ws/2/discid/"):
+            # falošný MusicBrainz: disk s 3 skladbami pozná, iné nie
+            toc = urllib.parse.parse_qs(u.query).get("toc", [""])[0].replace(" ", "+").split("+")
+            if len(toc) > 1 and toc[1] == "3":
+                return self.posli(200, json.dumps(MB_ODPOVED), "application/json")
+            return self.posli(404, json.dumps({"error": "Not Found"}), "application/json")
+        if u.path == "/caa/release/rel-1/front-500":
+            return self.posli(200, (D / "cd-obal.png").read_bytes(), "image/png")
         if u.path == "/gh/ytdlp-latest":
             return self.posli(200, json.dumps({"tag_name": GH["ytdlp"]}), "application/json")
         if u.path == "/gh/deno-latest":
@@ -2601,6 +2609,149 @@ def aktualizacie():
         o.zatvor()
 
 
+MB_ODPOVED = {"releases": [{
+    "id": "rel-1", "title": "Nočná obloha", "date": "2004-05-17", "country": "SK",
+    "artist-credit": [{"name": "Zlatá Kométa", "joinphrase": ""}],
+    "release-group": {"genres": [{"name": "pop", "count": 2}]},
+    "cover-art-archive": {"front": True},
+    "media": [{"position": 1, "format": "CD", "discs": [{"id": "iné"}], "tracks": [
+        {"position": i, "title": t, "length": 6000, "artist-credit": [{"name": a, "joinphrase": ""}]}
+        for i, (t, a) in enumerate([("Úsvit", "Zlatá Kométa"), ("Polnoc: čas?", "Zlatá Kométa"),
+                                    ("Hviezdy", "Strieborný Mesiac")], 1)]}],
+}]}
+
+
+def hudobne_cd(out: Path):
+    print("Hudobné CD (falošné mechaniky, falošný MusicBrainz)")
+    if not FF or not FP:
+        print("  FFmpeg nie je nainštalovaný – preskakujem")
+        return
+    subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=orange:s=200x200",
+                    "-frames:v", "1", str(D / "cd-obal.png")], check=True)
+    konf = D / "cd.json"
+    konf.write_text(json.dumps({"mechaniky": [
+        # sektor 1000 (3. skladba) sa prvýkrát prečíta zle – presné čítanie ho opraví
+        {"stav": "hudobne", "skladby": [6, 5, 7], "zle": {"1000": 1}, "data_na_konci": True},
+        {"stav": "prazdna"}, {"stav": "data"}, {"stav": "chranene"}, {"stav": "pristup"},
+        {"stav": "hudobne", "skladby": [4, 4], "pomaly_ms": 250},
+    ]}), encoding="utf-8")
+    konverzie = D / "konverzie-cd"
+    o = Okno(D / "cfg-cd", KOMETA_FFMPEG=FF, KOMETA_SKUSKA_CD=str(konf), KOMETA_MUSICBRAINZ_ZAKLAD=BASE + "/mb",
+             KOMETA_COVERART_ZAKLAD=BASE + "/caa", XDG_DATA_HOME=str(D / "xdg-cd"))
+
+    def skoncene(sekund=180):
+        return o.cakaj(lambda s: (s.get("cd") or {}).get("citanie") and s["cd"]["citanie"]["stav"]
+                       not in ("cita", "konvertuje"), sekund)["cd"]["citanie"]
+
+    try:
+        o.data("ulozit_nastavenia", {"outdir": str(out), "konverzia_priecinok": str(konverzie)})
+        m = o.data("cd_mechaniky")["mechaniky"]
+        stavy = [x["stav"] for x in m]
+        skontroluj("CD: mechaniky – hudobné, prázdna, dátový disk, chránený, bez prístupu",
+                   stavy == ["hudobne", "prazdna", "data", "chranene", "chyba", "hudobne"]
+                   and m[0]["skladieb"] == 3 and m[0]["disc_id"], m)
+        skontroluj("CD: dátový a chránený disk sa slušne odmietne",
+                   "nie je hudobné CD" in m[2]["text"] and "neobchádza" in m[3]["text"]
+                   and m[1]["text"] == "V mechanike nie je disk.", [x["text"] for x in m])
+        if sys.platform.startswith("linux"):
+            skontroluj("CD: bez prístupu k mechanike poradí skupinu cdrom", "skupiny cdrom" in m[4]["text"], m[4])
+        r = o.volaj("cd_nacitaj", "skuska:2")
+        skontroluj("CD: načítať dátový disk sa nedá", not r["ok"] and "nie je hudobné CD" in r["chyba"], r)
+        d = o.data("cd_nacitaj", "skuska:0")
+        v = d["vydania"]
+        skontroluj("CD: MusicBrainz nájde album, názvy a obal (CD-Extra bez dátovej časti)",
+                   len(d["disk"]["skladby"]) == 3 and d["disk"]["datova"] and len(v) == 1
+                   and v[0]["album"] == "Nočná obloha" and v[0]["skladby"][2]["interpret"] == "Strieborný Mesiac"
+                   and v[0]["zaner"] == "Pop" and any("/mb/ws/2/discid/" + d["disc_id"] in c for c in CESTY), d)
+        n = o.data("cd_obal", "rel-1")
+        skontroluj("CD: náhľad obalu z Cover Art Archive", (n.get("nahlad") or "").startswith("data:image"), n)
+        hudobne_cd_rozhranie(o)
+
+        skladby = [{"cislo": s["cislo"], "znacky": {
+            "nazov": t["nazov"], "interpret": t["interpret"], "interpret_albumu": "Zlatá Kométa",
+            "album": "Nočná obloha", "rok": "2004-05-17", "zaner": "Pop", "cislo": t["cislo"], "skladieb": 3}}
+            for s, t in zip(d["disk"]["skladby"], v[0]["skladby"])]
+        volby = {"format": "flac", "hlasitost": "replaygain", "obal_k_vysledku": True,
+                 "vzor": "{interpret_albumu}/{album} ({rok})/{cislo} - {nazov}"}
+        o.data("cd_spustit", "skuska:0", skladby, {"mb": "rel-1"}, volby, True, True)
+        c = skoncene()
+        alb = konverzie / "Zlatá Kométa" / "Nočná obloha (2004)"
+        subory = sorted(alb.glob("*.flac"))
+        skontroluj("CD: prečítané presne (chybný úsek sa opravil) a uložené do FLAC",
+                   c["stav"] == "hotovo" and [s["opravene"] for s in c["skladby"]] == [0, 0, 1]
+                   and "dvojitým čítaním" in c["text"] and len(subory) == 3,
+                   (c, sorted(str(x) for x in konverzie.rglob("*"))))
+        if len(subory) == 3:
+            z, st, dl = ffprobe_znacky(subory[2])
+            skontroluj("CD: značky, obal a ReplayGain v skladbe",
+                       subory[2].name == "03 - Hviezdy.flac" and z.get("title") == "Hviezdy"
+                       and z.get("artist") == "Strieborný Mesiac" and z.get("album") == "Nočná obloha"
+                       and "replaygain_album_gain" in z and any(x[2] for x in st) and abs(dl - 7) < 0.1,
+                       (subory[2].name, z, st, dl))
+            skontroluj("CD: obal aj ako súbor cover, dočasné súbory zmazané",
+                       ((alb / "cover.jpg").is_file() or (alb / "cover.png").is_file())
+                       and not list(konverzie.glob(".kometa-cd-*")),
+                       sorted(str(x) for x in konverzie.rglob("*")))
+        m = o.data("cd_mechaniky")["mechaniky"]
+        skontroluj("CD: po prečítaní sa disk vysunul", m[0]["stav"] == "prazdna", m[0])
+
+        # disk, ktorý MusicBrainz nepozná, a zrušenie uprostred čítania
+        d = o.data("cd_nacitaj", "skuska:5")
+        skontroluj("CD: neznámy disk – odkaz na pridanie do MusicBrainz",
+                   d["vydania"] == [] and d["chyba_mb"] is None
+                   and d["odkaz_pridat"].startswith("https://musicbrainz.org/cdtoc/attach?id=" + d["disc_id"]), d)
+        r = o.volaj("cd_spustit", "skuska:5", [], "ziadny", volby, True, False)
+        skontroluj("CD: bez vybraných skladieb sa nezačne", not r["ok"] and "aspoň jednu" in r["chyba"], r)
+        o.data("cd_spustit", "skuska:5", [{"cislo": 1, "znacky": {"nazov": "Prvá"}}, {"cislo": 2, "znacky": {}}],
+               "ziadny", volby, False, False)
+        o.cakaj(lambda s: s["cd"]["citanie"]["podiel"] > 0, 30)
+        o.data("cd_zrusit")
+        c = skoncene(60)
+        skontroluj("CD: zrušenie uprostred čítania – nič sa neuloží, dočasné súbory zmazané",
+                   c["stav"] == "zrusene" and not (konverzie / "Neznámy interpret").exists()
+                   and not list(konverzie.glob(".kometa-cd-*")), (c, sorted(str(x) for x in konverzie.rglob("*"))))
+        o.data("cd_vycistit")
+        o.data("cd_spustit", "skuska:1", [{"cislo": 1}], "ziadny", volby, True, False)
+        c = skoncene(30)
+        skontroluj("CD: prázdna mechanika – zrozumiteľná chyba", c["stav"] == "chyba" and "nie je disk" in c["text"], c)
+    finally:
+        o.zatvor()
+
+
+def hudobne_cd_rozhranie(o: Okno):
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return
+    snimky = Path(os.environ.get("KOMETA_SNIMKY", D))
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        s = b.new_page(viewport={"width": 1280, "height": 1200})
+        chyby = []
+        s.on("pageerror", lambda e: chyby.append(str(e)))
+        s.goto(o.url)
+        s.get_by_role("button", name="Hudobné CD").first.click()
+        s.get_by_role("heading", name="Hudobné CD", exact=True).wait_for(timeout=10000)
+        s.get_by_text("Nájdené v MusicBrainz").wait_for(timeout=20000)
+        s.get_by_role("img", name="Obal albumu").wait_for(timeout=10000)
+        skontroluj("rozhranie CD: album a názvy skladieb z MusicBrainz",
+                   s.get_by_label("Názov skladby 1").input_value() == "Úsvit"
+                   and s.get_by_role("group", name="Album").get_by_label("Album", exact=True).input_value()
+                   == "Nočná obloha"
+                   and s.get_by_label("Interpret skladby 3").input_value() == "Strieborný Mesiac")
+        skontroluj("rozhranie CD: predvolene FLAC a presné čítanie",
+                   s.get_by_role("radio", name="FLAC").is_checked()
+                   and s.locator("input[name=citanie-cd]").first.is_checked())
+        s.get_by_label("Uložiť skladbu 2").uncheck()
+        s.get_by_role("button", name="Uložiť z CD (2)").wait_for(timeout=5000)
+        (snimky / "hudobne-cd-album.png").write_bytes(s.screenshot())
+        s.get_by_label("Mechanika").select_option(label="Skúšobná mechanika 2")
+        s.get_by_text("nie je hudobné CD").wait_for(timeout=10000)
+        (snimky / "hudobne-cd.png").write_bytes(s.screenshot(full_page=True))
+        skontroluj("rozhranie CD bez chýb JavaScriptu", not chyby, chyby)
+        b.close()
+
+
 def main() -> int:
     global BASE
     try:
@@ -2639,6 +2790,7 @@ def main() -> int:
         konverzia(out)
         konverzia_hlasitost(out)
         konverzia_zvuku(out)
+        hudobne_cd(out)
         if sys.platform.startswith("linux"):
             doinstalovanie()
             priecinky()

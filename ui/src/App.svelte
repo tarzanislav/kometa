@@ -13,6 +13,7 @@
   import Jazyky from './stranky/Jazyky.svelte'
   import Konverzia from './stranky/Konverzia.svelte'
   import KonverziaZvuku from './stranky/KonverziaZvuku.svelte'
+  import HudobneCD from './stranky/HudobneCD.svelte'
   import Kurzy from './stranky/Kurzy.svelte'
   import Schranka from './stranky/Schranka.svelte'
   import Nastavenia from './stranky/Nastavenia.svelte'
@@ -56,7 +57,7 @@
 
   function klavesy(e: KeyboardEvent) {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return
-    const stranky = (['stahovanie', 'schranka', 'kurzy', 'jazyky', 'konverzia', 'zvuk', 'ucty', 'nastavenia'] as const).filter(
+    const stranky = (['stahovanie', 'schranka', 'kurzy', 'jazyky', 'konverzia', 'zvuk', 'cd', 'ucty', 'nastavenia'] as const).filter(
       (x) => (x !== 'schranka' || app.init?.funkcie?.strazca) && (x !== 'kurzy' || app.init?.funkcie?.kurzy),
     )
     const i = Number(e.key) - 1
@@ -111,6 +112,8 @@
         <Konverzia />
       {:else if app.stranka === 'zvuk'}
         <KonverziaZvuku />
+      {:else if app.stranka === 'cd'}
+        <HudobneCD />
       {:else if app.stranka === 'ucty'}
         <Ucty />
       {:else}

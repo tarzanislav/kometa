@@ -569,6 +569,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cd-da-reader"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83711d36c62c27e2f073668db485f84b3ab36e58f9ed732de69f8df47198b292"
+dependencies = [
+ "cc",
+ "libc",
+ "windows-sys 0.60.2",
+]
+
+[[package]]
 name = "cesu8"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2479,7 +2490,7 @@ dependencies = [
 
 [[package]]
 name = "kometa-aplikacia"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "kometa-jadro",
  "serde_json",
@@ -2494,8 +2505,9 @@ dependencies = [
 
 [[package]]
 name = "kometa-jadro"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
+ "cd-da-reader",
  "clap",
  "futures-util",
  "getrandom 0.2.17",

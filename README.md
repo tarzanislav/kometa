@@ -25,6 +25,7 @@ YouTube · Vimeo (aj vložené) · Facebook · Instagram · TikTok (bez vodoznak
 - **Titulky, kapitoly, údaje o videu a obrázok priamo v súbore** – v MKV aj v MP4, vlastným kódom bez FFmpeg. Titulky ku každému jazyku zvuku, kapitoly z YouTube, názov, autor, dátum, odkaz a popis videa, náhľad ako obrázok súboru; dabing a pôvodný jazyk sú označené (prehrávače a Jellyfin to ukážu).
 - **Konverzia videa:** jeden súbor aj celé série v podpriečinkoch – napr. AV1 alebo VP9 → H.264, Opus → AAC, do MP4 pre TV a mobil alebo menšieho HEVC. Prekóduje sa len to, čo treba, obraz kóduje grafická karta (NVIDIA, Intel, AMD, Apple), ak ju máš. Výsledky idú do vlastného priečinka pre konverzie (oddelene od stiahnutých súborov) s rovnakou štruktúrou priečinkov ako zdroj.
 - **Konverzia zvuku:** hudba do MP3 (LAME VBR aj CBR), AAC, Opus, Ogg Vorbis, WMA, FLAC, ALAC a WAV – celé albumy, viac súborov naraz. Značky a obal sa zachovajú a dajú sa upraviť (aj hromadne, z názvu súboru, obal z priečinka), súbory sa roztriedia podľa vzoru `{interpret}/{album} ({rok})/{cislo} - {nazov}`. Hlasitosť cez **ReplayGain 2.0** (len značky, skladba aj album) alebo skutočnou úpravou podľa EBU R128; album sa meria presne podľa normy nad celým albumom. Čo už je v cieľovom formáte, sa neprekóduje.
+- **Hudobné CD:** vlož CD a Kometa ho uloží do FLAC, MP3 či iného formátu – album, názvy skladieb a obal nájde v MusicBrainz, súbory roztriedi podľa značiek. Presné čítanie overí každú skladbu dvojitým čítaním. Chránené a šifrované disky slušne odmietne.
 - **Rovnaká hlasitosť zvuku (EBU R128):** tiché dialógy, hlasné efekty aj rozdiely medzi dielmi seriálu sa vyrovnajú – zvuk sa celý zmeria a v dvoch prechodoch presne upraví na −16 LUFS (TV a mobil) alebo −23 LUFS (vysielanie), špičky pod −1 dBTP. Voliteľne zjemnenie dynamiky na nočné pozeranie. Obraz sa pri tom neprekóduje.
 - **Automatická aktualizácia:** nová verzia sa stiahne z GitHubu, overí kontrolným súčtom a nainštaluje, keď potvrdíš – inak sama pri ďalšom spustení.
 - Formáty: najlepšia kvalita, **Full HD 1080p presne** (keď ho video nemá, najbližšia kvalita), MP4 pre TV a mobil, najviac 1080p alebo 720p, MP3, zvuk v pôvodnej kvalite.
@@ -189,6 +190,22 @@ Karta *Konverzia zvuku* prevedie hudbu a iné zvukové súbory (MP3, M4A, FLAC, 
    - **Upraviť zvuk (EBU R128)** – hlasitosť sa naozaj zmení, hrá rovnako všade, aj v aute; cieľ −14, −16, −18, −23 LUFS alebo vlastný, po skladbách alebo po albumoch. Hotový súbor sa premeria.
    - **Album** sa meria presne: brána normy nad všetkými 400 ms úsekmi celého albumu, nie priemer skladieb. Album Kometa spozná podľa značiek album a interpret albumu, inak podľa priečinka.
 5. **Konvertovať** – viac súborov naraz (podľa počtu jadier, najviac 8), s priebehom a zrušením. Hotový súbor sa skontroluje (dĺžka, celé dekódovanie, značky, pri úprave hlasitosť); až potom môže originál ísť do Koša.
+
+### Hudobné CD
+Karta *Hudobné CD* uloží hudobné CD do súborov. Potrebuje FFmpeg ako konverzia zvuku a mechaniku CD/DVD.
+
+1. **Vlož CD.** Kometa ho sama nájde (alebo klikni na **Obnoviť**), z obsahu disku vypočíta Disc ID a v [MusicBrainz](https://musicbrainz.org) nájde album, interpreta, rok, žáner, názvy skladieb a obal (Cover Art Archive). Posiela sa len obsah disku – počet skladieb a ich dĺžky.
+   - Viac vydaní albumu: vyber správne v zozname **Vydanie**. Všetko sa dá upraviť ručne.
+   - Disk sa nenašiel: názvy doplň ručne; tlačidlo **Pridať disk do MusicBrainz** otvorí stránku, kde ho pridáš pre ostatných.
+   - Zaškrtni skladby, ktoré chceš uložiť. Dátová časť disku (CD-Extra) sa vynechá.
+2. **Formát a kvalita** ako v *Konverzii zvuku* – predvolene bezstratový **FLAC**.
+3. **Pomenovanie** podľa vzoru, predvolene `{interpret_albumu}/{album} ({rok})/{cislo} - {nazov}`, do priečinka pre konverzie; voliteľne aj `cover.jpg`.
+4. **Hlasitosť** (ReplayGain alebo úprava EBU R128 – album sa meria nad celým CD) a **čítanie**:
+   - **Presné** (odporúčané): každá skladba sa prečíta dvakrát a porovná; úseky, ktoré sa líšia, sa čítajú znova, kým sa dve čítania nezhodnú. Trvá asi dvakrát dlhšie. Pri skladbe vidno, ak sa niečo opravilo, nedalo overiť alebo prečítať.
+   - **Rýchle**: jedno čítanie, pri chybe sa miesto číta znova.
+5. **Uložiť z CD** – skladby sa prečítajú, potom uložia (viac naraz) a skontrolujú. Po prečítaní sa CD môže samo vysunúť.
+
+**Chránené, šifrované a dátové disky** (DVD, CD s programami či MP3) Kometa nečíta a povie prečo – ochranu proti kopírovaniu neobchádza. Keď k mechanike nemá prístup, poradí: v Linuxe pridať účet do skupiny `cdrom`, v macOS zatvoriť Hudbu či iTunes alebo odpojiť zväzok CD (`diskutil unmountDisk`).
 
 ### Účty
 - **Webshare / Fastshare / Datoid:** zadaj meno (pri Datoide e-mail) a heslo a klikni na **Prihlásiť**. Heslo sa uloží do systémovej kľúčenky (vo Windows *Správca poverení*), nikam inam sa neposiela. Na rýchle sťahovanie treba **VIP (Webshare)** alebo **kredit (Fastshare, Datoid)**. Kometa neobchádza obmedzenia bezplatných účtov.
