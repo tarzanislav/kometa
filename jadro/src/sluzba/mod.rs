@@ -5,12 +5,14 @@
 
 pub mod aktualizacie;
 pub mod archivy;
+pub mod cd;
 pub mod doplnky;
 pub mod fronta;
 pub mod hlasitost;
 pub mod jazyky;
 pub mod konverzia;
 pub mod kurzy;
+pub mod musicbrainz;
 pub mod nastavenia;
 pub mod nastroje;
 pub mod nazvy;
@@ -104,6 +106,14 @@ pub const METODY: &[&str] = &[
     "zvuk_zrusit",
     "zvuk_vycistit",
     "zvuk_ulozit_znacky",
+    "cd_mechaniky",
+    "cd_nacitaj",
+    "cd_obal",
+    "cd_spustit",
+    "cd_zrusit",
+    "cd_vycistit",
+    "cd_vysunut",
+    "cd_pridat_do_musicbrainz",
     "subory_na_zmazanie",
     "zmazat_subory",
     "pozastavit_vsetko",
@@ -167,6 +177,8 @@ pub struct Vnutro {
     pub konverzia: Mutex<konverzia::Konverzie>,
     /// konverzia zvuku (FFmpeg, značky, ReplayGain)
     pub zvuk: Mutex<zvuk::KonverzieZvuku>,
+    /// hudobné CD: čítanie a uloženie
+    pub cd: Mutex<cd::StavCd>,
     /// karta, ktorú má okno ukázať (po kliknutí na oznámenie) – okno si ju vezme pri ďalšom stave
     ukaz_stranku: Mutex<Option<String>>,
     rt: tokio::runtime::Handle,
@@ -302,6 +314,7 @@ impl Sluzba {
             kurz_aktivny: Mutex::new(None),
             konverzia: Mutex::new(Default::default()),
             zvuk: Mutex::new(Default::default()),
+            cd: Mutex::new(Default::default()),
             ukaz_stranku: Mutex::new(None),
             z_prehliadaca: Mutex::new(Default::default()),
             aktualizacia: Mutex::new(aktualizacie::StavAktualizacie::default()),
@@ -783,7 +796,7 @@ impl Sluzba {
                     .into_iter()
                     .filter(|s| s.cesta.is_file())
                     .collect();
-                json!(zvuk::pridaj(v, subory, &volby))
+                json!(zvuk::pridaj(v, subory, &volby).len())
             }
             "zvuk_zrusit" => {
                 zvuk::zrus(v, &arg::<Vec<String>>(a, 0)?);
@@ -806,6 +819,58 @@ impl Sluzba {
                     "ulozene": n,
                     "chyby": chyby.iter().map(|(n, e)| json!({"nazov": n, "chyba": e})).collect::<Vec<_>>(),
                 })
+            }
+            "cd_mechaniky" => {
+                if v.cd.lock().unwrap().cita() {
+                    json!({"mechaniky": v.cd.lock().unwrap().mechaniky, "cita": true})
+                } else {
+                    let m = tokio::task::spawn_blocking(cd::mechaniky).await.unwrap_or_default();
+                    v.cd.lock().unwrap().mechaniky = m.clone();
+                    json!({"mechaniky": m, "cita": false})
+                }
+            }
+            "cd_nacitaj" => cd::nacitaj(v, arg::<String>(a, 0)?).await.map_err(chyba)?,
+            "cd_obal" => {
+                let o = cd::obal_vydania(v, &arg::<String>(a, 0)?).await;
+                let ff = v.nastroje.ffmpeg();
+                match o {
+                    Some(o) => json!({"nahlad": zvuk::nahlad(ff.as_deref(), &o).await}),
+                    None => json!({"nahlad": null}),
+                }
+            }
+            "cd_spustit" => {
+                let volby: zvuk::VolbyZvuku = arg::<Option<zvuk::VolbyZvuku>>(a, 3)?.unwrap_or_default();
+                cd::spusti(
+                    v,
+                    arg::<String>(a, 0)?,
+                    arg::<Vec<cd::SkladbaZOkna>>(a, 1)?,
+                    arg::<cd::ObalCd>(a, 2)?,
+                    volby,
+                    arg::<Option<bool>>(a, 4)?.unwrap_or(true),
+                    arg::<bool>(a, 5)?,
+                )
+                .map_err(chyba)?;
+                Value::Null
+            }
+            "cd_zrusit" => {
+                cd::zrus(v);
+                Value::Null
+            }
+            "cd_vycistit" => {
+                cd::vycisti(v);
+                Value::Null
+            }
+            "cd_vysunut" => {
+                let c = arg::<String>(a, 0)?;
+                json!(tokio::task::spawn_blocking(move || cd::vysun(&c)).await.unwrap_or(false))
+            }
+            "cd_pridat_do_musicbrainz" => {
+                let odkaz = arg::<String>(a, 0)?;
+                if !odkaz.starts_with("https://musicbrainz.org/cdtoc/attach?") {
+                    return Err(chyba("Neplatný odkaz."));
+                }
+                self.blokujuco(move |v| v.prostredie.spusti_subor(Path::new(&odkaz))).await;
+                Value::Null
             }
             "kurz_prehlad_otvorit" => {
                 let c = PathBuf::from(arg::<String>(a, 0)?);
@@ -1150,6 +1215,7 @@ impl Sluzba {
             "prehliadac_materialy": self.priecinok_z_prehliadaca().to_string_lossy(),
             "konverzia": self.v.konverzia.lock().unwrap().pre_okno(),
             "zvuk": self.v.zvuk.lock().unwrap().pre_okno(),
+            "cd": self.v.cd.lock().unwrap().pre_okno(),
             "graf": graf,
             "jazyky": self.v.jazyky.stav(),
             "ucty": self.v.ucty.stav(),

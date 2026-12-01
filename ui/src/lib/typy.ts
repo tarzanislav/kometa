@@ -334,6 +334,8 @@ export interface Stav {
   konverzia?: { ulohy: UlohaKonverzie[]; akcelerator: string | null }
   /** konverzia zvuku */
   zvuk?: { ulohy: UlohaZvuku[] }
+  /** hudobné CD: čítanie a uloženie */
+  cd?: { citanie: CitanieCd | null }
   graf: number[]
   jazyky: StavJazykov
   ucty: Record<string, StavUctu>
@@ -483,4 +485,73 @@ export interface VideoJazyky {
   titulky?: string[]
   /** má video automatické titulky YouTube */
   auto_titulky?: boolean
+}
+
+/** Mechanika CD a čo je v nej. */
+export interface MechanikaCd {
+  cesta: string
+  nazov: string
+  stav: 'hudobne' | 'prazdna' | 'data' | 'chranene' | 'chyba'
+  text: string
+  disc_id: string | null
+  skladieb: number
+  dlzka: number
+}
+
+/** Skladba vydania z MusicBrainz. */
+export interface SkladbaMb {
+  cislo: number
+  nazov: string
+  interpret: string
+  dlzka: number | null
+}
+
+/** Vydanie albumu z MusicBrainz, ktoré zodpovedá disku. */
+export interface VydanieMb {
+  id: string
+  album: string
+  interpret_albumu: string
+  rok: string
+  krajina: string
+  zaner: string
+  disk: number
+  diskov: number
+  obal: boolean
+  presne: boolean
+  skladby: SkladbaMb[]
+}
+
+/** Načítaný disk: skladby a nálezy v MusicBrainz. */
+export interface DiskCd {
+  mechanika: string
+  disk: { skladby: { cislo: number; dlzka: number }[]; dlzka: number; datova: boolean }
+  disc_id: string
+  odkaz_pridat: string
+  vydania: VydanieMb[]
+  chyba_mb: string | null
+}
+
+/** Skladba pri čítaní CD. */
+export interface SkladbaCitania {
+  cislo: number
+  nazov: string
+  stav: 'caka' | 'cita' | 'overuje' | 'precitana' | 'chyba'
+  podiel: number
+  necitatelne: number
+  neiste: number
+  opravene: number
+  uloha: string | null
+}
+
+/** Čítanie CD a uloženie skladieb. */
+export interface CitanieCd {
+  id: string
+  stav: 'cita' | 'konvertuje' | 'hotovo' | 'chyba' | 'zrusene'
+  mechanika: string
+  album: string
+  presne: boolean
+  skladby: SkladbaCitania[]
+  podiel: number
+  rychlost: number | null
+  text: string
 }

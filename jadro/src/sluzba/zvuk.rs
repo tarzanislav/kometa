@@ -947,7 +947,7 @@ async fn zmensi_obrazok(ff: &Path, data: &[u8], px: u32, q: u32) -> Option<Vec<u
 }
 
 /// Base64 pre adresu `data:` náhľadu.
-fn base64(d: &[u8]) -> String {
+pub(super) fn base64(d: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::with_capacity(d.len().div_ceil(3) * 4);
     for k in d.chunks(3) {
@@ -965,7 +965,7 @@ fn base64(d: &[u8]) -> String {
 }
 
 /// Náhľad obalu ako adresa `data:` (JPEG najviac 160 px); bez FFmpeg menší obal priamo.
-async fn nahlad(ff: Option<&Path>, o: &Obal) -> Option<String> {
+pub(super) async fn nahlad(ff: Option<&Path>, o: &Obal) -> Option<String> {
     let zmenseny = match ff {
         Some(ff) => zmensi_obrazok(ff, &o.data, 160, 5).await,
         None => None,
@@ -1318,7 +1318,7 @@ fn token(v: &Vnutro, id: &str) -> CancellationToken {
 
 /// Pridá súbory do konverzie a spustí ju. Súbory pridané naraz tvoria dávku – hlasitosť sa im
 /// zmeria spolu (album) a ciele dostanú rôzne mená.
-pub fn pridaj(v: &Arc<Vnutro>, subory: Vec<SuborZOkna>, volby: &VolbyZvuku) -> usize {
+pub fn pridaj(v: &Arc<Vnutro>, subory: Vec<SuborZOkna>, volby: &VolbyZvuku) -> Vec<String> {
     let vystup = v.priecinok_konverzie();
     let volby = Arc::new(volby.clone());
     let mut obsadene = obsadene_ulohami(v);
@@ -1370,18 +1370,18 @@ pub fn pridaj(v: &Arc<Vnutro>, subory: Vec<SuborZOkna>, volby: &VolbyZvuku) -> u
             hlasitost: None,
         });
     }
-    let n = ulohy.len();
+    let ids: Vec<String> = ulohy.iter().map(|u| u.id.clone()).collect();
     let mut k = v.zvuk.lock().unwrap();
     for u in ulohy {
         k.zrusenie.insert(u.id.clone(), CancellationToken::new());
         k.ulohy.push(u);
     }
-    if n > 0 && !k.pracovnik {
+    if !ids.is_empty() && !k.pracovnik {
         k.pracovnik = true;
         let v2 = v.clone();
         v.rt_spawn(async move { pracuj(v2).await });
     }
-    n
+    ids
 }
 
 /// Zruší úlohy (bežiace aj čakajúce).
