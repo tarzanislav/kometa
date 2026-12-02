@@ -13,3 +13,8 @@ lto = "thin"
 codegen-units = 1
 strip = true
 opt-level = 3
+
+# opravená kópia unrar 0.5.8 (vendor/unrar): pri zmene časti rozdeleného RAR čítala pamäť za
+# menom ďalšej časti – v ladiacom zostavení to Kometu zhodilo, inak nedefinované správanie
+[patch.crates-io]
+unrar = { path = "vendor/unrar" }

@@ -960,8 +960,43 @@ fn zname_hesla(f: &super::fronta::Fronta, okrem: &str) -> Vec<String> {
     out
 }
 
-pub fn skus_rozbalit(v: &Arc<Vnutro>, id: &str, heslo: Option<String>, rucne: bool) {
+/// Po štarte: rozbaľovanie, ktoré prerušilo zatvorenie Komety, sa spustí znova. Rozpracovaný
+/// dočasný priečinok sa najprv zmaže (výsledok sa do cieľa presúva až po úspechu).
+pub fn obnov_prerusene(v: &Arc<Vnutro>) {
     use super::archivy;
+    let ids = v.fronta.lock().unwrap().prerusene_rozbalenia();
+    for id in ids {
+        let (subor, docasny) = {
+            let f = v.fronta.lock().unwrap();
+            let Some(p) = f.najdi(&id) else {
+                continue;
+            };
+            (
+                PathBuf::from(&p.subor),
+                p.rozbalenie
+                    .as_ref()
+                    .map(|r| r.docasny.clone())
+                    .unwrap_or_default(),
+            )
+        };
+        let docasny = if docasny.is_empty() {
+            archivy::docasny_pri(&subor)
+        } else {
+            Some(PathBuf::from(docasny))
+        };
+        if let Some(d) = docasny {
+            archivy::uprac_docasny(&d);
+        }
+        v.zapis(format!(
+            "📦 {}: rozbaľovanie prerušené zatvorením Komety – rozbaľujem znova",
+            subor.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        skus_rozbalit(v, &id, None, true);
+    }
+}
+
+pub fn skus_rozbalit(v: &Arc<Vnutro>, id: &str, heslo: Option<String>, rucne: bool) {
+    use super::archivy::{self, ChybaRozbalenia};
     use super::fronta::Rozbalenie;
     let nastav = |v: &Vnutro, id: &str, stav: &str, text: String, ciel: String| {
         v.fronta.lock().unwrap().uprav(id, |x| {
@@ -969,7 +1004,7 @@ pub fn skus_rozbalit(v: &Arc<Vnutro>, id: &str, heslo: Option<String>, rucne: bo
                 stav: stav.into(),
                 text,
                 ciel,
-                podiel: None,
+                ..Default::default()
             })
         });
     };
@@ -1040,13 +1075,13 @@ pub fn skus_rozbalit(v: &Arc<Vnutro>, id: &str, heslo: Option<String>, rucne: bo
                 })
             });
         }
+        // priebeh je neurčitý, kým sa nedá zmerať (RAR hlási až po celom súbore)
         f.uprav(&vlastnik, |x| {
             x.heslo = heslo.clone();
             x.rozbalenie = Some(Rozbalenie {
                 stav: "bezi".into(),
                 text: "Rozbaľujem…".into(),
-                ciel: String::new(),
-                podiel: Some(0.0),
+                ..Default::default()
             })
         });
         (
@@ -1060,27 +1095,39 @@ pub fn skus_rozbalit(v: &Arc<Vnutro>, id: &str, heslo: Option<String>, rucne: bo
     v.rt_spawn(async move {
         let v = v2;
         let (v3, vl) = (v.clone(), vlastnik.clone());
-        let a = archiv.clone();
+        // celé rozbalenie aj zápis výsledku bežia vo vlákne rozbaľovania: keď sa Kometa zavrie
+        // a runtime na vlákno počká, výsledok sa aj tak zapíše (žiadne opakované rozbalenie)
         let r = tokio::task::spawn_blocking(move || {
+            let v = v3;
             let posledne = std::cell::Cell::new(Instant::now());
             let priebeh = |hotovo: u64, celkom: u64| {
-                if celkom > 0 && posledne.get().elapsed().as_millis() >= 200 {
+                if celkom > 0 && hotovo < celkom && posledne.get().elapsed().as_millis() >= 200 {
                     posledne.set(Instant::now());
-                    v3.fronta.lock().unwrap().uprav(&vl, |x| {
+                    v.fronta.lock().unwrap().uprav(&vl, |x| {
                         if let Some(r) = x.rozbalenie.as_mut() {
                             r.podiel = Some((hotovo as f64 / celkom as f64).min(1.0));
                         }
                     });
                 }
             };
-            let mut r = archivy::rozbal(&a, &heslo, &priebeh);
+            // dočasný priečinok si zapamätať hneď – po prerušení sa podľa neho uprace
+            let docasny = |d: &Path| {
+                let mut f = v.fronta.lock().unwrap();
+                f.uprav(&vl, |x| {
+                    if let Some(r) = x.rozbalenie.as_mut() {
+                        r.docasny = d.to_string_lossy().into_owned();
+                    }
+                });
+                f.uloz(true);
+            };
+            let mut r = archivy::rozbal_s(&archiv, &heslo, &priebeh, &docasny);
             // archív chce iné heslo: skúsiť tie, ktoré si zadal pri iných súboroch (často je
             // jedno heslo pre celú skupinu) – až potom sa opýtať
             let mut sedi = None;
-            if matches!(r, Err(archivy::ChybaRozbalenia::Heslo(_))) {
+            if matches!(r, Err(ChybaRozbalenia::Heslo(_))) {
                 for h in &zname {
-                    match archivy::rozbal(&a, h, &priebeh) {
-                        Err(archivy::ChybaRozbalenia::Heslo(_)) => continue,
+                    match archivy::rozbal_s(&archiv, h, &priebeh, &docasny) {
+                        Err(ChybaRozbalenia::Heslo(_)) => continue,
                         x => {
                             if x.is_ok() {
                                 sedi = Some(h.clone());
@@ -1091,84 +1138,91 @@ pub fn skus_rozbalit(v: &Arc<Vnutro>, id: &str, heslo: Option<String>, rucne: bo
                     }
                 }
             }
-            (r, sedi)
+            zapis_vysledok(&v, &vl, &archiv, r, sedi);
         })
         .await;
-        let (r, sedi) = match r {
-            Ok((r, sedi)) => (Ok(r), sedi),
-            Err(e) => (Err(e), None),
-        };
-        if let Some(h) = &sedi {
-            v.fronta
-                .lock()
-                .unwrap()
-                .uprav(&vlastnik, |x| x.heslo = h.clone());
-        }
-        let meno = archiv
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        match r {
-            Ok(Ok((ciel, n))) => {
-                let mut text = format!(
-                    "Rozbalené: {n} {}",
-                    match n {
-                        1 => "súbor",
-                        2..=4 => "súbory",
-                        _ => "súborov",
-                    }
-                );
-                if sedi.is_some() {
-                    text.push_str(" – sedelo heslo z iného súboru");
-                }
-                if v.nastavenia.lock().unwrap().text("po_rozbaleni") == "kos" {
-                    let casti = archivy::casti(&archiv);
-                    let zmazane = tokio::task::spawn_blocking(move || {
-                        casti.iter().filter(|c| trash::delete(c).is_ok()).count()
-                    })
-                    .await
-                    .unwrap_or(0);
-                    if zmazane > 0 {
-                        text.push_str(" – archív je v Koši");
-                    }
-                }
-                v.zapis(format!("📦 {meno}: {text}"));
-                nastav(
-                    &v,
-                    &vlastnik,
-                    "hotovo",
-                    text,
-                    ciel.to_string_lossy().into_owned(),
-                );
-            }
-            Ok(Err(super::archivy::ChybaRozbalenia::Heslo(zle))) => {
-                let t = super::archivy::ChybaRozbalenia::Heslo(zle).to_string();
-                v.zapis(format!("📦 {meno}: {t}"));
-                nastav(&v, &vlastnik, "heslo", t, String::new());
-            }
-            // rozdelený archív, ktorému chýba časť: počká na ďalšie časti vo fronte
-            Ok(Err(_)) if archivy::je_delene(&archiv) => nastav(
-                &v,
-                &vlastnik,
-                "caka",
-                "Rozbalí sa, keď budú stiahnuté všetky časti archívu.".into(),
-                String::new(),
-            ),
-            Ok(Err(e)) => {
-                v.zapis(format!("📦 {meno}: {e}"));
-                nastav(&v, &vlastnik, "chyba", e.to_string(), String::new());
-            }
-            Err(e) => nastav(
+        if let Err(e) = r {
+            nastav(
                 &v,
                 &vlastnik,
                 "chyba",
                 format!("Rozbaľovanie zlyhalo: {e}"),
                 String::new(),
-            ),
+            );
+            v.fronta.lock().unwrap().uloz(true);
         }
-        v.fronta.lock().unwrap().uloz(true);
     });
+}
+
+/// Zapíše výsledok rozbalenia k položke (vlastníkovi archívu) a hneď uloží front.
+fn zapis_vysledok(
+    v: &Vnutro,
+    vlastnik: &str,
+    archiv: &Path,
+    r: Result<(PathBuf, usize), super::archivy::ChybaRozbalenia>,
+    sedi: Option<String>,
+) {
+    use super::archivy::{self, ChybaRozbalenia};
+    use super::fronta::Rozbalenie;
+    let meno = archiv
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let (stav, text, ciel) = match r {
+        Ok((ciel, n)) => {
+            let mut text = format!(
+                "Rozbalené: {n} {}",
+                match n {
+                    1 => "súbor",
+                    2..=4 => "súbory",
+                    _ => "súborov",
+                }
+            );
+            if sedi.is_some() {
+                text.push_str(" – sedelo heslo z iného súboru");
+            }
+            if v.nastavenia.lock().unwrap().text("po_rozbaleni") == "kos" {
+                let zmazane = archivy::casti(archiv)
+                    .iter()
+                    .filter(|c| trash::delete(c).is_ok())
+                    .count();
+                if zmazane > 0 {
+                    text.push_str(" – archív je v Koši");
+                }
+            }
+            v.zapis(format!("📦 {meno}: {text}"));
+            ("hotovo", text, ciel.to_string_lossy().into_owned())
+        }
+        Err(e @ ChybaRozbalenia::Heslo(_)) => {
+            let t = e.to_string();
+            v.zapis(format!("📦 {meno}: {t}"));
+            ("heslo", t, String::new())
+        }
+        // rozdelený archív, ktorému chýba časť: počká na ďalšie časti vo fronte
+        Err(ChybaRozbalenia::ChybaCast(_)) if archivy::je_delene(archiv) => (
+            "caka",
+            "Rozbalí sa, keď budú stiahnuté všetky časti archívu.".into(),
+            String::new(),
+        ),
+        Err(e) => {
+            v.zapis(format!("📦 {meno}: {e}"));
+            ("chyba", e.to_string(), String::new())
+        }
+    };
+    let mut f = v.fronta.lock().unwrap();
+    f.uprav(vlastnik, |x| {
+        if let Some(h) = &sedi {
+            x.heslo = h.clone();
+        }
+        x.rozbalenie = Some(Rozbalenie {
+            stav: stav.into(),
+            text,
+            ciel,
+            ..Default::default()
+        });
+    });
+    f.uloz(true);
 }
 
 /// Stiahnuté súbory položiek (všetkých, ak `ids` je None), ktoré ešte sú na disku, a ich veľkosť.
