@@ -48,6 +48,8 @@ windows = { version = "0.62", features = [
     "Win32_System_Power",
     "Win32_UI_Shell",
 ] }
+# makro #[implement] (udalosti IMAPI2) potrebuje windows-core priamo
+windows-core = "0.62"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 keyring = { version = "3", features = ["apple-native", "windows-native"] }

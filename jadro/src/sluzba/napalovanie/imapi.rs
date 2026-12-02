@@ -128,9 +128,7 @@ fn kym_nacita<T>(mut f: impl FnMut() -> windows::core::Result<T>) -> windows::co
     let mut pokus = 0;
     loop {
         match f() {
-            Err(e)
-                if matches!(e.code().0 as u32, 0xC0AA_0205 | 0xC0AA_0207) && pokus < 20 =>
-            {
+            Err(e) if matches!(e.code().0 as u32, 0xC0AA_0205 | 0xC0AA_0207) && pokus < 20 => {
                 pokus += 1;
                 std::thread::sleep(std::time::Duration::from_secs(2));
             }
