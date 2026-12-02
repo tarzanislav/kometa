@@ -2930,7 +2930,7 @@ def napalovanie(out: Path):
         {"druh": "CD-R", "stav": "data", "sektorov": 360000},
         {"druh": "DVD-R", "stav": "prazdny", "sektorov": 2298496, "chyba_pri": 0.5, "pomaly_ms": 10},
         {"druh": "CD-RW", "stav": "data", "sektorov": 360000, "pomaly_ms": 150},
-        {"nazov": "Napaľovačka do okna", "druh": "CD-R", "stav": "prazdny", "sektorov": 360000, "pomaly_ms": 20},
+        {"nazov": "Napaľovačka do okna", "druh": "CD-R", "stav": "prazdny", "sektorov": 360000, "pomaly_ms": 80},
     ]}), encoding="utf-8")
     vyber = d / "vyber.txt"
     vyber.write_text("", encoding="utf-8")
@@ -3128,7 +3128,7 @@ def napalovanie_rozhranie(o: Okno, vyber: Path, skladby: list, zdroj: Path):
         time.sleep(0.8)
         skontroluj("rozhranie napaľovania: po kliknutí na Napáliť sa ukáže priebeh hore v karte",
                    s.get_by_role("progressbar", name="Priebeh napaľovania").is_visible()
-                   and s.get_by_role("heading", name="Napaľujem zvukové CD").evaluate(
+                   and s.locator("#nap-priebeh").evaluate(
                        "e => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight }"))
         (snimky / "napalovanie-priebeh.png").write_bytes(s.screenshot())
         s.get_by_role("heading", name="Hotovo").wait_for(timeout=240000)
