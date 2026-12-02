@@ -2,12 +2,13 @@
   import { app, nastav, obnovovat, skus, toast } from '../lib/app.svelte'
   import { pocet } from '../lib/format'
   import { ikonaZdroja } from '../lib/ikony'
-  import type { Polozka, Rozpoznany } from '../lib/typy'
+  import type { Balik, Polozka, Rozpoznany } from '../lib/typy'
   import Ikona from '../components/Ikona.svelte'
   import Menu from '../components/Menu.svelte'
   import Prazdne from '../components/Prazdne.svelte'
   import Segment from '../components/Segment.svelte'
   import PolozkaFronty from './PolozkaFronty.svelte'
+  import BalikFronty from './BalikFronty.svelte'
 
   type Filter = 'vsetko' | 'aktivne' | 'hotove' | 'chyby'
 
@@ -54,13 +55,49 @@
     return s
   })
 
+  // balíky (časti jedného rozdeleného archívu) sa ukazujú ako jedna položka v časti podľa
+  // najmenej pokročilej časti: sťahuje sa → v poradí → nepodarilo sa → hotové
+  const baliky = $derived(app.stav?.baliky ?? [])
+  const balikCasti = $derived(new Map(baliky.flatMap((b) => b.casti.map((id) => [id, b] as const))))
+  function sekciaBaliku(c: Polozka[]): string {
+    if (c.some((p) => p.stav === 'stahuje')) return 'stahuje'
+    if (c.some((p) => p.stav === 'caka' || p.stav === 'pauza')) return 'caka'
+    if (c.some((p) => p.stav === 'chyba')) return 'chyby'
+    return 'hotove'
+  }
+  type Riadok = { kluc: string; p?: Polozka; b?: Balik; casti?: Polozka[]; ids: string[] }
+  function riadkySekcie(id: string, zoznam: Polozka[]): Riadok[] {
+    const out: Riadok[] = []
+    const videne = new Set<string>()
+    for (const p of zoznam) {
+      const b = balikCasti.get(p.id)
+      if (!b) {
+        out.push({ kluc: p.id, p, ids: [p.id] })
+        continue
+      }
+      if (videne.has(b.kluc)) continue
+      const casti = b.casti.map((i) => polozky.find((x) => x.id === i)).filter((x): x is Polozka => !!x)
+      if (sekciaBaliku(casti) !== id) continue
+      videne.add(b.kluc)
+      out.push({ kluc: 'b:' + b.kluc, b, casti, ids: casti.map((x) => x.id) })
+    }
+    return out
+  }
+  // časti balíka môžu byť v rôznych stavoch – balík sa ukáže v jednej časti
+  const vsetkyPolozky = $derived([...skupiny.stahuje, ...skupiny.caka, ...skupiny.chyby, ...skupiny.hotove])
   const sekcie = $derived(
     [
-      { id: 'stahuje', nazov: 'Sťahuje sa', p: skupiny.stahuje, filtre: ['vsetko', 'aktivne'] },
-      { id: 'caka', nazov: 'V poradí', p: skupiny.caka, filtre: ['vsetko', 'aktivne'] },
-      { id: 'chyby', nazov: 'Nepodarilo sa', p: skupiny.chyby, filtre: ['vsetko', 'chyby'] },
-      { id: 'hotove', nazov: 'Hotové', p: skupiny.hotove, filtre: ['vsetko', 'hotove'] },
-    ].filter((s) => s.p.length && s.filtre.includes(filter)),
+      { id: 'stahuje', nazov: 'Sťahuje sa', filtre: ['vsetko', 'aktivne'] },
+      { id: 'caka', nazov: 'V poradí', filtre: ['vsetko', 'aktivne'] },
+      { id: 'chyby', nazov: 'Nepodarilo sa', filtre: ['vsetko', 'chyby'] },
+      { id: 'hotove', nazov: 'Hotové', filtre: ['vsetko', 'hotove'] },
+    ]
+      .map((s) => {
+        const vlastne = s.id === 'stahuje' ? skupiny.stahuje : s.id === 'caka' ? skupiny.caka : s.id === 'chyby' ? skupiny.chyby : skupiny.hotove
+        const r = riadkySekcie(s.id, [...vlastne, ...vsetkyPolozky.filter((p) => !vlastne.includes(p) && balikCasti.has(p.id))])
+        return { ...s, r, p: r.flatMap((x) => x.ids) }
+      })
+      .filter((s) => s.r.length && s.filtre.includes(filter)),
   )
 
   // výber viacerých položiek (heslo pre všetky, pozastaviť, spustiť, odstrániť)
@@ -358,15 +395,20 @@
           <input
             type="checkbox"
             class="volba"
-            checked={s.p.every((p) => oznacene.includes(p.id))}
-            onchange={(e) => prepniViac(s.p.map((p) => p.id), e.currentTarget.checked)}
+            checked={s.p.every((id) => oznacene.includes(id))}
+            onchange={(e) => prepniViac(s.p, e.currentTarget.checked)}
             aria-label="Označiť všetko v časti {s.nazov}"
           />
-          {s.nazov} <span class="tlmene cisla">{s.p.length}</span>
+          {s.nazov} <span class="tlmene cisla">{s.r.length}</span>
         </h2>
         <div class="zoznam">
-          {#each s.p as p (p.id)}
-            <PolozkaFronty {p} vybrana={oznacene.includes(p.id)} prepni={() => prepni(p.id)} />
+          {#each s.r as r (r.kluc)}
+            {#if r.b && r.casti}
+              <BalikFronty b={r.b} casti={r.casti} vybrane={oznacene} {prepni} {prepniViac} />
+            {:else if r.p}
+              {@const p = r.p}
+              <PolozkaFronty {p} vybrana={oznacene.includes(p.id)} prepni={() => prepni(p.id)} />
+            {/if}
           {/each}
         </div>
       </section>

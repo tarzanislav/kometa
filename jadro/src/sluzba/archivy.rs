@@ -3,6 +3,9 @@
 //!
 //! Rozdelené archívy: `.partN.rar` a `.rNN` (UnRAR si ďalšie časti nájde sám), `.7z.001`
 //! a `.zip.001` (časti sa čítajú ako jeden súbor). Rozbaľuje sa, až keď sú stiahnuté všetky časti.
+//! ZIP delený na disky (`.z01`, `.z02` … a posledný `.zip`) sa rozpozná, ale zatiaľ nerozbalí.
+//! Rozdelený archív sa rozbalí vždy do priečinka s menom archívu (jediný priečinok v archíve
+//! sa použije priamo).
 //!
 //! Bezpečnosť: nič sa nezapíše mimo cieľového priečinka – cesty s `..`, absolútne cesty
 //! a symbolické odkazy z archívu sa preskočia. Rozbaľuje sa najprv do dočasného priečinka,
@@ -25,6 +28,8 @@ pub struct Cast {
     pub druh: Druh,
     pub meno: String,
     pub cislo: u32,
+    /// časť ZIP deleného na disky (`.z01`, `.z02` …)
+    pub disky: bool,
 }
 
 fn cislo_konca(s: &str) -> Option<u32> {
@@ -42,6 +47,7 @@ pub fn rozpoznaj(cesta: &Path) -> Option<Cast> {
             druh,
             meno: n[..n.len() - dlzka_konca].to_string(),
             cislo,
+            disky: false,
         })
     };
     // meno.partN.rar
@@ -58,6 +64,12 @@ pub fn rozpoznaj(cesta: &Path) -> Option<Cast> {
     if koniec.len() == 3 && koniec.starts_with('r') {
         if let Some(c) = cislo_konca(&koniec[1..]) {
             return cast(Druh::Rar, 4, c + 2);
+        }
+    }
+    // meno.z01, meno.z02 … (ZIP delený na disky – posledný disk je meno.zip)
+    if koniec.len() == 3 && koniec.starts_with('z') {
+        if let Some(c) = cislo_konca(&koniec[1..]).filter(|c| *c > 0) {
+            return cast(Druh::Zip, 4, c).map(|x| Cast { disky: true, ..x });
         }
     }
     match koniec {
@@ -118,6 +130,9 @@ pub enum ChybaRozbalenia {
     ChybaCast(String),
     Ina(String),
 }
+
+/// ZIP delený na disky (`.z01`) Kometa zatiaľ nerozbalí.
+pub const Z_DISKY: &str = "ZIP rozdelený na časti .z01, .z02 … Kometa zatiaľ nerozbalí – rozbaľ ho programom 7-Zip (otvor súbor .zip).";
 
 /// Text pri neúplnej alebo poškodenej časti (dáta nesedia, heslo je pritom správne).
 pub const POSKODENA: &str = "Časť archívu je neúplná alebo poškodená – stiahni ju znova.";
@@ -546,6 +561,9 @@ pub fn rozbal_s(
     if casti.is_empty() {
         return Err(ChybaRozbalenia::Ina("Archív sa nenašiel.".into()));
     }
+    if casti.iter().any(|p| rozpoznaj(p).is_some_and(|x| x.disky)) {
+        return Err(ChybaRozbalenia::Ina(Z_DISKY.into()));
+    }
     if c.druh != Druh::Rar {
         // časti musia ísť za sebou: 1, 2, 3 …
         for (i, p) in casti.iter().enumerate() {
@@ -587,7 +605,8 @@ pub fn rozbal_s(
         .flatten()
         .map(|e| e.path())
         .collect();
-    let vysledok = if obsah.len() == 1 {
+    // rozdelený archív (balík) ide vždy do priečinka – jediný súbor do priečinka s menom archívu
+    let vysledok = if obsah.len() == 1 && !(je_delene(archiv) && obsah[0].is_file()) {
         // jediný súbor alebo priečinok rovno vedľa archívu
         let meno = obsah[0]
             .file_name()
@@ -624,6 +643,13 @@ mod testy {
         assert_eq!(r("Film.mkv"), None);
         assert_eq!(r("Film.part1.mkv"), None);
         assert_eq!(r("data.001"), None);
+        assert_eq!(r("Film.z01"), Some((Druh::Zip, "Film".into(), 1)));
+        assert_eq!(r("Film.Z12"), Some((Druh::Zip, "Film".into(), 12)));
+        assert!(rozpoznaj(Path::new("Film.z02")).unwrap().disky);
+        assert!(!rozpoznaj(Path::new("Film.zip")).unwrap().disky);
+        assert_eq!(r("Film.z00"), None);
+        assert_eq!(r("Film.Part007.rar"), Some((Druh::Rar, "Film".into(), 7)));
+        assert!(je_delene(Path::new("a.z01")));
         assert!(je_delene(Path::new("a.7z.001")) && je_delene(Path::new("a.part2.rar")));
         assert!(
             je_delene(Path::new("a.r01"))
@@ -849,10 +875,24 @@ mod testy {
             Err(ChybaRozbalenia::ChybaCast(_))
         ));
         std::fs::write(d.join("Film.zip.002"), &data[data.len() / 2..]).unwrap();
+        // rozdelený archív s jediným súborom: do priečinka s menom archívu
         assert_eq!(
             rozbal(&d.join("Film.zip.001"), "", &|_, _| {}).unwrap(),
-            (d.join("Film.mkv"), 1)
+            (d.join("Film"), 1)
         );
+        assert_eq!(
+            std::fs::read(d.join("Film/Film.mkv")).unwrap().len(),
+            30_000
+        );
+        // ZIP delený na disky: zrozumiteľná správa
+        std::fs::write(d.join("Disky.z01"), b"x").unwrap();
+        std::fs::write(d.join("Disky.zip"), b"y").unwrap();
+        for p in ["Disky.z01", "Disky.zip"] {
+            match rozbal(&d.join(p), "", &|_, _| {}) {
+                Err(ChybaRozbalenia::Ina(t)) => assert_eq!(t, Z_DISKY),
+                r => panic!("{r:?}"),
+            }
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 

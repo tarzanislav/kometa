@@ -37,6 +37,9 @@ pub struct Zachyteny {
     /// odkazy skopírované naraz majú spoločnú skupinu (často jedno heslo pre všetky)
     #[serde(default)]
     pub skupina: String,
+    /// veľkosť súboru (z úložiska, ak ju povie)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velkost: Option<u64>,
 }
 
 #[derive(Default)]
@@ -83,12 +86,8 @@ fn predbezny_nazov(url: &str) -> String {
     if zdroje::nazov_zdroja(url) == "YouTube" {
         return String::new();
     }
-    let n = super::stahovanie::nazov_z_adresy(url);
-    if n == "kometa" {
-        String::new()
-    } else {
-        n
-    }
+    // aj z „slugu“ (Webshare, Datoid): film-part2-rar → film.part2.rar
+    super::baliky::nazov_z_odkazu(url)
 }
 
 fn subor(v: &Vnutro) -> std::path::PathBuf {
@@ -225,6 +224,7 @@ pub fn skontroluj(v: &Arc<Vnutro>) {
                 heslo: heslo.clone().unwrap_or_default(),
                 heslo_zo_schranky: heslo.is_some(),
                 skupina: skupina.clone(),
+                velkost: None,
                 url,
             });
         }
@@ -259,7 +259,12 @@ pub fn skontroluj(v: &Arc<Vnutro>) {
         for z in &odlozene {
             nacitaj_nazov(v, z);
         }
-        v.strazca.lock().unwrap().zoznam.extend(odlozene);
+        {
+            let mut s = v.strazca.lock().unwrap();
+            s.zoznam.extend(odlozene);
+            // nová časť balíka dostane heslo, ktoré už majú ostatné jeho časti
+            super::baliky::zdedit_hesla_schranky(&mut s.zoznam);
+        }
         uloz(v);
         // klik na oznámenie ukáže Kometu na karte Zo schránky
         v.prostredie.oznam_so_strankou(
@@ -276,6 +281,25 @@ pub fn skontroluj(v: &Arc<Vnutro>) {
 
 /// Názov videa z YouTube (oEmbed – bez kľúča a prihlásenia), doplní sa na pozadí.
 fn nacitaj_nazov(v: &Arc<Vnutro>, z: &Zachyteny) {
+    if z.zdroj == "Webshare" {
+        // skutočný názov a veľkosť súboru (časti archívu sa podľa neho zoskupia do balíka)
+        let (v2, id, url) = (v.clone(), z.id.clone(), z.url.clone());
+        v.rt_spawn(async move {
+            let Some((nazov, velkost)) = super::ucty::subor_webshare(&v2, &url).await else {
+                return;
+            };
+            {
+                let mut s = v2.strazca.lock().unwrap();
+                if let Some(z) = s.zoznam.iter_mut().find(|z| z.id == id) {
+                    z.nazov = nazov;
+                    z.velkost = velkost.or(z.velkost);
+                }
+                super::baliky::zdedit_hesla_schranky(&mut s.zoznam);
+            }
+            uloz(&v2);
+        });
+        return;
+    }
     if z.zdroj != "YouTube" || z.kolekcia {
         return;
     }

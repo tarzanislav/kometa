@@ -999,6 +999,25 @@ fn meno_v_nastaveniach(v: &Vnutro, s: &str) -> String {
 }
 
 /// Klient Webshare s platným tokenom (uložený token, inak nové prihlásenie).
+/// Skutočný názov a veľkosť súboru na Webshare (na zoskupenie častí archívu v schránke).
+/// Len keď je účet prihlásený – inak `None` bez pokusu o prihlásenie.
+pub async fn subor_webshare(v: &Vnutro, url: &str) -> Option<(String, Option<u64>)> {
+    let id = id_webshare(url)?;
+    let prihlaseny = v.ucty.webshare.lock().await.is_some()
+        || !v
+            .nastavenia
+            .lock()
+            .unwrap()
+            .text("webshare_token")
+            .is_empty();
+    if !prihlaseny {
+        return None;
+    }
+    let w = webshare(v, false).await.ok()?;
+    let (nazov, velkost, _) = w.subor(&id).await.ok()?;
+    (nazov != id).then_some((nazov, velkost))
+}
+
 async fn webshare(v: &Vnutro, znova: bool) -> Vysledok<Webshare> {
     let mut g = v.ucty.webshare.lock().await;
     if let (Some(w), false) = (g.as_ref(), znova) {

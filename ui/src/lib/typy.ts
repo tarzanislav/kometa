@@ -37,11 +37,26 @@ export interface Polozka {
 }
 
 export interface Rozbalenie {
-  stav: 'caka' | 'bezi' | 'hotovo' | 'heslo' | 'chyba' | 'cast' | 'vypnute'
+  stav: 'caka' | 'bezi' | 'hotovo' | 'heslo' | 'chyba' | 'cast' | 'vypnute' | 'prerusene'
   text: string
   podiel?: number | null
   /** názov výsledného súboru alebo priečinka */
   ciel?: string
+}
+
+/** Balík: časti jedného rozdeleného archívu (…part1.rar, .7z.001 …) */
+export interface Balik {
+  kluc: string
+  /** meno archívu bez čísla časti */
+  meno: string
+  druh: 'RAR' | '7z' | 'ZIP'
+  /** id častí v poradí čísel */
+  casti: string[]
+  cisla: number[]
+  /** čísla častí, ktoré medzi známymi chýbajú */
+  chybajuce: number[]
+  /** ZIP delený na disky (.z01) – zatiaľ sa nerozbalí */
+  disky: boolean
 }
 
 export interface StavUctu {
@@ -75,6 +90,8 @@ export interface Zachyteny {
   heslo_zo_schranky?: boolean
   /** odkazy skopírované naraz */
   skupina?: string
+  /** veľkosť súboru, keď ju úložisko povie */
+  velkost?: number | null
 }
 
 export interface Lekcia {
@@ -320,6 +337,10 @@ export interface Stav {
   aktualizacia?: StavAktualizacie
   /** strážca schránky: zachytené odkazy (len aplikácia) */
   zachytene?: Zachyteny[]
+  /** balíky medzi zachytenými odkazmi */
+  baliky_schranky?: Balik[]
+  /** balíky vo fronte (časti rozdelených archívov) */
+  baliky?: Balik[]
   /** karta, na ktorú sa má okno prepnúť (klik na oznámenie) */
   ukaz_stranku?: string | null
   /** okno prehliadača kurzov (null = zatvorené) */

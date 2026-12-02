@@ -5,6 +5,7 @@
 
 pub mod aktualizacie;
 pub mod archivy;
+pub mod baliky;
 pub mod cd;
 pub mod doplnky;
 pub mod fronta;
@@ -530,6 +531,11 @@ impl Sluzba {
                 let preset = self.preset(&arg::<String>(a, 1)?);
                 let vybrane = strazca::vyber(v, ids.as_deref());
                 let (kolekcie, ostatne): (Vec<_>, Vec<_>) = vybrane.into_iter().partition(|z| z.kolekcia);
+                let ostatne_mena: Vec<(String, String)> = ostatne
+                    .iter()
+                    .filter(|z| archivy::rozpoznaj(Path::new(&z.nazov)).is_some())
+                    .map(|z| (z.url.clone(), z.nazov.clone()))
+                    .collect();
                 // každé heslo ide so svojimi odkazmi (rôzne skupiny môžu mať rôzne heslá)
                 let mut podla_hesla: Vec<(String, Vec<String>)> = vec![];
                 for z in ostatne {
@@ -538,10 +544,27 @@ impl Sluzba {
                         None => podla_hesla.push((z.heslo, vec![z.url])),
                     }
                 }
+                let mena: Vec<(String, String)> = ostatne_mena;
                 let n: usize = podla_hesla
                     .iter()
                     .map(|(heslo, urls)| self.pridat_odkazy(urls, &preset, heslo))
                     .sum();
+                // názvy súborov zo schránky (aj od Webshare) – časti balíka sa zoskupia hneď
+                {
+                    let mut f = v.fronta.lock().unwrap();
+                    for (url, nazov) in &mena {
+                        let ids: Vec<String> = f
+                            .polozky
+                            .iter()
+                            .filter(|p| p.url == *url && p.nazov.is_empty() && p.stav != Stav::Hotovo)
+                            .map(|p| p.id.clone())
+                            .collect();
+                        for i in ids {
+                            f.uprav(&i, |x| x.nazov = nazov.clone());
+                        }
+                    }
+                    baliky::zdedit_hesla_fronty(&mut f);
+                }
                 json!({"pridane": n, "kolekcie": kolekcie.into_iter().map(|z| z.url).collect::<Vec<_>>()})
             }
             "schranka_zahodit" => {
@@ -1189,10 +1212,11 @@ impl Sluzba {
     }
 
     fn stav(&self) -> Value {
-        let (polozky, rychlost, prestavka) = {
+        let (polozky, baliky_fronty, rychlost, prestavka) = {
             let f = self.v.fronta.lock().unwrap();
             (
                 f.polozky.iter().map(polozka_pre_okno).collect::<Vec<_>>(),
+                baliky::fronty(&f),
                 f.rychlost(),
                 f.setrna_prestavka(),
             )
@@ -1211,6 +1235,7 @@ impl Sluzba {
         let i = self.v.instalacia.lock().unwrap().clone();
         json!({
             "polozky": polozky,
+            "baliky": baliky_fronty,
             "rychlost": rychlost,
             "setrne_prestavka": prestavka,
             "prehliadac_materialy": self.priecinok_z_prehliadaca().to_string_lossy(),
@@ -1234,6 +1259,7 @@ impl Sluzba {
             },
             "zaznam": self.v.zaznam.lock().unwrap().iter().rev().take(40).rev().cloned().collect::<Vec<_>>(),
             "zachytene": strazca::stav(&self.v),
+            "baliky_schranky": baliky::schranky(&self.v.strazca.lock().unwrap().zoznam),
             "ukaz_stranku": self.v.ukaz_stranku.lock().unwrap().take(),
             "prehliadac": self.v.prostredie.prehliadac_stranka().map(|(adresa, titulok)| json!({"adresa": adresa, "titulok": titulok})),
         })
@@ -1301,7 +1327,8 @@ impl Sluzba {
         let priecinok = self.v.priecinok_vystupu();
         let preset = preset.to_string();
         let jazyky = (preset == "jazyky").then(|| self.jazyky_z_nastaveni());
-        let nove = self.v.fronta.lock().unwrap().pridaj(
+        let mut f = self.v.fronta.lock().unwrap();
+        let nove = f.pridaj(
             jednotlive
                 .iter()
                 .cloned()
@@ -1320,6 +1347,9 @@ impl Sluzba {
                 })
                 .collect(),
         );
+        // nová časť balíka dostane heslo, ktoré už majú ostatné jeho časti
+        baliky::zdedit_hesla_fronty(&mut f);
+        drop(f);
         self.v.naplanuj();
         nove.len()
     }
