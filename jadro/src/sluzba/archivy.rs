@@ -569,6 +569,13 @@ pub fn rozbal_s(
         Druh::SedemZ => sedem_z(&casti, &docasny, heslo, &p),
         Druh::Rar => rar(&casti[0], &docasny, heslo, &p),
     };
+    // rozdelený ZIP/7z, ktorý sa nedá otvoriť: zvyčajne ešte chýba posledná časť
+    let r = match r {
+        Err(ChybaRozbalenia::Ina(t)) if c.druh != Druh::Rar && je_delene(archiv) => {
+            Err(ChybaRozbalenia::ChybaCast(t))
+        }
+        r => r,
+    };
     let suborov = match r {
         Ok(n) => n,
         Err(e) => {
@@ -826,6 +833,26 @@ mod testy {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert!(!mena.iter().any(|m| m.contains("rozbaluje")), "{mena:?}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn zip_rozdeleny_bez_poslednej_casti() {
+        let d = docasny("zip-delene");
+        let cely = d.join("cely.zip");
+        zip_s_heslom(&cely, &[("Film.mkv", &[5u8; 30_000])], None);
+        let data = std::fs::read(&cely).unwrap();
+        std::fs::remove_file(&cely).unwrap();
+        std::fs::write(d.join("Film.zip.001"), &data[..data.len() / 2]).unwrap();
+        assert!(matches!(
+            rozbal(&d.join("Film.zip.001"), "", &|_, _| {}),
+            Err(ChybaRozbalenia::ChybaCast(_))
+        ));
+        std::fs::write(d.join("Film.zip.002"), &data[data.len() / 2..]).unwrap();
+        assert_eq!(
+            rozbal(&d.join("Film.zip.001"), "", &|_, _| {}).unwrap(),
+            (d.join("Film.mkv"), 1)
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 
