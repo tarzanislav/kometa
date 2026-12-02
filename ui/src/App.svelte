@@ -67,6 +67,12 @@
     }
   }
 
+  // Celé okno sa nikdy neposúva – posúva sa len obsah karty (main). Keby niečo predsa pretieklo
+  // a prehliadač pri kliknutí posunul celé okno, rozhranie by zmizlo mimo obrazovky (biela plocha).
+  function drzOkno() {
+    if (scrollX || scrollY) scrollTo(0, 0)
+  }
+
   function nadDrop(e: DragEvent) {
     const typy = e.dataTransfer?.types ?? []
     if (typy.includes('text/uri-list') || typy.includes('text/plain')) {
@@ -82,7 +88,7 @@
   }
 </script>
 
-<svelte:window onpaste={prilepit} onkeydown={klavesy} />
+<svelte:window onpaste={prilepit} onkeydown={klavesy} onscroll={drzOkno} />
 
 {#if app.pripravene}
   <div

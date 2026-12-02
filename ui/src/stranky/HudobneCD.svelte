@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { app, skus, toast } from '../lib/app.svelte'
-  import { volaj } from '../lib/api'
+  import { ChybaJadra, volaj } from '../lib/api'
   import { dlzka, lufs, pocet } from '../lib/format'
   import type { CitanieCd, DiskCd, MechanikaCd, SkladbaCitania, UlohaZvuku, VydanieMb, Znacky } from '../lib/typy'
   import Ikona from '../components/Ikona.svelte'
@@ -257,10 +257,22 @@
       .map((s, i) => ({ s, i }))
       .filter(({ s }) => s.vybrana)
       .map(({ s, i }) => ({ cislo: s.cislo, znacky: znacky(s, i) }))
-    const ok = await skus('cd_spustit', disk.mechanika, zoznam, obal, volby, presne, vysunut)
-    if (ok === null) return
-    toast(`Čítam CD: ${pocet(zoznam.length, 'skladba', 'skladby', 'skladieb')}.`, 'ok')
+    try {
+      // jadro pri úspechu nevracia údaje – chyba sa preto rozozná výnimkou, nie hodnotou null
+      await volaj('cd_spustit', disk.mechanika, zoznam, obal, volby, presne, vysunut)
+    } catch (e) {
+      toast(e instanceof ChybaJadra ? e.message : String(e), 'chyba')
+      return
+    }
+    ukazatPriebeh = true
   }
+  // priebeh je hore v karte – keď sa čítanie začne, ukáže sa, aj keď človek klikol dole na Uložiť
+  let ukazatPriebeh = $state(false)
+  $effect(() => {
+    if (!ukazatPriebeh || !cita) return
+    ukazatPriebeh = false
+    tick().then(() => document.getElementById('cd-priebeh')?.closest('section')?.scrollIntoView({ block: 'nearest' }))
+  })
 
   async function zmenitPriecinok() {
     const p = await skus<string>('konverzia_priecinok_vybrat')
@@ -279,32 +291,96 @@
     chyba: 'Nepodarilo sa',
     zrusene: 'Zrušené',
   }
-  function stavSkladby(s: SkladbaCitania): string {
-    const u = s.uloha ? ulohy[s.uloha] : null
-    if (u) {
-      if (u.stav === 'hotovo') return u.ciel ? `Uložená → ${u.ciel.split(/[\\/]/).pop()}` : 'Uložená'
-      if (u.stav === 'chyba') return `Nepodarilo sa uložiť: ${u.text}`
-      if (u.stav === 'zrusene') return 'Zrušené'
-      if (u.stav === 'bezi') return `Ukladá sa${u.podiel ? ` · ${Math.round(u.podiel * 100)} %` : ''}`
-      return 'Prečítaná, čaká na uloženie'
-    }
-    return {
-      caka: 'Čaká',
-      cita: 'Číta sa',
-      overuje: 'Overuje sa (druhé čítanie)',
-      precitana: 'Prečítaná',
-      chyba: 'Nedá sa prečítať',
-    }[s.stav]
+  /** Čas zo sektorov CD (1/75 s) pre človeka. */
+  function cas(sektorov: number): string {
+    return sektorov < 75 ? 'zlomok sekundy' : dlzka(sektorov / 75)
   }
-  function presnost(s: SkladbaCitania): string {
+  /** Čo sa pri čítaní skladby stalo – vetami pre bežného človeka. */
+  function presnost(s: SkladbaCitania): string[] {
     const casti = []
-    if (s.necitatelne) casti.push(`${s.necitatelne} nečitateľných miest nahradilo ticho (${dlzka(s.necitatelne / 75)})`)
-    if (s.neiste) casti.push(`${dlzka(s.neiste / 75)} sa nedalo overiť – dve čítania sa nezhodli`)
-    if (s.opravene) casti.push(`opravené úseky: ${s.opravene}`)
-    return casti.join(' · ')
+    if (s.necitatelne) {
+      casti.push(
+        `Niektoré miesta sa nedali prečítať ani opakovane – nahradilo ich ticho (spolu ${cas(s.necitatelne)}), môže byť počuť krátky výpadok.`,
+      )
+    }
+    if (s.neiste) {
+      casti.push(
+        `Časť skladby (spolu ${cas(s.neiste)}) sa nepodarilo overiť – opakované čítania sa líšili, môže byť počuť lupnutie.`,
+      )
+    }
+    if (s.opravene) {
+      casti.push(
+        s.opravene === 1
+          ? 'Na jednom mieste sa disk prečítal zle (napríklad pre škrabanec) – Kometa ho prečítala znova a opravila.'
+          : `Na ${s.opravene} miestach sa disk prečítal zle (napríklad pre škrabanec) – Kometa ich prečítala znova a opravila.`,
+      )
+    }
+    return casti
   }
   const kometaStav = (stav: CitanieCd['stav']) =>
     stav === 'hotovo' ? 'hotovo' : stav === 'chyba' ? 'chyba' : stav === 'zrusene' ? 'caka' : 'bezi'
+
+  // ---- priebeh: skladba v poradí, jej priebeh a celkový priebeh ----
+  /** čítanie zaberie väčšinu času, uloženie (kódovanie) zvyšok */
+  const PODIEL_CITANIA = 0.9
+  const percenta = (x: number) => `${Math.round(x * 100)} %`
+  const aktualna = $derived.by(() => {
+    if (!citanie || !cita) return null
+    const sk = citanie.skladby
+    let i: number
+    if (citanie.stav === 'cita') {
+      i = sk.findIndex((s) => s.stav === 'cita' || s.stav === 'overuje')
+      if (i < 0) i = Math.min(sk.filter((s) => s.stav === 'precitana').length, sk.length - 1)
+    } else {
+      const stavUlohy = (s: SkladbaCitania) => (s.uloha ? ulohy[s.uloha]?.stav : undefined) ?? 'caka'
+      i = sk.findIndex((s) => stavUlohy(s) === 'bezi')
+      if (i < 0) i = sk.findIndex((s) => stavUlohy(s) === 'caka')
+    }
+    const s = sk[i]
+    if (!s) return null
+    const u = s.uloha ? ulohy[s.uloha] : null
+    return {
+      poradie: i + 1,
+      nazov: s.nazov,
+      podiel: citanie.stav === 'cita' ? s.podiel : (u?.podiel ?? 0),
+      co: citanie.stav === 'konvertuje' ? 'ukladá sa' : s.stav === 'overuje' ? 'overuje sa (druhé čítanie)' : 'číta sa',
+    }
+  })
+  const celkovo = $derived.by(() => {
+    if (!citanie) return 0
+    if (citanie.stav === 'hotovo') return 1
+    const uklada = citanie.stav === 'konvertuje' || citanie.skladby.some((s) => s.uloha)
+    return uklada ? PODIEL_CITANIA + (1 - PODIEL_CITANIA) * citanie.podiel : PODIEL_CITANIA * citanie.podiel
+  })
+  const textPriebehu = $derived.by(() => {
+    if (!citanie) return ''
+    if (citanie.stav === 'zrusene') return 'Zrušené – nedokončené skladby sa neuložili.'
+    if (!cita) return citanie.text
+    return [
+      percenta(celkovo),
+      citanie.stav === 'cita' && citanie.rychlost
+        ? `${citanie.rychlost.toLocaleString('sk-SK', { maximumFractionDigits: 1 })}× rýchlosť prehrávania`
+        : '',
+      citanie.stav === 'cita' ? (citanie.presne ? 'presné čítanie' : 'rýchle čítanie') : '',
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  })
+  /** skladby, pri ktorých treba niečo povedať (opravené či nečitateľné miesta, chyba uloženia) */
+  const poznamky = $derived(
+    (citanie?.skladby ?? []).flatMap((s) => {
+      const u = s.uloha ? ulohy[s.uloha] : null
+      const texty = presnost(s)
+      const vazne = !!(s.necitatelne || s.neiste)
+      if (u?.stav === 'chyba' && citanie?.stav !== 'zrusene') texty.push(`Nepodarilo sa uložiť: ${u.text}`)
+      return texty.length ? [{ cislo: s.cislo, nazov: s.nazov, texty, vazne: vazne || u?.stav === 'chyba' }] : []
+    }),
+  )
+  /** prvá uložená skladba – „Ukázať v priečinku“ otvorí priečinok albumu */
+  const ulozena = $derived(
+    (citanie?.skladby ?? []).map((s) => (s.uloha ? ulohy[s.uloha] : null)).find((u) => u?.stav === 'hotovo' && u.ciel)
+      ?.ciel ?? null,
+  )
   function popisVydania(v: VydanieMb): string {
     return [
       `${v.album} – ${v.interpret_albumu}`,
@@ -317,7 +393,6 @@
   function vlozZastupne(m: string) {
     vzor = `${vzor}{${m}}`
   }
-  const ulohaHotova = (s: SkladbaCitania) => (s.uloha ? ulohy[s.uloha] : null)
 </script>
 
 <div class="stranka">
@@ -342,60 +417,53 @@
   </header>
 
   {#if citanie}
-    <section class="plocha krok" aria-labelledby="cd-priebeh">
+    <section class="plocha priebeh" aria-labelledby="cd-priebeh">
       <div class="zoznam-hlava">
         <h2 id="cd-priebeh">{STAVY_CITANIA[citanie.stav]}{citanie.album ? ` – ${citanie.album}` : ''}</h2>
-        {#if cita}
-          <button class="tl" onclick={() => skus('cd_zrusit')}><Ikona meno="zavriet" velkost={16} /> Zrušiť</button>
-        {:else}
-          <button class="tl tiche" onclick={() => skus('cd_vycistit')}>
-            <Ikona meno="vycistit" velkost={16} /> Vyčistiť
-          </button>
-        {/if}
+        <span class="akcie">
+          {#if cita}
+            <button class="tl" onclick={() => skus('cd_zrusit')}><Ikona meno="zavriet" velkost={16} /> Zrušiť</button>
+          {:else}
+            {#if ulozena}
+              <button class="tl tiche" onclick={() => skus('otvorit_subor', ulozena)}>
+                <Ikona meno="priecinok" velkost={16} /> Ukázať v priečinku
+              </button>
+            {/if}
+            <button class="tl tiche" onclick={() => skus('cd_vycistit')}>
+              <Ikona meno="vycistit" velkost={16} /> Vyčistiť
+            </button>
+          {/if}
+        </span>
       </div>
-      <Kometa
-        hodnota={citanie.stav === 'hotovo' ? 1 : citanie.podiel || null}
-        stav={kometaStav(citanie.stav)}
-        popis="Priebeh čítania CD"
-      />
-      <p class="male cisla" class:chyba-text={citanie.stav === 'chyba'} role="status">
-        {[
-          citanie.text,
-          citanie.stav === 'cita' && citanie.podiel ? `${Math.round(citanie.podiel * 100)} %` : '',
-          citanie.stav === 'cita' && citanie.rychlost
-            ? `${citanie.rychlost.toLocaleString('sk-SK', { maximumFractionDigits: 1 })}× rýchlosť prehrávania`
-            : '',
-          citanie.stav === 'cita' ? (citanie.presne ? 'presné čítanie' : 'rýchle čítanie') : '',
-        ]
-          .filter(Boolean)
-          .join(' · ')}
-      </p>
-      <ul class="ulohy" aria-label="Skladby z CD">
-        {#each citanie.skladby as s (s.cislo)}
-          {@const u = ulohaHotova(s)}
-          <li class={u?.stav ?? s.stav}>
-            <div class="uloha-hlava">
-              <strong class="vyber-text">{String(s.cislo).padStart(2, '0')}. {s.nazov}</strong>
-              <span class="male stav">{stavSkladby(s)}</span>
-              {#if u?.stav === 'hotovo' && u.ciel}
-                <button class="tl ikona" title="Ukázať v priečinku" aria-label="Ukázať skladbu {s.cislo} v priečinku"
-                  onclick={() => skus('otvorit_subor', u.ciel)}><Ikona meno="priecinok" velkost={16} /></button>
-              {/if}
-            </div>
-            {#if s.stav === 'cita' || s.stav === 'overuje'}
-              <Kometa hodnota={s.podiel || null} stav="bezi" popis="Čítanie skladby {s.cislo}" />
-            {/if}
-            {#if presnost(s)}
-              <span class="male upozornenie-text" aria-label="Presnosť skladby {s.cislo}">{presnost(s)}</span>
-            {/if}
-            {#if u?.stav === 'hotovo' && u.hlasitost?.zisk_skladby != null}
-              <span class="male tlmene">
-                ReplayGain skladba {lufs(u.hlasitost.zisk_skladby)} dB, album {lufs(u.hlasitost.zisk_albumu)} dB
-              </span>
-            {/if}
-          </li>
-        {/each}
-      </ul>
+      {#if aktualna}
+        <div class="riadok male">
+          <strong class="cisla">Skladba {aktualna.poradie} / {citanie.skladby.length}</strong>
+          <span class="nazov vyber-text" title={aktualna.nazov}>{aktualna.nazov}</span>
+          <span class="tlmene cisla">{aktualna.co}{aktualna.podiel ? ` · ${percenta(aktualna.podiel)}` : ''}</span>
+        </div>
+        <Kometa hodnota={aktualna.podiel || null} hrubka={4} popis="Priebeh skladby {aktualna.poradie}" />
+        <div class="riadok male">
+          <strong>Celkom</strong>
+          <span class="nazov"></span>
+          <span class="tlmene cisla">{textPriebehu}</span>
+        </div>
+      {/if}
+      <div class="celkovo" class:zelene={citanie.stav === 'hotovo'}>
+        <Kometa hodnota={celkovo || null} stav={kometaStav(citanie.stav)} popis="Celkový priebeh" />
+      </div>
+      {#if !cita}
+        <p class="male stav-citania" class:chyba-text={citanie.stav === 'chyba'} role="status">{textPriebehu}</p>
+      {/if}
+      {#if poznamky.length}
+        <ul class="poznamky" aria-label="Poznámky k skladbám">
+          {#each poznamky as p (p.cislo)}
+            <li class="male" class:upozornenie-text={p.vazne}>
+              <strong>{String(p.cislo).padStart(2, '0')}. {p.nazov}:</strong>
+              {p.texty.join(' ')}
+            </li>
+          {/each}
+        </ul>
+      {/if}
       {#if cita}
         <p class="male tlmene">Kým sa číta, nechaj CD v mechanike a Kometu zapnutú.</p>
       {/if}
@@ -803,8 +871,7 @@
     display: grid;
     gap: var(--s1);
   }
-  .skladby,
-  .ulohy {
+  .skladby {
     display: grid;
     gap: 2px;
     max-height: 560px;
@@ -836,6 +903,9 @@
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   }
   .profil {
+    /* skrytý prepínač ostane v karte: bez toho by pretekal celé okno a pri kliknutí
+       by prehliadač posunul celé okno mimo obrazovky (biela plocha) */
+    position: relative;
     display: grid;
     gap: 2px;
     align-content: start;
@@ -908,27 +978,45 @@
     min-width: 200px;
     margin: 0;
   }
-  .ulohy > li {
+  .priebeh {
     display: grid;
-    gap: var(--s1);
-    padding: var(--s2) var(--s3);
-    border-radius: var(--r-ctl);
+    gap: var(--s2);
+    margin-top: var(--s5);
+    padding: var(--s4) var(--s5);
   }
-  .uloha-hlava {
+  .priebeh h2 {
+    font-size: var(--t-m, 1rem);
+  }
+  .riadok {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     gap: var(--s2);
     min-width: 0;
   }
-  .uloha-hlava strong {
+  .riadok .nazov {
     flex: 1;
     min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .ulohy > li.chyba .stav {
-    color: var(--err);
+  /* na konci priebeh len zozelenie */
+  .celkovo.zelene {
+    --accent: var(--ok);
   }
-  .ulohy > li.hotovo .stav {
-    color: var(--accent-ink);
+  .stav-citania {
+    margin: 0;
+  }
+  .poznamky {
+    display: grid;
+    gap: var(--s1);
+    max-height: 160px;
+    overflow: auto;
+    margin: 0;
+    padding-left: var(--s4);
+  }
+  .priebeh > p.tlmene {
+    margin: 0;
   }
   @media (max-width: 640px) {
     .album {

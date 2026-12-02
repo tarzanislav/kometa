@@ -822,7 +822,7 @@ pub enum ObalCd {
 pub struct StavSkladby {
     pub cislo: u8,
     pub nazov: String,
-    /// „caka“, „cita“, „overuje“, „precitana“, „chyba“
+    /// „caka“, „cita“, „overuje“, „precitana“, „chyba“, „zrusene“
     pub stav: String,
     pub podiel: f64,
     #[serde(flatten)]
@@ -986,6 +986,12 @@ pub fn spusti(
                 c.stav = "zrusene".into();
                 c.text = ZRUSENE.into();
                 c.rychlost = None;
+                // nedočítané skladby nie sú chybné – čítanie zastavil človek
+                for s in c.skladby.iter_mut() {
+                    if matches!(s.stav.as_str(), "caka" | "cita" | "overuje" | "chyba") {
+                        s.stav = "zrusene".into();
+                    }
+                }
             }
             Err(e) => {
                 c.stav = "chyba".into();
@@ -1167,14 +1173,19 @@ async fn pracuj(
                     sum(|r| r.opravene),
                 )
             };
-            let mut t = format!("Hotovo – uložených {} skladieb", ids.len());
+            let n = ids.len();
+            let mut t = match n {
+                1 => "Hotovo – uložená 1 skladba".to_string(),
+                2..=4 => format!("Hotovo – uložené {n} skladby"),
+                _ => format!("Hotovo – uložených {n} skladieb"),
+            };
             if necit > 0 || neiste > 0 {
                 t.push_str(
                     ". Niektoré miesta sa nedali prečítať presne – pri skladbe je to označené",
                 );
             } else if presne {
                 t.push_str(if oprav > 0 {
-                    ", overené dvojitým čítaním (chybné úseky sa opravili)"
+                    ", overené dvojitým čítaním (chybne prečítané miesta sa opravili)"
                 } else {
                     ", overené dvojitým čítaním"
                 });
@@ -1260,7 +1271,12 @@ fn precitaj(
                 subory.push(p);
             }
             Err(e) => {
-                uprav(v, |c| c.skladby[i].stav = "chyba".into());
+                let stav = if token.is_cancelled() {
+                    "zrusene"
+                } else {
+                    "chyba"
+                };
+                uprav(v, |c| c.skladby[i].stav = stav.into());
                 return Err(e);
             }
         }
@@ -1326,6 +1342,33 @@ mod skusky {
         let t = d.toc_mb();
         assert_eq!((t.prva, t.posledna, t.koniec), (1, 3, 114_424 + 150));
         assert_eq!(t.zaciatky, vec![150, 14_109, 33_586]);
+    }
+
+    #[test]
+    fn disc_id_zo_skutocneho_toc() {
+        // TOC tak, ako ho mechanika vráti príkazom READ TOC (LBA bez 150 sektorov úvodu) –
+        // rovnako vo Windows, v Linuxe aj v macOS
+        let toc = |zac: &[u32]| -> Vec<(u8, u32, bool)> {
+            zac.iter()
+                .enumerate()
+                .map(|(i, &z)| (i as u8 + 1, z - 150, true))
+                .collect()
+        };
+        // bežné CD z dokumentácie MusicBrainz (lead-out LBA 95 312)
+        let d = Disk::z_casti(&toc(&[150, 15_363, 32_314, 46_592, 63_414, 80_489]), 95_312);
+        assert_eq!(d.toc_mb().disc_id(), "49HHV7Eb8UKF3aQiNmu1GR8vKTY-");
+        // Enhanced CD (CD-Extra): 13 zvukových skladieb a dátová stopa 14 v druhej relácii;
+        // lead-out pre MusicBrainz = začiatok dátovej stopy − 11 400 (nezávislý vektor z cdtoc)
+        let mut casti = toc(&[
+            150, 15_197, 30_947, 46_145, 60_547, 79_092, 94_757, 108_545, 125_532, 146_267,
+            163_055, 177_547, 194_932,
+        ]);
+        casti.push((14, 220_502 - 150, false));
+        let d = Disk::z_casti(&casti, 333_000 - 150);
+        assert!(d.over().is_ok());
+        let t = d.toc_mb();
+        assert_eq!((t.prva, t.posledna, t.koniec), (1, 13, 220_502 - 11_400));
+        assert_eq!(t.disc_id(), "ucgpiD84p.2iBxO4j3hdjSjhtnw-");
     }
 
     #[test]

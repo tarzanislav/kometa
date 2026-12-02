@@ -535,7 +535,7 @@ export interface DiskCd {
 export interface SkladbaCitania {
   cislo: number
   nazov: string
-  stav: 'caka' | 'cita' | 'overuje' | 'precitana' | 'chyba'
+  stav: 'caka' | 'cita' | 'overuje' | 'precitana' | 'chyba' | 'zrusene'
   podiel: number
   necitatelne: number
   neiste: number

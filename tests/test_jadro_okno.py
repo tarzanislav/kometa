@@ -2666,6 +2666,7 @@ def hudobne_cd(out: Path):
         n = o.data("cd_obal", "rel-1")
         skontroluj("CD: náhľad obalu z Cover Art Archive", (n.get("nahlad") or "").startswith("data:image"), n)
         hudobne_cd_rozhranie(o)
+        volby_bez_bielej_obrazovky(o)
 
         skladby = [{"cislo": s["cislo"], "znacky": {
             "nazov": t["nazov"], "interpret": t["interpret"], "interpret_albumu": "Zlatá Kométa",
@@ -2710,10 +2711,13 @@ def hudobne_cd(out: Path):
         skontroluj("CD: zrušenie uprostred čítania – nič sa neuloží, dočasné súbory zmazané",
                    c["stav"] == "zrusene" and not (konverzie / "Neznámy interpret").exists()
                    and not list(konverzie.glob(".kometa-cd-*")), (c, sorted(str(x) for x in konverzie.rglob("*"))))
+        skontroluj("CD: po zrušení sú nedočítané skladby „zrušené“, nie chybné",
+                   c["text"] == "Zrušené" and [s["stav"] for s in c["skladby"]] == ["zrusene", "zrusene"], c)
         o.data("cd_vycistit")
         o.data("cd_spustit", "skuska:1", [{"cislo": 1}], "ziadny", volby, True, False)
         c = skoncene(30)
         skontroluj("CD: prázdna mechanika – zrozumiteľná chyba", c["stav"] == "chyba" and "nie je disk" in c["text"], c)
+        hudobne_cd_priebeh(o)
     finally:
         o.zatvor()
 
@@ -2749,6 +2753,139 @@ def hudobne_cd_rozhranie(o: Okno):
         s.get_by_text("nie je hudobné CD").wait_for(timeout=10000)
         (snimky / "hudobne-cd.png").write_bytes(s.screenshot(full_page=True))
         skontroluj("rozhranie CD bez chýb JavaScriptu", not chyby, chyby)
+        b.close()
+
+
+def hudobne_cd_priebeh(o: Okno):
+    """Priebeh v karte: malý blok (skladba v poradí, jej priebeh a celkový priebeh), zrušenie píše
+    „Zrušené“ (nie chybu čítania), na konci priebeh len zozelenie – bez vyskakovania."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return
+    snimky = Path(os.environ.get("KOMETA_SNIMKY", D))
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        s = b.new_page(viewport={"width": 1240, "height": 820})
+        chyby = []
+        s.on("pageerror", lambda e: chyby.append(str(e)))
+        s.goto(o.url)
+        s.get_by_role("button", name="Hudobné CD").first.click()
+        s.get_by_role("heading", name="Hudobné CD", exact=True).wait_for(timeout=10000)
+        s.get_by_role("button", name="Vyčistiť").click()
+        s.get_by_label("Mechanika").select_option(label="Skúšobná mechanika 5")
+        s.get_by_text("Album sa v MusicBrainz nenašiel").wait_for(timeout=20000)
+        s.get_by_role("button", name="Uložiť z CD (2)").click()
+        s.get_by_text("Skladba 1 / 2").wait_for(timeout=20000)
+        blok = s.locator("section", has=s.locator("#cd-priebeh"))
+        vyska = (blok.bounding_box() or {}).get("height", 999)
+        skontroluj("rozhranie CD: priebeh v malom bloku – skladba v poradí, jej priebeh a celkový priebeh",
+                   s.get_by_role("progressbar", name="Priebeh skladby 1").is_visible()
+                   and s.get_by_role("progressbar", name="Celkový priebeh").is_visible() and vyska < 240, vyska)
+        (snimky / "hudobne-cd-priebeh.png").write_bytes(s.screenshot())
+        s.get_by_role("button", name="Zrušiť").click()
+        s.get_by_role("heading", name="Zrušené").wait_for(timeout=20000)
+        text = blok.inner_text()
+        skontroluj("rozhranie CD: zrušenie píše „Zrušené“, nie chybu čítania",
+                   "nedokončené skladby sa neuložili" in text and "nedá" not in text.lower()
+                   and "Nepodarilo" not in text, text)
+        s.get_by_role("button", name="Vyčistiť").click()
+        s.get_by_text("Rýchle čítanie", exact=True).click()
+        s.get_by_role("button", name="Uložiť z CD (2)").click()
+        s.get_by_role("heading", name=re.compile("^Hotovo")).wait_for(timeout=60000)
+        time.sleep(0.6)
+        zelene = s.evaluate("""() => {
+          const c = document.querySelector('.celkovo .chvost'), p = document.createElement('i')
+          p.style.color = 'var(--ok)'; document.body.append(p); const ok = getComputedStyle(p).color; p.remove()
+          return !!c && getComputedStyle(c).backgroundColor === ok }""")
+        skontroluj("rozhranie CD: na konci priebeh len zozelenie, nič nevyskočí",
+                   zelene and "Hotovo – uložené 2 skladby" in blok.inner_text()
+                   and not s.locator(".toast", has_text="Hotovo").count(), blok.inner_text())
+        (snimky / "hudobne-cd-hotovo.png").write_bytes(s.screenshot())
+        skontroluj("rozhranie CD: priebeh bez chýb JavaScriptu", not chyby, chyby)
+        b.close()
+
+
+# Celé okno sa nikdy neposúva – posúva sa len obsah karty (main). V 2.2.0 skrytý prepínač formátu
+# pretiekol celé okno a po kliknutí naň prehliadač posunul okno mimo obrazovky (biela plocha).
+OKNO_NA_MIESTE = """() => {
+  const d = document.scrollingElement, m = document.querySelector('main')
+  const bod = document.elementFromPoint(innerWidth / 2, innerHeight / 2)
+  return {posun: d.scrollTop + d.scrollLeft, pretieka: d.scrollHeight - innerHeight,
+          main: m ? m.getBoundingClientRect().top : null, zivy: !!(m && bod && m.contains(bod))}
+}"""
+
+
+def prepni_vsetky_volby(s, karta: str) -> list:
+    """Klikne na každú voľbu v karte (formát, režim, zoznamy, zaškrtávacie polia) ako človek a po
+    každej overí, že okno ostalo na mieste. Vráti zoznam problémov."""
+    problemy = []
+
+    def over(co):
+        x = s.evaluate(OKNO_NA_MIESTE)
+        if x["posun"] or x["pretieka"] > 0 or x["main"] != 0 or not x["zivy"]:
+            problemy.append(f"{karta} – {co}: {x}")
+
+    m = s.locator("main")
+    m.locator("details").evaluate_all("ds => ds.forEach(d => (d.open = true))")
+    over("rozšírené voľby")
+    radia = m.locator("label:has(input[type=radio])")
+    i = 0
+    while i < radia.count():
+        r = radia.nth(i)
+        i += 1
+        if r.locator("input").is_disabled():  # voľba, ktorá sa pri inej voľbe nedá (napr. bez kodéra)
+            continue
+        nazov = " ".join(r.inner_text().split()[:2])
+        r.click()
+        over(nazov)
+        # zoznamy v tej istej časti (kvalita, hlasitosť…), aj tie, ktoré sa práve ukázali
+        zoznamy = r.locator("xpath=ancestor::section[1]").locator("select:visible:not([disabled])")
+        j = 0
+        while j < zoznamy.count():
+            z = zoznamy.nth(j)
+            for h in z.locator("option").evaluate_all("o => o.map(x => x.value)"):
+                z.select_option(h)
+                over(f"{nazov} / {h}")
+            j += 1
+    pole = m.locator("input[type=checkbox]:visible:not([disabled])")
+    for i in range(pole.count()):
+        for _ in range(2):
+            pole.nth(i).click()
+            over(f"zaškrtávacie pole {i + 1}")
+    return problemy
+
+
+def volby_bez_bielej_obrazovky(o: Okno):
+    """Všetky voľby v kartách Hudobné CD, Konverzia zvuku a Konverzia videa v okne veľkom ako okno
+    aplikácie: okno ostane na mieste a živé, v konzole nie sú chyby."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        s = b.new_page(viewport={"width": 1240, "height": 820})
+        chyby = []
+        s.on("pageerror", lambda e: chyby.append(str(e)))
+        s.on("console", lambda m: chyby.append(m.text) if m.type == "error" else None)
+        s.goto(o.url)
+        problemy = []
+        for karta, caka in (("Hudobné CD", "Nájdené v MusicBrainz"), ("Konverzia zvuku", None),
+                            ("Konverzia videa", None)):
+            s.get_by_role("button", name=karta).first.click()
+            s.get_by_role("heading", name=karta, exact=True).wait_for(timeout=10000)
+            if caka:
+                s.get_by_text(caka).wait_for(timeout=20000)
+            problemy += prepni_vsetky_volby(s, karta)
+        skontroluj("rozhranie: všetky voľby v Hudobnom CD a v konverzii zvuku a videa – okno ostane na mieste",
+                   not problemy, problemy[:5])
+        s.get_by_role("button", name="Hudobné CD").first.click()
+        s.get_by_text("MP3", exact=True).first.click()
+        skontroluj("rozhranie: po prepnutí volieb okno žije (karta sa prepne, voľba platí)",
+                   s.get_by_role("heading", name="Hudobné CD", exact=True).is_visible()
+                   and s.get_by_text("Kvalita MP3 (LAME)").is_visible())
+        skontroluj("rozhranie: prepínanie volieb bez chýb v konzole", not chyby, chyby[:5])
         b.close()
 
 

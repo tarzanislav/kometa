@@ -1185,6 +1185,9 @@
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   }
   .profil {
+    /* skrytý prepínač ostane v karte: bez toho by pretekal celé okno a pri kliknutí
+       by prehliadač posunul celé okno mimo obrazovky (biela plocha) */
+    position: relative;
     display: grid;
     gap: 2px;
     align-content: start;
