@@ -496,6 +496,11 @@ def priprav_archivy():
     d = buf.getvalue()
     ARCHIVY["Velky.zip.001"], ARCHIVY["Velky.zip.002"] = d[:120_000], d[120_000:]
     ARCHIVY["film-obsah"] = film
+    # RAR 5 rozdelený na 3 časti, šifrované hlavičky, heslo „kometa“ (Balik/video.mkv 45 000 B + info.txt)
+    for i in (1, 2, 3):
+        ARCHIVY[f"Seria.part{i}.rar"] = (KOREN / f"jadro/testdata/delene.part{i}.rar").read_bytes()
+        ARCHIVY[f"Zly.part{i}.rar"] = ARCHIVY[f"Seria.part{i}.rar"]
+    ARCHIVY["Zly.part3.rar"] = ARCHIVY["Zly.part3.rar"][: len(ARCHIVY["Zly.part3.rar"]) // 2]
 
 
 def priprav():
@@ -777,6 +782,58 @@ def archivy(o: Okno, out: Path):
     o.data("odhlasit", "webshare")
     s = o.data("stav")
     skontroluj("odhlásenie", s["ucty"]["webshare"]["stav"] == "neprihlaseny" and s["ucty"]["fastshare"]["stav"] == "ok", s["ucty"])
+
+
+def archivy_rar_prerusene():
+    print("Rozdelený RAR s heslom a prerušené rozbaľovanie")
+    cfg, out = D / "cfg-rar", D / "vystup-rar"
+    o = Okno(cfg)
+    u = {i: f"{BASE}/archivy/Seria.part{i}.rar" for i in (1, 2, 3)}
+    try:
+        o.data("ulozit_nastavenia", {"outdir": str(out), "rozbalovat": True})
+        # časti v inom poradí a v dvoch vloženiach, heslo pri oboch
+        o.data("pridat", f"{u[3]}\n{u[2]}", "video", "kometa")
+        s = o.cakaj(lambda s: ((polozka(s, u[2]) or {}).get("rozbalenie") or {}).get("stav") == "caka"
+                    and (polozka(s, u[3]) or {}).get("rozbalenie"), 30)
+        skontroluj("RAR: bez prvej časti sa čaká", polozka(s, u[2])["rozbalenie"]["stav"] == "caka"
+                   and polozka(s, u[3])["rozbalenie"]["stav"] in ("caka", "cast"), [polozka(s, u[i]) for i in (2, 3)])
+        o.data("pridat", u[1], "video", "kometa")
+        s = o.cakaj(lambda s: ((polozka(s, u[1]) or {}).get("rozbalenie") or {}).get("stav") in ("hotovo", "chyba", "heslo"), 30)
+        r = polozka(s, u[1])["rozbalenie"]
+        skontroluj("rozdelený RAR s heslom sa rozbalí po poslednej časti", r["stav"] == "hotovo" and r["ciel"] == "Balik"
+                   and (out / "Balik" / "video.mkv").stat().st_size == 45_000
+                   and all(polozka(s, u[i])["rozbalenie"]["stav"] == "cast" for i in (2, 3)), r)
+        z = [f"{BASE}/archivy/Zly.part{i}.rar" for i in (1, 2, 3)]
+        o.data("pridat", "\n".join(z), "video", "kometa")
+        s = o.cakaj(lambda s: ((polozka(s, z[0]) or {}).get("rozbalenie") or {}).get("stav") in ("hotovo", "chyba", "heslo"), 30)
+        r = polozka(s, z[0])["rozbalenie"]
+        skontroluj("neúplná časť RAR: nie „heslo nesedí“, ale poškodená časť", r["stav"] == "chyba"
+                   and "neúplná alebo poškodená" in r["text"], r)
+    finally:
+        o.zatvor()
+    # Kometa sa zavrela uprostred rozbaľovania: front ostal v stave „beží“ a dočasný priečinok na disku
+    subor = cfg / "fronta-jadro.json"
+    data = json.loads(subor.read_text(encoding="utf-8"))
+    docasny = out / "Balik.rozbaluje"
+    (docasny / "Balik").mkdir(parents=True)
+    (docasny / "Balik" / "video.mkv").write_bytes(b"rozpracovane")
+    shutil.rmtree(out / "Balik")
+    for p in data["polozky"]:
+        if p["url"] == u[1]:
+            p["rozbalenie"] = {"stav": "bezi", "text": "Rozbaľujem…", "ciel": "", "docasny": str(docasny)}
+    subor.write_text(json.dumps(data), encoding="utf-8")
+    o = Okno(cfg)
+    try:
+        s = o.cakaj(lambda s: ((polozka(s, u[1]) or {}).get("rozbalenie") or {}).get("stav") in ("hotovo", "chyba", "heslo"), 30)
+        r = polozka(s, u[1])["rozbalenie"]
+        skontroluj("po štarte sa prerušené rozbaľovanie samo dokončí (bez duplikátu, bez dočasného priečinka)",
+                   r["stav"] == "hotovo" and r["ciel"] == "Balik" and (out / "Balik" / "video.mkv").stat().st_size == 45_000
+                   and not docasny.exists() and not (out / "Balik (2)").exists(), (r, sorted(os.listdir(out))))
+        ulozene = json.loads(subor.read_text(encoding="utf-8"))
+        skontroluj("výsledok rozbalenia je hneď uložený", any(p["url"] == u[1] and p["rozbalenie"]["stav"] == "hotovo"
+                                                         for p in ulozene["polozky"]))
+    finally:
+        o.zatvor()
 
 
 def ytdlp_bez_ffmpeg(out: Path):
@@ -2918,6 +2975,7 @@ def main() -> int:
     finally:
         o.zatvor()
     try:
+        archivy_rar_prerusene()
         ytdlp_bez_ffmpeg(out)
         ytdlp_plny(out)
         strazca(out)

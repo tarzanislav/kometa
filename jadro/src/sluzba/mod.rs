@@ -330,6 +330,7 @@ impl Sluzba {
             ));
         }
         s.v.naplanuj();
+        stahovanie::obnov_prerusene(&s.v);
         ucty::over_pri_starte(&s.v);
         strazca::spusti(&s.v);
         pomocnici::spusti(&s.v);

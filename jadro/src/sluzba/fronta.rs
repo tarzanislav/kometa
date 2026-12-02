@@ -125,7 +125,8 @@ pub struct Polozka {
 }
 
 /// Stav rozbaľovania: „caka“ (na ďalšie časti), „bezi“, „hotovo“, „heslo“, „chyba“, „cast“
-/// (časť rozdeleného archívu – rozbaľuje sa pri prvej časti), „vypnute“ (dá sa spustiť ručne).
+/// (časť rozdeleného archívu – rozbaľuje sa pri prvej časti), „vypnute“ (dá sa spustiť ručne),
+/// „prerusene“ (Kometa sa zavrela počas rozbaľovania – po štarte sa rozbalí znova).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Rozbalenie {
     pub stav: String,
@@ -136,7 +137,13 @@ pub struct Rozbalenie {
     pub ciel: String,
     #[serde(skip)]
     pub podiel: Option<f64>,
+    /// dočasný priečinok, do ktorého sa práve rozbaľuje (po prerušení sa zmaže)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub docasny: String,
 }
+
+/// Text, ktorý pri prerušenom rozbaľovaní nechávala Kometa 2.2.0 a staršia.
+const PRERUSENE_STARE: &str = "Rozbaľovanie sa prerušilo – klikni na Rozbaliť.";
 
 /// Čo pridať do frontu.
 #[derive(Default, Clone)]
@@ -205,9 +212,14 @@ impl Fronta {
             if p.stav == Stav::Stahuje {
                 p.stav = if pokracovat { Stav::Caka } else { Stav::Pauza };
             }
-            if let Some(r) = p.rozbalenie.as_mut().filter(|r| r.stav == "bezi") {
-                r.stav = "chyba".into();
-                r.text = "Rozbaľovanie sa prerušilo – klikni na Rozbaliť.".into();
+            // rozbaľovanie prerušené zatvorením Komety: po štarte sa spustí znova
+            if let Some(r) = p
+                .rozbalenie
+                .as_mut()
+                .filter(|r| r.stav == "bezi" || (r.stav == "chyba" && r.text == PRERUSENE_STARE))
+            {
+                r.stav = "prerusene".into();
+                r.text = "Rozbaľovanie sa prerušilo – rozbaľujem znova…".into();
             }
         }
         let mut f = Fronta {
@@ -293,6 +305,15 @@ impl Fronta {
                 let _ = std::fs::rename(&tmp, &self.subor);
             }
         }
+    }
+
+    /// Položky, ktorých rozbaľovanie prerušilo zatvorenie Komety.
+    pub fn prerusene_rozbalenia(&self) -> Vec<String> {
+        self.polozky
+            .iter()
+            .filter(|p| p.rozbalenie.as_ref().is_some_and(|r| r.stav == "prerusene"))
+            .map(|p| p.id.clone())
+            .collect()
     }
 
     pub fn najdi(&self, id: &str) -> Option<&Polozka> {
@@ -699,6 +720,46 @@ mod testy {
         assert!(py.join("fronta.json.prevzate").exists() && py.join("fronta-jadro.json").exists());
         assert_eq!(Fronta::nacitaj(&py, true).polozky.len(), 2);
         assert_eq!(f2.najdi(&ids[0]).unwrap().stav, Stav::Caka);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn prerusene_rozbalenie_po_starte() {
+        let d = std::env::temp_dir().join(format!("kometa_prerus_{}", std::process::id()));
+        let mut f = Fronta::nacitaj(&d, true);
+        let ids = f.pridaj(vec![
+            nova("https://a.sk/a.part1.rar"),
+            nova("https://a.sk/b.rar"),
+            nova("https://a.sk/c.rar"),
+            nova("https://a.sk/d.rar"),
+        ]);
+        let rozb = |stav: &str, text: &str| {
+            Some(Rozbalenie {
+                stav: stav.into(),
+                text: text.into(),
+                docasny: "/x/a.rozbaluje".into(),
+                ..Default::default()
+            })
+        };
+        f.uprav(&ids[0], |x| x.rozbalenie = rozb("bezi", "Rozbaľujem…"));
+        // stav, ktorý po prerušení nechala Kometa 2.2.0
+        f.uprav(&ids[1], |x| x.rozbalenie = rozb("chyba", PRERUSENE_STARE));
+        f.uprav(&ids[2], |x| x.rozbalenie = rozb("chyba", "Heslo nesedí."));
+        f.uprav(&ids[3], |x| {
+            x.rozbalenie = rozb("hotovo", "Rozbalené: 1 súbor")
+        });
+        f.uloz(true);
+        let f2 = Fronta::nacitaj(&d, true);
+        assert_eq!(f2.prerusene_rozbalenia(), ids[..2].to_vec());
+        let r = f2.najdi(&ids[0]).unwrap().rozbalenie.clone().unwrap();
+        assert_eq!(
+            (r.stav.as_str(), r.docasny.as_str()),
+            ("prerusene", "/x/a.rozbaluje")
+        );
+        assert_eq!(
+            f2.najdi(&ids[2]).unwrap().rozbalenie.as_ref().unwrap().stav,
+            "chyba"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

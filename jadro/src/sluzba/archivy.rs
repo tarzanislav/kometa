@@ -114,7 +114,57 @@ pub fn casti(prva_alebo_hocijaka: &Path) -> Vec<PathBuf> {
 pub enum ChybaRozbalenia {
     /// Archív je zaheslovaný: `false` = heslo chýba, `true` = zadané heslo nesedí.
     Heslo(bool),
+    /// chýba časť rozdeleného archívu (rozbalí sa, keď príde)
+    ChybaCast(String),
     Ina(String),
+}
+
+/// Text pri neúplnej alebo poškodenej časti (dáta nesedia, heslo je pritom správne).
+pub const POSKODENA: &str = "Časť archívu je neúplná alebo poškodená – stiahni ju znova.";
+
+/// Prípona dočasného priečinka, do ktorého sa rozbaľuje (po úspechu sa premenuje).
+const DOCASNY: &str = ".rozbaluje";
+
+/// Je to dočasný priečinok rozbaľovania (`meno.rozbaluje`, `meno.rozbaluje (2)` …)?
+pub fn je_docasny(p: &Path) -> bool {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .and_then(|n| {
+            n.rsplit_once(DOCASNY)
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+        })
+        .is_some_and(|(a, b)| {
+            !a.is_empty()
+                && (b.is_empty()
+                    || b.strip_prefix(" (")
+                        .and_then(|x| x.strip_suffix(')'))
+                        .is_some_and(|x| cislo_konca(x).is_some()))
+        })
+}
+
+/// Zmaže dočasný priečinok prerušeného rozbaľovania (iný priečinok nikdy).
+pub fn uprac_docasny(p: &Path) -> bool {
+    je_docasny(p) && p.is_dir() && std::fs::remove_dir_all(p).is_ok()
+}
+
+/// Dočasný priečinok, ktorý by pri archíve nechalo prerušené rozbaľovanie zo starších verzií
+/// (tie si jeho cestu neukladali).
+pub fn docasny_pri(archiv: &Path) -> Option<PathBuf> {
+    let c = rozpoznaj(archiv)?;
+    Some(
+        archiv
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(format!("{}{DOCASNY}", c.meno)),
+    )
+}
+
+/// RAR 5 má kontrolu hesla – chyba dát pri ňom znamená poškodenú časť, nie zlé heslo.
+fn je_rar5(p: &Path) -> bool {
+    let mut z = [0u8; 8];
+    File::open(p)
+        .and_then(|mut f| f.read_exact(&mut z))
+        .is_ok_and(|_| z == *b"Rar!\x1a\x07\x01\x00")
 }
 
 impl std::fmt::Display for ChybaRozbalenia {
@@ -122,7 +172,7 @@ impl std::fmt::Display for ChybaRozbalenia {
         match self {
             ChybaRozbalenia::Heslo(false) => f.write_str("Archív je chránený heslom – zadaj ho."),
             ChybaRozbalenia::Heslo(true) => f.write_str("Heslo k archívu nesedí – skús ho znova."),
-            ChybaRozbalenia::Ina(t) => f.write_str(t),
+            ChybaRozbalenia::ChybaCast(t) | ChybaRozbalenia::Ina(t) => f.write_str(t),
         }
     }
 }
@@ -360,11 +410,14 @@ fn rar(
     priebeh: &dyn Fn(u64),
 ) -> Result<usize, ChybaRozbalenia> {
     use unrar::error::Code;
+    let rar5 = je_rar5(prva);
     let mapuj = |e: unrar::error::UnrarError| match e.code {
         Code::MissingPassword => ChybaRozbalenia::Heslo(false),
         Code::BadPassword => ChybaRozbalenia::Heslo(true),
-        Code::BadData if !heslo.is_empty() => ChybaRozbalenia::Heslo(true),
-        Code::EOpen => ChybaRozbalenia::Ina(
+        // RAR 4 nemá kontrolu hesla – zlé heslo sa prejaví až chybou dát
+        Code::BadData if !heslo.is_empty() && !rar5 => ChybaRozbalenia::Heslo(true),
+        Code::BadData | Code::BadArchive => ChybaRozbalenia::Ina(POSKODENA.into()),
+        Code::EOpen => ChybaRozbalenia::ChybaCast(
             "Chýba časť rozdeleného archívu RAR – stiahni všetky časti.".into(),
         ),
         _ => ChybaRozbalenia::Ina(format!("RAR: {e}")),
@@ -477,6 +530,17 @@ pub fn rozbal(
     heslo: &str,
     priebeh: &dyn Fn(u64, u64),
 ) -> Result<(PathBuf, usize), ChybaRozbalenia> {
+    rozbal_s(archiv, heslo, priebeh, &|_| {})
+}
+
+/// Ako [`rozbal`]; `docasny` sa dozvie dočasný priečinok skôr, ako sa doň začne rozbaľovať
+/// (aby sa po prerušení – zatvorení Komety – dal zmazať).
+pub fn rozbal_s(
+    archiv: &Path,
+    heslo: &str,
+    priebeh: &dyn Fn(u64, u64),
+    docasny: &dyn Fn(&Path),
+) -> Result<(PathBuf, usize), ChybaRozbalenia> {
     let c = rozpoznaj(archiv).ok_or_else(|| ChybaRozbalenia::Ina("Toto nie je archív.".into()))?;
     let casti = casti(archiv);
     if casti.is_empty() {
@@ -486,7 +550,7 @@ pub fn rozbal(
         // časti musia ísť za sebou: 1, 2, 3 …
         for (i, p) in casti.iter().enumerate() {
             if rozpoznaj(p).map(|x| x.cislo) != Some(i as u32 + 1) {
-                return Err(ChybaRozbalenia::Ina(format!(
+                return Err(ChybaRozbalenia::ChybaCast(format!(
                     "Chýba časť {} rozdeleného archívu – stiahni všetky časti.",
                     i + 1
                 )));
@@ -495,7 +559,9 @@ pub fn rozbal(
     }
     let dir = archiv.parent().unwrap_or(Path::new("."));
     let celkom = velkost_obsahu(c.druh, &casti, heslo);
-    let docasny = volne(dir, &format!("{}.rozbaluje", c.meno));
+    let docasny_c = volne(dir, &format!("{}{DOCASNY}", c.meno));
+    docasny(&docasny_c);
+    let docasny = docasny_c;
     std::fs::create_dir_all(&docasny)?;
     let p = |h: u64| priebeh(h, celkom);
     let r = match c.druh {
@@ -685,7 +751,7 @@ mod testy {
         std::fs::remove_file(d.join("Seriál.7z.001")).unwrap();
         assert!(matches!(
             rozbal(&d.join("Seriál.7z.002"), "heslo7", &|_, _| {}),
-            Err(ChybaRozbalenia::Ina(_))
+            Err(ChybaRozbalenia::ChybaCast(_))
         ));
         let _ = std::fs::remove_dir_all(d);
     }
@@ -706,6 +772,82 @@ mod testy {
         let (c, n) = rozbal(&a, "unrar", &|_, _| {}).unwrap();
         assert_eq!(n, 1);
         assert_eq!(std::fs::read_to_string(&c).unwrap(), "target\nCargo.lock\n");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Skopíruje 3-dielny RAR 5 so šifrovanými hlavičkami (heslo „kometa“) do priečinka.
+    fn delene_rar(d: &Path) -> PathBuf {
+        for i in 1..=3 {
+            std::fs::copy(
+                format!("{}/testdata/delene.part{i}.rar", env!("CARGO_MANIFEST_DIR")),
+                d.join(format!("Balík.part{i}.rar")),
+            )
+            .unwrap();
+        }
+        d.join("Balík.part1.rar")
+    }
+
+    #[test]
+    fn rar_rozdeleny_chyby() {
+        let d = docasny("rar-delene");
+        let prva = delene_rar(&d);
+        assert!(matches!(
+            rozbal(&prva, "zle", &|_, _| {}),
+            Err(ChybaRozbalenia::Heslo(true))
+        ));
+        // neúplná posledná časť: nie „heslo nesedí“, ale poškodená časť
+        let tretia = d.join("Balík.part3.rar");
+        let cela = std::fs::read(&tretia).unwrap();
+        std::fs::write(&tretia, &cela[..cela.len() / 2]).unwrap();
+        match rozbal(&prva, "kometa", &|_, _| {}) {
+            Err(ChybaRozbalenia::Ina(t)) => assert_eq!(t, POSKODENA),
+            r => panic!("{r:?}"),
+        }
+        // chýbajúca časť
+        std::fs::remove_file(&tretia).unwrap();
+        assert!(matches!(
+            rozbal(&prva, "kometa", &|_, _| {}),
+            Err(ChybaRozbalenia::ChybaCast(_))
+        ));
+        // všetky časti: rozbalí sa a dočasný priečinok sa ohlási vopred
+        std::fs::write(&tretia, &cela).unwrap();
+        let hlaseny = std::cell::RefCell::new(None);
+        let (c, n) = rozbal_s(&prva, "kometa", &|_, _| {}, &|p| {
+            *hlaseny.borrow_mut() = Some(p.to_path_buf())
+        })
+        .unwrap();
+        assert_eq!((c.clone(), n), (d.join("Balik"), 2));
+        assert_eq!(std::fs::read(c.join("video.mkv")).unwrap().len(), 45_000);
+        let h = hlaseny.into_inner().unwrap();
+        assert!(je_docasny(&h) && !h.exists(), "{h:?}");
+        let mena: Vec<String> = std::fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!mena.iter().any(|m| m.contains("rozbaluje")), "{mena:?}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn docasne_priecinky() {
+        assert!(je_docasny(Path::new("/x/Film.rozbaluje")));
+        assert!(je_docasny(Path::new("/x/Film.rozbaluje (2)")));
+        assert!(!je_docasny(Path::new("/x/Film")));
+        assert!(!je_docasny(Path::new("/x/.rozbaluje")));
+        assert!(!je_docasny(Path::new("/x/Film.rozbaluje (x)")));
+        assert!(!je_docasny(Path::new("/x/Film.rozbaluje.mkv")));
+        assert_eq!(
+            docasny_pri(Path::new("/x/strk7aPt.part1.rar")),
+            Some(PathBuf::from("/x/strk7aPt.rozbaluje"))
+        );
+        let d = docasny("uprac");
+        let zly = d.join("Moje fotky");
+        std::fs::create_dir_all(&zly).unwrap();
+        assert!(!uprac_docasny(&zly) && zly.exists());
+        let dob = d.join("Film.rozbaluje (2)");
+        std::fs::create_dir_all(dob.join("a")).unwrap();
+        assert!(uprac_docasny(&dob) && !dob.exists());
         let _ = std::fs::remove_dir_all(d);
     }
 
