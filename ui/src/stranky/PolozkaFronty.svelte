@@ -11,7 +11,8 @@
     p,
     vybrana = false,
     prepni,
-  }: { p: Polozka; vybrana?: boolean; prepni?: () => void } = $props()
+    vBaliku = false,
+  }: { p: Polozka; vybrana?: boolean; prepni?: () => void; vBaliku?: boolean } = $props()
   let podrobnosti = $state(false)
   let noveHeslo = $state('')
   // heslo vopred (pred stiahnutím a rozbalením)
@@ -154,7 +155,7 @@
         </button>
         {#if podrobnosti}<pre class="vyber-text">{p.podrobnosti}</pre>{/if}
       {/if}
-    {:else if p.stav === 'hotovo' && rozb}
+    {:else if p.stav === 'hotovo' && rozb && !vBaliku}
       <div class="archiv {rozb.stav}">
         <Ikona meno={rozb.stav === 'heslo' ? 'zamok' : 'balik'} velkost={15} />
         {#if rozb.stav === 'bezi'}

@@ -287,6 +287,20 @@ fn ciel(v: &Vnutro, p: &Polozka, meno: &str, pripona: &str) -> PathBuf {
         c.exists() || s_priponou(c, ".part").exists() || s_priponou(c, ".kometa").exists()
     };
     let mut c = priecinok.join(format!("{kmen}.{pripona}"));
+    // časť rozdeleného archívu nesmie dostať „(2)“ v mene (UnRAR by nenašiel ďalšie časti
+    // a balík by sa rozpadol): pri zhode ide do podpriečinka „meno (2)“ – tam aj ďalšie časti
+    if obsadene(&c) && super::archivy::je_delene(&c) {
+        if let Some(a) = super::archivy::rozpoznaj(&c) {
+            let subor = c.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+            if let Some(d) = (2..1000)
+                .map(|i| priecinok.join(format!("{} ({i})", a.meno)))
+                .find(|d| !obsadene(&d.join(&subor)))
+            {
+                let _ = std::fs::create_dir_all(&d);
+                c = d.join(subor);
+            }
+        }
+    }
     let mut n = 2;
     while obsadene(&c) {
         c = priecinok.join(format!("{kmen} ({n}).{pripona}"));
@@ -1032,13 +1046,18 @@ pub fn skus_rozbalit(v: &Arc<Vnutro>, id: &str, heslo: Option<String>, rucne: bo
             .polozky
             .iter()
             .filter_map(|x| {
-                let c2 = PathBuf::from(if x.subor.is_empty() {
-                    &x.ciel
+                // ešte nespustená časť nemá cieľ – meno z názvu alebo z odkazu
+                let c2 = if !x.subor.is_empty() {
+                    PathBuf::from(&x.subor)
+                } else if !x.ciel.is_empty() {
+                    PathBuf::from(&x.ciel)
                 } else {
-                    &x.subor
-                });
+                    PathBuf::from(&x.priecinok).join(super::baliky::nazov_polozky(x))
+                };
                 let r = archivy::rozpoznaj(&c2)?;
-                (r.druh == c.druh && r.meno == c.meno && c2.parent() == Some(dir.as_path()))
+                // časti rozdeleného archívu; dva samostatné „Archiv.rar“ nie sú jeden archív
+                let cast = x.id == id || archivy::je_delene(&c2) || archivy::je_delene(&cesta);
+                (cast && r.druh == c.druh && r.meno == c.meno && c2.parent() == Some(dir.as_path()))
                     .then(|| (r.cislo, x.id.clone(), x.stav, x.heslo.clone()))
             })
             .collect();
@@ -1052,6 +1071,19 @@ pub fn skus_rozbalit(v: &Arc<Vnutro>, id: &str, heslo: Option<String>, rucne: bo
                 format!("Rozbalí sa, keď budú stiahnuté všetky časti (chýba {chyba})."),
                 String::new(),
             );
+            return;
+        }
+        // medzi stiahnutými časťami chýba niektorá (napr. part2): rozbalí sa, keď príde
+        let chyba_cast = super::baliky::chybajuce(&skupina.iter().map(|x| x.0).collect::<Vec<_>>());
+        if let Some(n) = chyba_cast.first() {
+            let ids: Vec<String> = skupina.iter().map(|x| x.1.clone()).collect();
+            drop(f);
+            let text = format!(
+                "Chýba časť {n} – skopíruj jej odkaz, Kometa ju pridá do balíka a rozbalí ho."
+            );
+            for i in ids {
+                nastav(v, &i, "caka", text.clone(), String::new());
+            }
             return;
         }
         let vlastnik = skupina
@@ -1202,7 +1234,17 @@ fn zapis_vysledok(
         // rozdelený archív, ktorému chýba časť: počká na ďalšie časti vo fronte
         Err(ChybaRozbalenia::ChybaCast(_)) if archivy::je_delene(archiv) => (
             "caka",
-            "Rozbalí sa, keď budú stiahnuté všetky časti archívu.".into(),
+            match archivy::casti(archiv)
+                .iter()
+                .filter_map(|c| archivy::rozpoznaj(c))
+                .map(|c| c.cislo)
+                .max()
+            {
+                Some(n) => format!(
+                    "Chýba ďalšia časť (po časti {n}) – skopíruj jej odkaz, Kometa ju pridá do balíka a rozbalí ho."
+                ),
+                _ => "Rozbalí sa, keď budú stiahnuté všetky časti archívu.".into(),
+            },
             String::new(),
         ),
         Err(e) => {

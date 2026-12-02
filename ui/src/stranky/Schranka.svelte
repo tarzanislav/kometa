@@ -3,7 +3,7 @@
   // Heslá k súborom a archívom sa dajú zadať hneď tu – jednému odkazu, skupine skopírovanej naraz
   // alebo všetkým označeným; po stiahnutí sa archívy rozbalia samé.
   import { app, nastav, skus, toast } from '../lib/app.svelte'
-  import { pocet } from '../lib/format'
+  import { pocet, velkost } from '../lib/format'
   import { ikonaZdroja } from '../lib/ikony'
   import type { Zachyteny } from '../lib/typy'
   import Ikona from '../components/Ikona.svelte'
@@ -26,10 +26,21 @@
   let upravuje = $state<string | null>(null)
   let heslo = $state('')
 
+  // balíky: časti jedného rozdeleného archívu (aj z rôznych kópií) ako jedna položka
+  const baliky = $derived(
+    (app.stav?.baliky_schranky ?? [])
+      .map((b) => ({ b, casti: b.casti.map((i) => zoznam.find((z) => z.id === i)).filter((z): z is Zachyteny => !!z) }))
+      .filter((x) => x.casti.length),
+  )
+  const vBaliku = $derived(new Set(baliky.flatMap((x) => x.casti.map((z) => z.id))))
+  let otvorenyBalik = $state<string | null>(null)
+  let hesloBaliku = $state<string | null>(null)
+
   // odkazy skopírované naraz spolu, najnovšie hore
   const skupiny = $derived.by(() => {
     const out: { id: string; polozky: Zachyteny[] }[] = []
     for (const z of zoznam) {
+      if (vBaliku.has(z.id)) continue
       const k = z.skupina || z.id
       const s = out.find((x) => x.id === k)
       if (s) s.polozky.unshift(z)
@@ -220,6 +231,98 @@
         </form>
       {/if}
     </div>
+    {#if baliky.length}
+      <ul class="zoznam" aria-label="Balíky archívov">
+        {#each baliky as { b, casti } (b.kluc)}
+          {@const ids = casti.map((z) => z.id)}
+          {@const spolu = casti.reduce((s, z) => s + (z.velkost ?? 0), 0)}
+          {@const sHeslom = casti.every((z) => !!z.heslo)}
+          <li class="plocha polozka balik" class:oznacena={ids.every((i) => oznacene.includes(i))} data-balik={b.meno}>
+            <input
+              type="checkbox"
+              class="volba"
+              checked={ids.every((i) => oznacene.includes(i))}
+              onchange={(e) => prepniViac(ids, e.currentTarget.checked)}
+              aria-label="Označiť balík {b.meno}"
+            />
+            <div class="nahlad"><Ikona meno="balik" velkost={22} /></div>
+            <div class="text">
+              <h3 title={b.meno}>{b.meno}</h3>
+              <p class="meta">
+                <span class="stitok">Balík {b.druh}</span>
+                <span>{b.cisla.length === 1 ? 'časť' : 'časti'} {b.cisla.join(', ')}</span>
+                {#if spolu}<span class="cisla">{velkost(spolu)}</span>{/if}
+                {#if sHeslom}
+                  <span class="s-heslom" title="Heslo platí pre celý balík"><Ikona meno="zamok" velkost={13} /> S heslom</span>
+                {/if}
+                {#if b.disky}<span class="tlmene">ZIP .z01 – Kometa ho zatiaľ nerozbalí</span>{/if}
+              </p>
+              {#if b.chybajuce.length}
+                <p class="male upozornenie">
+                  <Ikona meno="pozor" velkost={14} /> Chýba {b.chybajuce.length === 1 ? 'časť' : 'časti'}
+                  {b.chybajuce.join(', ')} – skopíruj aj jej odkaz, pridá sa do balíka.
+                </p>
+              {/if}
+              {#if hesloBaliku === b.kluc}
+                <form
+                  class="heslo-riadok"
+                  onsubmit={(e) => {
+                    e.preventDefault()
+                    priraditHeslo(ids, heslo).then((ok) => ok && (hesloBaliku = null))
+                  }}
+                >
+                  <input
+                    class="pole"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck="false"
+                    bind:value={heslo}
+                    placeholder="Heslo pre celý balík"
+                    aria-label="Heslo pre celý balík"
+                  />
+                  <button class="tl hlavne" disabled={!heslo.trim()}>Uložiť</button>
+                  {#if sHeslom}
+                    <button type="button" class="tl tiche" onclick={() => priraditHeslo(ids, '').then(() => (hesloBaliku = null))}>
+                      Odstrániť heslo
+                    </button>
+                  {/if}
+                </form>
+              {/if}
+              <button class="casti-tl" aria-expanded={otvorenyBalik === b.kluc} onclick={() => (otvorenyBalik = otvorenyBalik === b.kluc ? null : b.kluc)}>
+                <Ikona meno={otvorenyBalik === b.kluc ? 'hore' : 'dole'} velkost={14} />
+                {otvorenyBalik === b.kluc ? 'Skryť časti' : `Časti (${casti.length})`}
+              </button>
+              {#if otvorenyBalik === b.kluc}
+                <ul class="casti">
+                  {#each casti as z (z.id)}
+                    <li class="male"><span>{z.nazov || z.url}</span> <span class="tlmene odkaz vyber-text">{z.url}</span></li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+            <div class="tlacidla">
+              <button
+                class="tl ikona"
+                class:zapnute={sHeslom}
+                title="Heslo pre celý balík"
+                aria-label="Heslo pre celý balík"
+                aria-expanded={hesloBaliku === b.kluc}
+                onclick={() => {
+                  hesloBaliku = hesloBaliku === b.kluc ? null : b.kluc
+                  heslo = casti.find((z) => z.heslo)?.heslo ?? ''
+                }}
+              >
+                <Ikona meno="zamok" />
+              </button>
+              <button class="tl" onclick={() => stiahnut(ids)}><Ikona meno="stiahnut" velkost={16} /> Stiahnuť balík</button>
+              <button class="tl ikona nebezpecne" title="Zahodiť balík" aria-label="Zahodiť balík" onclick={() => skus('schranka_zahodit', ids)}>
+                <Ikona meno="kos" />
+              </button>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
     {#each skupiny as sk (sk.id)}
       {#if sk.polozky.length > 1}
         <div class="skupina">
@@ -555,5 +658,35 @@
   }
   .prazdne h2 {
     color: var(--ink);
+  }
+  .upozornenie {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    margin-top: var(--s1);
+    color: var(--ink-2);
+  }
+  .casti-tl {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s1);
+    margin-top: var(--s1);
+    padding: 2px var(--s2);
+    border-radius: 6px;
+    color: var(--ink-2);
+    font-size: var(--t-s);
+  }
+  .casti-tl:hover {
+    color: var(--ink);
+    background: var(--sunken);
+  }
+  .casti {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: var(--s1);
+    padding-left: var(--s3);
+    border-left: 2px solid var(--sunken);
+    list-style: none;
   }
 </style>

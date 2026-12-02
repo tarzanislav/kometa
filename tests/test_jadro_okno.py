@@ -744,8 +744,9 @@ def archivy(o: Okno, out: Path):
                polozka(s, u1)["rozbalenie"])
     o.data("pridat", u2, "video")
     s = o.cakaj(lambda s: (polozka(s, u1).get("rozbalenie") or {}).get("stav") in ("hotovo", "chyba", "heslo"), 30)
-    skontroluj("po poslednej časti sa rozbalí celý (rozbaľuje prvá časť)", polozka(s, u1)["rozbalenie"]["stav"] == "hotovo"
-               and (out / "Film.mkv").read_bytes() == ARCHIVY["film-obsah"],
+    skontroluj("po poslednej časti sa rozbalí celý do priečinka s menom balíka", polozka(s, u1)["rozbalenie"]["stav"] == "hotovo"
+               and polozka(s, u1)["rozbalenie"]["ciel"] == "Velky"
+               and (out / "Velky" / "Film.mkv").read_bytes() == ARCHIVY["film-obsah"],
                (polozka(s, u1)["rozbalenie"], polozka(s, u2).get("rozbalenie")))
     skontroluj("druhá časť je označená ako časť archívu", (polozka(s, u2).get("rozbalenie") or {}).get("stav") == "cast",
                polozka(s, u2).get("rozbalenie"))
@@ -795,14 +796,23 @@ def archivy_rar_prerusene():
         o.data("pridat", f"{u[3]}\n{u[2]}", "video", "kometa")
         s = o.cakaj(lambda s: ((polozka(s, u[2]) or {}).get("rozbalenie") or {}).get("stav") == "caka"
                     and (polozka(s, u[3]) or {}).get("rozbalenie"), 30)
-        skontroluj("RAR: bez prvej časti sa čaká", polozka(s, u[2])["rozbalenie"]["stav"] == "caka"
-                   and polozka(s, u[3])["rozbalenie"]["stav"] in ("caka", "cast"), [polozka(s, u[i]) for i in (2, 3)])
-        o.data("pridat", u[1], "video", "kometa")
+        skontroluj("RAR: bez prvej časti sa čaká („Chýba časť 1“)", all(polozka(s, u[i])["rozbalenie"]["stav"] == "caka"
+                   and "Chýba časť 1" in polozka(s, u[i])["rozbalenie"]["text"] for i in (2, 3)),
+                   [polozka(s, u[i]) for i in (2, 3)])
+        b = [x for x in s["baliky"] if x["meno"] == "Seria"]
+        skontroluj("balík vo fronte: jeden, časti 2 a 3, chýba 1", len(b) == 1 and b[0]["cisla"] == [2, 3]
+                   and b[0]["chybajuce"] == [1] and b[0]["druh"] == "RAR", s["baliky"])
+        # prvá časť bez hesla: heslo sa zdedí od ostatných častí balíka
+        o.data("pridat", u[1], "video", "")
         s = o.cakaj(lambda s: ((polozka(s, u[1]) or {}).get("rozbalenie") or {}).get("stav") in ("hotovo", "chyba", "heslo"), 30)
         r = polozka(s, u[1])["rozbalenie"]
         skontroluj("rozdelený RAR s heslom sa rozbalí po poslednej časti", r["stav"] == "hotovo" and r["ciel"] == "Balik"
                    and (out / "Balik" / "video.mkv").stat().st_size == 45_000
-                   and all(polozka(s, u[i])["rozbalenie"]["stav"] == "cast" for i in (2, 3)), r)
+                   and all(polozka(s, u[i])["rozbalenie"]["stav"] == "cast" for i in (2, 3))
+                   and polozka(s, u[1])["s_heslom"], r)
+        b = [x for x in s["baliky"] if x["meno"] == "Seria"]
+        skontroluj("balík vo fronte: všetky tri časti v poradí", len(b) == 1 and b[0]["cisla"] == [1, 2, 3]
+                   and b[0]["casti"] == [polozka(s, u[i])["id"] for i in (1, 2, 3)] and b[0]["chybajuce"] == [], s["baliky"])
         z = [f"{BASE}/archivy/Zly.part{i}.rar" for i in (1, 2, 3)]
         o.data("pridat", "\n".join(z), "video", "kometa")
         s = o.cakaj(lambda s: ((polozka(s, z[0]) or {}).get("rozbalenie") or {}).get("stav") in ("hotovo", "chyba", "heslo"), 30)
@@ -954,6 +964,21 @@ def strazca(out: Path):
         skontroluj("zo schránky s heslom: stiahnuté a rozbalené bez pýtania",
                    all(polozka(s, u)["rozbalenie"]["stav"] == "hotovo" and polozka(s, u)["s_heslom"] for u in (ra, rb)),
                    [polozka(s, u) for u in (ra, rb)])
+        # balík: časti jedného archívu v dvoch kópiách schránky, v inom poradí
+        us = {i: f"{BASE}/archivy/Seria.part{i}.rar?schranka" for i in (1, 2, 3)}
+        schr.write_text(f"Druhá časť: {us[2]}", encoding="utf-8")
+        o.cakaj(lambda s: any(z["url"] == us[2] for z in s["zachytene"]), 15)
+        schr.write_text(f"Ostatné: {us[3]}\n{us[1]}", encoding="utf-8")
+        s = o.cakaj(lambda s: sum(z["url"] in us.values() for z in s["zachytene"]) == 3, 15)
+        b = [x for x in s.get("baliky_schranky", []) if x["meno"] == "Seria"]
+        skontroluj("Zo schránky: časti z dvoch kópií sú jeden balík", len(b) == 1 and b[0]["cisla"] == [1, 2, 3],
+                   s.get("baliky_schranky"))
+        n = o.data("schranka_heslo", b[0]["casti"], "kometa")
+        o.data("schranka_stiahnut", b[0]["casti"], "video")
+        s = o.cakaj(lambda s: ((polozka(s, us[1]) or {}).get("rozbalenie") or {}).get("stav") in ("hotovo", "heslo", "chyba"), 30)
+        skontroluj("balík zo schránky: heslo raz, stiahnutý a rozbalený do jedného priečinka", n == 3
+                   and polozka(s, us[1])["rozbalenie"]["stav"] == "hotovo" and polozka(s, us[1])["rozbalenie"]["ciel"] == "Balik"
+                   and len([x for x in s["baliky"] if x["meno"] == "Seria"]) == 1, polozka(s, us[1]))
         o.data("ulozit_nastavenia", {"strazca_rezim": "stiahnut"})
         ua = BASE + "/media/a.mp4?zo-schranky"
         schr.write_text(f"{ua}\nhttps://www.youtube.com/playlist?list=PL123", encoding="utf-8")
@@ -1011,6 +1036,26 @@ def strazca_okno():
             o.cakaj(lambda st: len(st["zachytene"]) == 3, 10)
             time.sleep(1.5)
             skontroluj("vypnuté „Ukázať zachytené odkazy“: okno ostane", s.get_by_role("heading", name="Sťahovanie").count() == 1)
+            # časti archívu z Webshare (meno len z odkazu) v dvoch kópiách → jeden balík v karte
+            schr.write_text("https://webshare.cz/#/file/okno4/strk7apt-part2-rar", encoding="utf-8")
+            o.cakaj(lambda st: len(st["zachytene"]) == 4, 10)
+            schr.write_text("https://webshare.cz/#/file/okno5/strk7apt-part1-rar", encoding="utf-8")
+            o.cakaj(lambda st: len(st["zachytene"]) == 5, 10)
+            s.get_by_role("button", name="Zo schránky").first.click()
+            s.get_by_role("heading", name="Zo schránky").wait_for(timeout=10000)
+            balik = s.locator("li.balik")
+            # okno sa obnovuje dvakrát za sekundu – počkať, kým ukáže obe časti
+            s.locator("li.balik", has_text="časti 1, 2").first.wait_for(timeout=10000)
+            skontroluj("Zo schránky: časti z Webshare ako jeden balík s heslom pre celý balík",
+                       balik.count() == 1 and "strk7apt" in balik.first.inner_text() and "časti 1, 2" in balik.first.inner_text()
+                       and balik.first.get_by_role("button", name="Stiahnuť balík").count() == 1,
+                       balik.count() and balik.first.inner_text())
+            balik.first.get_by_role("button", name="Heslo pre celý balík").click()
+            balik.first.get_by_placeholder("Heslo pre celý balík").fill("spolocne")
+            balik.first.get_by_role("button", name="Uložiť").click()
+            st = o.cakaj(lambda st: sum(z["heslo"] == "spolocne" for z in st["zachytene"]) == 2, 10)
+            skontroluj("heslo balíka sa zadá raz pre obe časti", sum(z["heslo"] == "spolocne" for z in st["zachytene"]) == 2,
+                       st["zachytene"])
             b.close()
     finally:
         o.zatvor()
