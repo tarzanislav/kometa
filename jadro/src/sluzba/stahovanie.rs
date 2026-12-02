@@ -1055,7 +1055,9 @@ pub fn skus_rozbalit(v: &Arc<Vnutro>, id: &str, heslo: Option<String>, rucne: bo
                     PathBuf::from(&x.priecinok).join(super::baliky::nazov_polozky(x))
                 };
                 let r = archivy::rozpoznaj(&c2)?;
-                (r.druh == c.druh && r.meno == c.meno && c2.parent() == Some(dir.as_path()))
+                // časti rozdeleného archívu; dva samostatné „Archiv.rar“ nie sú jeden archív
+                let cast = x.id == id || archivy::je_delene(&c2) || archivy::je_delene(&cesta);
+                (cast && r.druh == c.druh && r.meno == c.meno && c2.parent() == Some(dir.as_path()))
                     .then(|| (r.cislo, x.id.clone(), x.stav, x.heslo.clone()))
             })
             .collect();
