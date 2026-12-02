@@ -2490,7 +2490,7 @@ dependencies = [
 
 [[package]]
 name = "kometa-aplikacia"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "kometa-jadro",
  "serde_json",
@@ -2505,7 +2505,7 @@ dependencies = [
 
 [[package]]
 name = "kometa-jadro"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "cd-da-reader",
  "clap",
