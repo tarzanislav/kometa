@@ -1258,6 +1258,9 @@ pub struct UlohaZvuku {
     pub trvalo: Option<f64>,
     pub postup: Option<Postup>,
     pub hlasitost: Option<PrehladHlasitosti>,
+    /// úloha inej karty (napaľovanie) – v zozname konverzie zvuku sa neukáže
+    #[serde(skip)]
+    pub skryta: bool,
 }
 
 type Odtlacok = (u64, Option<SystemTime>);
@@ -1275,6 +1278,7 @@ impl KonverzieZvuku {
         let ulohy: Vec<Value> = self
             .ulohy
             .iter()
+            .filter(|u| !u.skryta)
             .map(|u| {
                 json!({
                     "id": u.id, "stav": u.stav, "podiel": u.podiel, "rychlost": u.rychlost,
@@ -1368,8 +1372,85 @@ pub fn pridaj(v: &Arc<Vnutro>, subory: Vec<SuborZOkna>, volby: &VolbyZvuku) -> V
             trvalo: None,
             postup: None,
             hlasitost: None,
+            skryta: false,
         });
     }
+    zarad(v, ulohy)
+}
+
+/// Skryté úlohy pre inú kartu (napaľovanie): presný cieľ každého súboru, všetky v jednej
+/// skupine albumu (`album_celok`) a v poradí zdrojov – aj keď sa ten istý súbor opakuje.
+pub fn pridaj_skryte(
+    v: &Arc<Vnutro>,
+    subory: Vec<(SuborZOkna, PathBuf)>,
+    volby: &VolbyZvuku,
+    album_celok: bool,
+) -> Vec<String> {
+    let volby = Arc::new(volby.clone());
+    let davka = super::fronta::nove_id();
+    let ulohy: Vec<UlohaZvuku> = subory
+        .into_iter()
+        .map(|(s, ciel)| {
+            let koren = s.koren();
+            let z = s.znacky.clone().unwrap_or_else(|| {
+                znacky::precitaj(&s.cesta)
+                    .map(|p| p.znacky)
+                    .unwrap_or_default()
+            });
+            UlohaZvuku {
+                id: super::fronta::nove_id(),
+                velkost_pred: konverzia::odtlacok(&s.cesta).0,
+                skupina: if album_celok {
+                    davka.clone()
+                } else {
+                    skupina_albumu(&z, &s.cesta)
+                },
+                zdroj: s.cesta,
+                koren,
+                volby: volby.clone(),
+                znacky: z,
+                obal: VolbaObalu::Odstranit,
+                davka: davka.clone(),
+                meranie: None,
+                album: None,
+                stav: "caka".into(),
+                podiel: 0.0,
+                rychlost: None,
+                text: String::new(),
+                ciel: Some(ciel),
+                velkost_po: None,
+                trvalo: None,
+                postup: None,
+                hlasitost: None,
+                skryta: true,
+            }
+        })
+        .collect();
+    zarad(v, ulohy)
+}
+
+/// Stav skrytých úloh: (stav, podiel, text) v poradí `ids`.
+pub fn stav_uloh(v: &Vnutro, ids: &[String]) -> Vec<(String, f64, String)> {
+    let z = v.zvuk.lock().unwrap();
+    ids.iter()
+        .map(|id| {
+            z.ulohy
+                .iter()
+                .find(|u| &u.id == id)
+                .map(|u| (u.stav.clone(), u.podiel, u.text.clone()))
+                .unwrap_or_else(|| ("chyba".into(), 0.0, "Úloha sa stratila.".into()))
+        })
+        .collect()
+}
+
+/// Odstráni (skončené) skryté úlohy.
+pub fn odstran(v: &Vnutro, ids: &[String]) {
+    let mut k = v.zvuk.lock().unwrap();
+    k.ulohy.retain(|u| !ids.contains(&u.id));
+    k.zrusenie.retain(|id, _| !ids.contains(id));
+}
+
+fn zarad(v: &Arc<Vnutro>, ulohy: Vec<UlohaZvuku>) -> Vec<String> {
     let ids: Vec<String> = ulohy.iter().map(|u| u.id.clone()).collect();
     let mut k = v.zvuk.lock().unwrap();
     for u in ulohy {
@@ -1404,7 +1485,7 @@ pub fn zrus(v: &Vnutro, ids: &[String]) {
 pub fn vycisti(v: &Vnutro) {
     let mut k = v.zvuk.lock().unwrap();
     k.ulohy
-        .retain(|u| matches!(u.stav.as_str(), "caka" | "bezi"));
+        .retain(|u| u.skryta || matches!(u.stav.as_str(), "caka" | "bezi"));
     let zive: HashSet<String> = k.ulohy.iter().map(|u| u.id.clone()).collect();
     k.zrusenie.retain(|id, _| zive.contains(id));
 }
@@ -2760,6 +2841,7 @@ mod skusky {
             trvalo: None,
             postup: None,
             hlasitost: None,
+            skryta: false,
         };
         let r = rozbor("flac", 44_100, 16, 2);
         let p = naplanuj(&r, "flac", &volby(Format::Mp3), &VSETKY).unwrap();

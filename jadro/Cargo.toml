@@ -37,6 +37,18 @@ unrar = "0.5"
 lofty = "0.25"
 cd-da-reader = "1"
 
+[target.'cfg(windows)'.dependencies]
+# napaľovanie cez IMAPI2 (súčasť Windows)
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Storage_Imapi",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_System_Power",
+    "Win32_UI_Shell",
+] }
+
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
 

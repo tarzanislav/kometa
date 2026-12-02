@@ -26,6 +26,7 @@ YouTube · Vimeo (aj vložené) · Facebook · Instagram · TikTok (bez vodoznak
 - **Konverzia videa:** jeden súbor aj celé série v podpriečinkoch – napr. AV1 alebo VP9 → H.264, Opus → AAC, do MP4 pre TV a mobil alebo menšieho HEVC. Prekóduje sa len to, čo treba, obraz kóduje grafická karta (NVIDIA, Intel, AMD, Apple), ak ju máš. Výsledky idú do vlastného priečinka pre konverzie (oddelene od stiahnutých súborov) s rovnakou štruktúrou priečinkov ako zdroj.
 - **Konverzia zvuku:** hudba do MP3 (LAME VBR aj CBR), AAC, Opus, Ogg Vorbis, WMA, FLAC, ALAC a WAV – celé albumy, viac súborov naraz. Značky a obal sa zachovajú a dajú sa upraviť (aj hromadne, z názvu súboru, obal z priečinka), súbory sa roztriedia podľa vzoru `{interpret}/{album} ({rok})/{cislo} - {nazov}`. Hlasitosť cez **ReplayGain 2.0** (len značky, skladba aj album) alebo skutočnou úpravou podľa EBU R128; album sa meria presne podľa normy nad celým albumom. Čo už je v cieľovom formáte, sa neprekóduje.
 - **Hudobné CD:** vlož CD a Kometa ho uloží do FLAC, MP3 či iného formátu – album, názvy skladieb a obal nájde v MusicBrainz, súbory roztriedi podľa značiek. Presné čítanie overí každú skladbu dvojitým čítaním. Chránené a šifrované disky slušne odmietne.
+- **Napaľovanie:** zvukové CD zo skladieb (MP3, FLAC…) s vyrovnanou hlasitosťou, ktoré prehrá aj starý prehrávač a auto; dátové CD a DVD zo súborov a priečinkov (ISO 9660 + Joliet) a hotové obrazy ISO. Disk sa uzavrie a overí, prepisovateľný disk sa dá vymazať. Vo Windows cez systémové IMAPI2, v macOS a Linuxe zatiaľ skúšobne.
 - **Rovnaká hlasitosť zvuku (EBU R128):** tiché dialógy, hlasné efekty aj rozdiely medzi dielmi seriálu sa vyrovnajú – zvuk sa celý zmeria a v dvoch prechodoch presne upraví na −16 LUFS (TV a mobil) alebo −23 LUFS (vysielanie), špičky pod −1 dBTP. Voliteľne zjemnenie dynamiky na nočné pozeranie. Obraz sa pri tom neprekóduje.
 - **Automatická aktualizácia:** nová verzia sa stiahne z GitHubu, overí kontrolným súčtom a nainštaluje, keď potvrdíš – inak sama pri ďalšom spustení.
 - Formáty: najlepšia kvalita, **Full HD 1080p presne** (keď ho video nemá, najbližšia kvalita), MP4 pre TV a mobil, najviac 1080p alebo 720p, MP3, zvuk v pôvodnej kvalite.
@@ -207,6 +208,20 @@ Karta *Hudobné CD* uloží hudobné CD do súborov. Potrebuje FFmpeg ako konver
 
 **Chránené, šifrované a dátové disky** (DVD, CD s programami či MP3) Kometa nečíta a povie prečo – ochranu proti kopírovaniu neobchádza. Keď k mechanike nemá prístup, poradí: v Linuxe pridať účet do skupiny `cdrom`, v macOS zatvoriť Hudbu či iTunes alebo odpojiť zväzok CD (`diskutil unmountDisk`).
 
+### Napaľovanie
+Karta *Napaľovanie* napáli CD a DVD. Hore vyber napaľovačku – Kometa ukáže, aký disk je v nej (*Prázdne CD-R · 80 min · 737 MB*, *DVD+RW s dátami*…). Prepisovateľný disk s dátami sa dá **vymazať** (rýchlo alebo úplne); pred napálením sa Kometa opýta, či ho smie vymazať. Disk sa vždy uzavrie, aby ho prečítalo čo najviac zariadení. Pod tým vyber, čo napáliť:
+
+- **Zvukové CD** – pridaj skladby (MP3, FLAC, AAC, Opus, WAV…), uprav ich poradie a názvy. Kometa ich cez konverziu zvuku (potrebuje FFmpeg) prevedie na zvuk CD (16 bit, 44,1 kHz, stereo) a vyrovná **hlasitosť**: predvolene sú všetky skladby rovnako hlasné na −14 LUFS; keď sú všetky z jedného albumu, upraví sa celý album jedným posunom (rozdiely medzi skladbami ostanú). Medzi skladbami **2 s ticha** alebo **bez medzier** (koncert, mix). CD sa zapíše naraz (Disc-At-Once) a po napálení sa skontroluje obsah disku. Predvolená pomalšia rýchlosť je istejšia pre staré prehrávače a autá. Najviac 99 skladieb a toľko minút, koľko disk unesie (74 či 80).
+- **Dátový disk** – súbory a celé priečinky na CD alebo DVD. Mená s diakritikou ostanú (Joliet, najviac 64 znakov – dlhšie sa skrátia a Kometa to vopred ukáže), staré prehrávače a autá vidia mená 8.3 (ISO 9660). Súbor nad 4 GB sa nedá zapísať. Kometa obraz vytvorí v dočasnom priečinku, napáli, porovná s diskom a zmaže; **Len uložiť obraz ISO** ho uloží do priečinka konverzií.
+- **Obraz ISO** – napáli hotový obraz (napríklad inštalačku systému) a overí ho.
+
+Ako sa napaľuje:
+- **Windows:** systémové IMAPI2, nič netreba inštalovať. Počas napaľovania sa vypne AutoPlay a počítač sa neuspí.
+- **macOS:** systémový `drutil` – zatiaľ **skúšobne**.
+- **Linux:** program **cdrskin** (`sudo apt install cdrskin`, Fedora `sudo dnf install cdrskin`, Arch `sudo pacman -S libburn`) – zatiaľ **skúšobne**. Účet musí byť v skupine `cdrom`. Len tu sa už teraz zapíšu názvy skladieb na displej prehrávača (CD-Text, bez diakritiky – CD-Text slovenské písmená nepozná); vo Windows a macOS CD-Text príde v ďalšej verzii.
+
+Video DVD a Blu-ray Kometa zatiaľ nenapaľuje.
+
 ### Účty
 - **Webshare / Fastshare / Datoid:** zadaj meno (pri Datoide e-mail) a heslo a klikni na **Prihlásiť**. Heslo sa uloží do systémovej kľúčenky (vo Windows *Správca poverení*), nikam inam sa neposiela. Na rýchle sťahovanie treba **VIP (Webshare)** alebo **kredit (Fastshare, Datoid)**. Kometa neobchádza obmedzenia bezplatných účtov.
 - **Stránky po prihlásení** (Instagram, Facebook, platené kurzy, súkromné Vimeo): prihlás sa v prehliadači a tu ho vyber – Kometa použije jeho prihlásenie (cookies) pri sťahovaní aj pri prehľadávaní stránok. Cookies sa použijú len vtedy, keď stránka prihlásenie naozaj žiada (najprv sa skúsi bez nich). Najspoľahlivejší je **Firefox**; Chrome a Edge treba pri sťahovaní zavrieť.
@@ -250,6 +265,7 @@ YouTube a služby cez yt-dlp, jazykové stopy a účty sú v okne (`kometa okno`
 - **„Obsah vyžaduje prihlásenie“:** na stránke *Účty* vyber prehliadač, v ktorom si prihlásený.
 - **Webshare / Fastshare hlási chybu účtu:** na stránke *Účty* sa prihlás znova a skontroluj VIP alebo kredit.
 - **Okno sa neotvorí:** spusti program noGUI príkazom `kometa okno` – rozhranie sa otvorí v okne Edge/Chrome.
+- **Napaľovanie:** prvý raz skús prepisovateľný disk (CD-RW). Keď napaľovačku drží iný program (napaľovací program, Prieskumník), zatvor ho. Staršie autá často nečítajú CD-RW – na zvukové CD do auta použi CD-R a pomalšiu rýchlosť.
 - **„Chýba yt-dlp / Deno / FFmpeg“:** *Nastavenia → Pomocníci → Doinštalovať*.
 - **Antivírus hlási Kometu ako trójskeho koňa** (napr. Kaspersky `PDM:Trojan.Win32.Generic`): ide o odhad podľa správania – Kometa sťahuje súbory a spúšťa pomocníkov (yt-dlp, FFmpeg), ktorých si sama stiahla, a jej súbory zatiaľ nie sú digitálne podpísané. Over inštalačku: jej súčet SHA-256 porovnaj so `SHA256SUMS.txt` vo vydaní a skontroluj ju na [virustotal.com](https://www.virustotal.com). Falošný poplach nahlás výrobcovi antivírusu a Kometu pridaj medzi dôveryhodné aplikácie. Kometa sa správa čo najopatrnejšie: cookies prehliadača číta, len keď stránka žiada prihlásenie, archívy rozbaľuje vlastným kódom a schránku číta len po zmene.
 

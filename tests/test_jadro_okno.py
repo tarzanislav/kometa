@@ -2908,6 +2908,240 @@ def hudobne_cd_priebeh(o: Okno):
         b.close()
 
 
+def napalovanie(out: Path):
+    """Napaľovanie cez falošnú napaľovačku: dátový disk (ISO 9660 + Joliet), uloženie obrazu, hotový
+    obraz, zvukové CD s vyrovnanou hlasitosťou a medzerami, mazanie, zrušenie a chyby."""
+    print("Napaľovanie (falošné napaľovačky)")
+    if not FF or not FP:
+        print("  FFmpeg nie je nainštalovaný – preskakujem")
+        return
+    d = D / "nap"
+    zdroj = d / "zdroj"
+    (zdroj / "Fotky z leta" / "Žilina").mkdir(parents=True)
+    (zdroj / "Fotky z leta" / "čítaj ma.txt").write_text("Ahoj, disk!", encoding="utf-8")
+    (zdroj / "Fotky z leta" / "Žilina" / "ťava.bin").write_bytes(bytes(range(256)) * 40)
+    (zdroj / "dlhé meno súboru, ktoré má oveľa viac ako šesťdesiatštyri znakov – disk ho skráti.txt").write_text("x")
+    vystup = d / "napalene"
+    konf = d / "nap.json"
+    konf.write_text(json.dumps({"vystup": str(vystup), "mechaniky": [
+        {"druh": "CD-R", "stav": "prazdny", "sektorov": 360000, "pomaly_ms": 10},
+        {"druh": "DVD+RW", "stav": "data", "sektorov": 2295104},
+        {"stav": "ziadny"},
+        {"druh": "CD-R", "stav": "data", "sektorov": 360000},
+        {"druh": "DVD-R", "stav": "prazdny", "sektorov": 2298496, "chyba_pri": 0.5, "pomaly_ms": 10},
+        {"druh": "CD-RW", "stav": "data", "sektorov": 360000, "pomaly_ms": 150},
+        {"nazov": "Napaľovačka do okna", "druh": "CD-R", "stav": "prazdny", "sektorov": 360000, "pomaly_ms": 20},
+    ]}), encoding="utf-8")
+    vyber = d / "vyber.txt"
+    vyber.write_text("", encoding="utf-8")
+    # skladby rôznej hlasitosti a formátu: tichá MP3, hlasný FLAC 48 kHz mono, WAV
+    skladby = []
+    for i, (fmt, hl, args) in enumerate([("mp3", 0.5, []), ("flac", 6.0, ["-ar", "48000", "-ac", "1"]),
+                                         ("wav", 2.0, [])]):
+        f = d / f"skladba{i + 1}.{fmt}"
+        subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        f"sine=frequency={330 + 110 * i}:duration={6 + i}", "-af", f"volume={hl}",
+                        "-metadata", f"title=Skladba č. {i + 1}", "-metadata", "artist=Zlatá Kométa",
+                        "-metadata", "album=Skúška", *args, str(f)], check=True)
+        skladby.append(f)
+    konverzie = d / "konverzie"
+    o = Okno(D / "cfg-nap", KOMETA_FFMPEG=FF, KOMETA_SKUSKA_NAPALOVANIE=str(konf), KOMETA_SKUSKA_VYBER=str(vyber),
+             XDG_DATA_HOME=str(D / "xdg-nap"))
+
+    def koniec(sekund=120):
+        return o.cakaj(lambda s: (s.get("napalovanie") or {}).get("uloha") and s["napalovanie"]["uloha"]["stav"]
+                       != "bezi", sekund)["napalovanie"]["uloha"]
+
+    try:
+        o.data("ulozit_nastavenia", {"outdir": str(out), "konverzia_priecinok": str(konverzie)})
+        i = o.data("nap_info")
+        skontroluj("napaľovanie: informácie (systém, skúšobné mimo Windows, nič nechýba)",
+                   i["system"] in ("windows", "macos", "linux") and i["nastroj"] is None and i["ffmpeg"]
+                   and i["skusobne"] == (os.name != "nt"), i)
+        m = o.data("nap_mechaniky")["mechaniky"]
+        skontroluj("napaľovanie: napaľovačky a disky v nich",
+                   [x["medium"]["stav"] for x in m] == ["prazdny", "data", "ziadny", "data", "prazdny", "data", "prazdny"]
+                   and m[0]["medium"]["text"] == "Prázdne CD-R · 80 min · 737 MB"
+                   and "prepíše" in m[1]["medium"]["text"] and "vymaže" in m[5]["medium"]["text"]
+                   and "vlož prázdny" in m[3]["medium"]["text"] and m[6]["nazov"] == "Napaľovačka do okna",
+                   [x["medium"]["text"] for x in m])
+        # dátový disk
+        cesty = [str(zdroj / "Fotky z leta"), str(zdroj / next(x.name for x in zdroj.iterdir() if x.is_file()))]
+        p = o.data("nap_data_plan", cesty, "Leto 2026")
+        skontroluj("dátový disk: plán – súbory, priečinky, skrátené dlhé meno",
+                   p["suborov"] == 3 and p["priecinkov"] == 2 and not p["chyby"]
+                   and any("dlhšie ako 64" in u for u in p["upozornenia"]) and p["bajtov"] % 2048 == 0, p)
+        r = o.volaj("nap_spustit", "data", "skuska-nap:1", {"cesty": cesty, "nazov": "Leto 2026"}, {"vysunut": False})
+        skontroluj("dátový disk: DVD+RW s dátami sa bez potvrdenia neprepíše",
+                   r["ok"] and "potvrď" in koniec()["text"], r)
+        o.data("nap_vycistit")
+        o.data("nap_spustit", "data", "skuska-nap:1", {"cesty": cesty, "nazov": "Leto 2026"},
+               {"vysunut": False, "vymazat": True})
+        u = koniec()
+        obraz = vystup / "disk-1.iso"
+        skontroluj("dátový disk: napálený a overený", u["stav"] == "hotovo" and "overený" in u["text"]
+                   and obraz.is_file() and obraz.stat().st_size >= p["bajtov"], u)
+        tar = next((t for t in ("bsdtar", "tar") if shutil.which(t) and "bsdtar" in subprocess.run(
+            [t, "--version"], capture_output=True, text=True).stdout), None)
+        if tar and obraz.is_file():
+            von = d / "von"
+            von.mkdir()
+            env = dict(os.environ, LC_ALL="C.UTF-8" if sys.platform.startswith("linux") else "en_US.UTF-8")
+            subprocess.run([tar, "-xf", str(obraz), "-C", str(von)], check=False, env=env)
+            dlhe = [x.name for x in von.iterdir() if x.is_file()]
+            skontroluj("dátový disk: obsah prečítaný nezávisle (bsdtar) – mená s diakritikou a obsah sedia",
+                       (von / "Fotky z leta" / "čítaj ma.txt").read_text(encoding="utf-8") == "Ahoj, disk!"
+                       and (von / "Fotky z leta" / "Žilina" / "ťava.bin").read_bytes() == bytes(range(256)) * 40
+                       and len(dlhe) == 1 and len(dlhe[0]) <= 64 and dlhe[0].endswith(".txt"),
+                       sorted(str(x.relative_to(von)) for x in von.rglob("*")))
+        # len uložiť obraz
+        o.data("nap_vycistit")
+        o.data("nap_spustit", "iso", "", {"cesty": cesty, "nazov": "Leto 2026"}, {})
+        u = koniec()
+        skontroluj("obraz ISO: uložený do priečinka konverzií", u["stav"] == "hotovo" and u["vysledok"]
+                   and Path(u["vysledok"]).parent == konverzie and Path(u["vysledok"]).stat().st_size == p["bajtov"], u)
+        # hotový obraz: mechanika zlyhá v polovici zápisu
+        oi = o.data("nap_obraz_info", u["vysledok"])
+        skontroluj("obraz ISO: rozpoznaný a zmeraný", oi["bajtov"] == p["bajtov"], oi)
+        r = o.volaj("nap_obraz_info", str(skladby[2]))
+        skontroluj("obraz ISO: iný súbor sa odmietne", not r["ok"] and "nie je obraz" in r["chyba"], r)
+        o.data("nap_vycistit")
+        o.data("nap_spustit", "obraz", "skuska-nap:4", {"cesta": u["vysledok"]}, {"vysunut": False})
+        u = koniec()
+        skontroluj("obraz ISO: chyba mechaniky pri zápise sa povie zrozumiteľne",
+                   u["stav"] == "chyba" and "chybu zápisu" in u["text"], u)
+        # chyby pred začiatkom
+        for mech, druh, data, ocak, co in [
+            ("skuska-nap:2", "obraz", {"cesta": str(obraz)}, "nie je disk", "prázdna mechanika"),
+            ("skuska-nap:3", "data", {"cesty": cesty}, "už je napálené", "uzavretý CD-R"),
+            ("skuska-nap:1", "zvuk", {"skladby": [{"cesta": str(skladby[0])}]}, "len na CD-R", "zvuk na DVD"),
+        ]:
+            o.data("nap_vycistit")
+            r = o.volaj("nap_spustit", druh, mech, data, {"vysunut": False})
+            u = koniec(60) if r["ok"] else {"text": r["chyba"], "stav": "chyba"}
+            skontroluj(f"napaľovanie: {co} – zrozumiteľná chyba", u["stav"] == "chyba" and ocak in u["text"], u)
+        # zvukové CD
+        o.data("nap_vycistit")
+        o.data("nap_spustit", "zvuk", "skuska-nap:0", {
+            "skladby": [{"cesta": str(f), "nazov": f"Skladba {i + 1}", "interpret": "Zlatá Kométa"}
+                        for i, f in enumerate(skladby)],
+            "album": {"album": "Skúška", "interpret": "Zlatá Kométa"}},
+            {"hlasitost": "rovnako", "ciel": -14, "medzery": True, "cdtext": True})
+        s = o.cakaj(lambda s: (s["napalovanie"]["uloha"] or {}).get("faza") == "pripravuje", 30)
+        skontroluj("zvukové CD: skladby sa pripravujú cez konverziu zvuku, v jej karte sa neukážu",
+                   not s["zvuk"]["ulohy"], s["zvuk"]["ulohy"])
+        u = koniec(240)
+        cue = vystup / "cd-0" / "cd.cue"
+        skontroluj("zvukové CD: napálené (Disc-At-Once) a overené", u["stav"] == "hotovo" and "3 skladby" in u["text"]
+                   and "overené" in u["text"] and cue.is_file(), u)
+        if cue.is_file():
+            t = cue.read_text(encoding="utf-8")
+            zac = [int(m) * 4500 + int(s_) * 75 + int(f) for m, s_, f in re.findall(r"INDEX 01 (\d\d):(\d\d):(\d\d)", t)]
+            binar = (vystup / "cd-0" / "cd.bin").read_bytes()
+            dlzky = [b - a for a, b in zip(zac, zac[1:] + [len(binar) // 2352])]
+            skontroluj("zvukové CD: 2 s medzery, skladby celé (6, 7, 8 s + medzera), BIN po sektoroch",
+                       zac[0] == 0 and t.count("INDEX 00") == 2 and len(binar) % 2352 == 0
+                       and [round(x / 75) for x in dlzky] == [8, 9, 8], (zac, dlzky, t))
+            skontroluj("zvukové CD: CD-Text v CUE bez diakritiky", 'TITLE "Skuska"' in t
+                       and 'PERFORMER "Zlata Kometa"' in t and 'TITLE "Skladba 2"' in t, t)
+            hlas = []
+            for a, b in zip(zac, zac[1:] + [len(binar) // 2352]):
+                kus = d / "kus.raw"
+                kus.write_bytes(binar[a * 2352:(b - (150 if b != len(binar) // 2352 else 0)) * 2352])
+                r = subprocess.run([FF, "-hide_banner", "-nostats", "-f", "s16le", "-ar", "44100", "-ac", "2", "-i",
+                                    str(kus), "-af", "ebur128", "-f", "null", "-"], capture_output=True, text=True)
+                v = re.findall(r"I:\s+(-?[\d.]+) LUFS", r.stderr)
+                hlas.append(float(v[-1]) if v else None)
+            skontroluj("zvukové CD: všetky skladby rovnako hlasné (−14 LUFS)",
+                       all(x is not None and abs(x + 14) < 1.0 for x in hlas), hlas)
+        m = o.data("nap_mechaniky")["mechaniky"]
+        skontroluj("zvukové CD: po napálení sa disk vysunul, dočasné súbory zmazané",
+                   m[0]["medium"]["stav"] == "ziadny" and not list(Path(tempfile.gettempdir()).glob("kometa-napalovanie-*")),
+                   m[0])
+        # zrušenie a mazanie
+        o.data("nap_vycistit")
+        o.data("nap_spustit", "data", "skuska-nap:5", {"cesty": cesty}, {"vysunut": False, "vymazat": True})
+        o.cakaj(lambda s: (s["napalovanie"]["uloha"] or {}).get("faza") == "napaluje", 30)
+        o.data("nap_zrusit")
+        u = koniec(30)
+        skontroluj("napaľovanie: zrušenie uprostred zápisu", u["stav"] == "zrusene" and u["text"] == "Zrušené", u)
+        o.data("nap_vycistit")
+        o.data("nap_spustit", "mazanie", "skuska-nap:5", {"uplne": False}, {"vysunut": False})
+        u = koniec(30)
+        m = o.data("nap_mechaniky")["mechaniky"]
+        skontroluj("napaľovanie: vymazanie CD-RW", u["stav"] == "hotovo" and m[5]["medium"]["stav"] == "prazdny", u)
+        o.data("nap_vycistit")
+        napalovanie_rozhranie(o, vyber, skladby, zdroj)
+    finally:
+        o.zatvor()
+
+
+def napalovanie_rozhranie(o: Okno, vyber: Path, skladby: list, zdroj: Path):
+    """Karta Napaľovanie: napaľovačka a disk, skladby, kapacita, voľby (okno ostane na mieste)
+    a napálenie s priebehom, ktorý na konci len zozelenie."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return
+    snimky = Path(os.environ.get("KOMETA_SNIMKY", D))
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        s = b.new_page(viewport={"width": 1240, "height": 820})
+        chyby = []
+        s.on("pageerror", lambda e: chyby.append(str(e)))
+        s.on("console", lambda m: chyby.append(m.text) if m.type == "error" else None)
+        s.goto(o.url)
+        s.get_by_role("button", name="Napaľovanie").first.click()
+        s.get_by_role("heading", name="Napaľovanie", exact=True).wait_for(timeout=10000)
+        s.get_by_label("Napaľovačka", exact=True).select_option(label="Napaľovačka do okna")
+        s.get_by_text("Prázdne CD-R · 80 min").wait_for(timeout=10000)
+        s.get_by_role("radio", name="Zvukové CD").click()
+        vyber.write_text("\n".join(str(x) for x in skladby), encoding="utf-8")
+        s.get_by_role("button", name="Pridať skladby…").click()
+        s.get_by_label("Názov skladby 3").wait_for(timeout=20000)
+        skontroluj("rozhranie napaľovania: skladby so značkami, dĺžka CD, odporúčané voľby",
+                   s.get_by_label("Názov skladby 1").input_value() == "Skladba č. 1"
+                   and "z 80:00" in s.locator(".miesto").inner_text()
+                   and s.locator("section", has=s.locator("#nap-zvuk")).locator("select").first.input_value() == "album"
+                   and s.locator("input[name=medzery]").first.is_checked()
+                   and s.get_by_role("button", name="Napáliť CD").is_enabled(),
+                   s.locator(".miesto").inner_text())
+        s.get_by_label("Skladba 3 vyššie").click()
+        skontroluj("rozhranie napaľovania: poradie skladieb sa dá zmeniť",
+                   s.get_by_label("Názov skladby 2").input_value() == "Skladba č. 3")
+        (snimky / "napalovanie-zvuk.png").write_bytes(s.screenshot(full_page=True))
+        problemy = prepni_vsetky_volby(s, "Napaľovanie – zvukové CD")
+        s.get_by_role("radio", name="Dátový disk").click()
+        vyber.write_text(str(zdroj / "Fotky z leta"), encoding="utf-8")
+        s.get_by_role("button", name="Pridať priečinok…").click()
+        s.get_by_text(re.compile(r"2\ssúbory · 2\spriečinky")).wait_for(timeout=20000)
+        (snimky / "napalovanie-data.png").write_bytes(s.screenshot(full_page=True))
+        problemy += prepni_vsetky_volby(s, "Napaľovanie – dátový disk")
+        s.get_by_role("radio", name="Obraz ISO").click()
+        problemy += prepni_vsetky_volby(s, "Napaľovanie – obraz")
+        skontroluj("rozhranie napaľovania: všetky voľby – okno ostane na mieste", not problemy, problemy[:5])
+        s.get_by_role("radio", name="Zvukové CD").click()
+        s.get_by_label("Napaľovačka", exact=True).select_option(label="Napaľovačka do okna")
+        s.get_by_role("button", name="Napáliť CD").click()
+        s.get_by_role("heading", name="Napaľujem zvukové CD").wait_for(timeout=10000)
+        s.get_by_role("progressbar", name="Priebeh napaľovania").wait_for(timeout=5000)
+        time.sleep(0.8)
+        skontroluj("rozhranie napaľovania: po kliknutí na Napáliť sa ukáže priebeh hore v karte",
+                   s.get_by_role("progressbar", name="Priebeh napaľovania").is_visible()
+                   and s.get_by_role("heading", name="Napaľujem zvukové CD").evaluate(
+                       "e => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight }"))
+        (snimky / "napalovanie-priebeh.png").write_bytes(s.screenshot())
+        s.get_by_role("heading", name="Hotovo").wait_for(timeout=240000)
+        time.sleep(0.6)
+        blok = s.locator("section", has=s.locator("#nap-priebeh"))
+        skontroluj("rozhranie napaľovania: hotovo – napálené a overené, bez vyskakovania",
+                   "napálené zvukové CD" in blok.inner_text() and not s.locator(".toast", has_text="Hotovo").count(),
+                   blok.inner_text())
+        (snimky / "napalovanie-hotovo.png").write_bytes(s.screenshot())
+        skontroluj("rozhranie napaľovania bez chýb JavaScriptu", not chyby, chyby[:5])
+        b.close()
+
+
 # Celé okno sa nikdy neposúva – posúva sa len obsah karty (main). V 2.2.0 skrytý prepínač formátu
 # pretiekol celé okno a po kliknutí naň prehliadač posunul okno mimo obrazovky (biela plocha).
 OKNO_NA_MIESTE = """() => {
@@ -3031,6 +3265,7 @@ def main() -> int:
         konverzia_hlasitost(out)
         konverzia_zvuku(out)
         hudobne_cd(out)
+        napalovanie(out)
         if sys.platform.startswith("linux"):
             doinstalovanie()
             priecinky()
