@@ -45,9 +45,10 @@ impl Okno {
                 .into_iter()
                 .collect()
         } else {
-            let d = d
-                .set_title(v.nadpis_suborov)
-                .add_filter(v.filter, v.pripony);
+            let mut d = d.set_title(v.nadpis_suborov);
+            if !v.pripony.is_empty() {
+                d = d.add_filter(v.filter, v.pripony);
+            }
             if v.viac {
                 d.blocking_pick_files().unwrap_or_default()
             } else {
@@ -106,6 +107,11 @@ impl Prostredie for Okno {
 
     fn vyber_zvuk(&self, priecinky: bool, zaciatok: &str) -> Vec<String> {
         self.vyber_suborov(&prostredie::VYBER_ZVUKU, priecinky, zaciatok)
+    }
+
+    fn vyber_na_disk(&self, druh: &str, zaciatok: &str) -> Vec<String> {
+        let (v, priecinky) = prostredie::vyber_napalovania(druh);
+        self.vyber_suborov(v, priecinky, zaciatok)
     }
 
     fn vyber_obrazok(&self, zaciatok: &str) -> String {

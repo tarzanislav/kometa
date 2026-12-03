@@ -14,6 +14,7 @@ pub mod jazyky;
 pub mod konverzia;
 pub mod kurzy;
 pub mod musicbrainz;
+pub mod napalovanie;
 pub mod nastavenia;
 pub mod nastroje;
 pub mod nazvy;
@@ -115,6 +116,15 @@ pub const METODY: &[&str] = &[
     "cd_vycistit",
     "cd_vysunut",
     "cd_pridat_do_musicbrainz",
+    "nap_info",
+    "nap_mechaniky",
+    "nap_vybrat",
+    "nap_data_plan",
+    "nap_obraz_info",
+    "nap_spustit",
+    "nap_zrusit",
+    "nap_vycistit",
+    "nap_vysunut",
     "subory_na_zmazanie",
     "zmazat_subory",
     "pozastavit_vsetko",
@@ -180,6 +190,8 @@ pub struct Vnutro {
     pub zvuk: Mutex<zvuk::KonverzieZvuku>,
     /// hudobné CD: čítanie a uloženie
     pub cd: Mutex<cd::StavCd>,
+    /// napaľovanie diskov
+    pub napalovanie: Mutex<napalovanie::StavNapalovania>,
     /// karta, ktorú má okno ukázať (po kliknutí na oznámenie) – okno si ju vezme pri ďalšom stave
     ukaz_stranku: Mutex<Option<String>>,
     rt: tokio::runtime::Handle,
@@ -316,6 +328,7 @@ impl Sluzba {
             konverzia: Mutex::new(Default::default()),
             zvuk: Mutex::new(Default::default()),
             cd: Mutex::new(Default::default()),
+            napalovanie: Mutex::new(Default::default()),
             ukaz_stranku: Mutex::new(None),
             z_prehliadaca: Mutex::new(Default::default()),
             aktualizacia: Mutex::new(aktualizacie::StavAktualizacie::default()),
@@ -845,7 +858,8 @@ impl Sluzba {
                 })
             }
             "cd_mechaniky" => {
-                if v.cd.lock().unwrap().cita() {
+                // počas napaľovania sa mechaniky neotvárajú
+                if v.cd.lock().unwrap().cita() || v.napalovanie.lock().unwrap().bezi() {
                     json!({"mechaniky": v.cd.lock().unwrap().mechaniky, "cita": true})
                 } else {
                     let m = tokio::task::spawn_blocking(cd::mechaniky).await.unwrap_or_default();
@@ -863,6 +877,9 @@ impl Sluzba {
                 }
             }
             "cd_spustit" => {
+                if v.napalovanie.lock().unwrap().bezi() {
+                    return Err(chyba("Práve sa napaľuje – počkaj, kým napaľovanie skončí."));
+                }
                 let volby: zvuk::VolbyZvuku = arg::<Option<zvuk::VolbyZvuku>>(a, 3)?.unwrap_or_default();
                 cd::spusti(
                     v,
@@ -887,6 +904,95 @@ impl Sluzba {
             "cd_vysunut" => {
                 let c = arg::<String>(a, 0)?;
                 json!(tokio::task::spawn_blocking(move || cd::vysun(&c)).await.unwrap_or(false))
+            }
+            "nap_info" => json!({
+                "system": if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" },
+                "skusobne": !cfg!(windows),
+                "nastroj": napalovanie::chyba_nastroja(),
+                "ffmpeg": v.nastroje.ffmpeg().is_some(),
+                "ffmpeg_doinstalovatelny": nastroje::ffmpeg_doinstalovatelny(),
+                "priecinok": v.priecinok_konverzie(),
+            }),
+            "nap_mechaniky" => {
+                let bezi = v.napalovanie.lock().unwrap().bezi();
+                match self.blokujuco(napalovanie::mechaniky).await {
+                    Ok(m) => json!({"mechaniky": m, "chyba": null, "bezi": bezi}),
+                    Err(e) => json!({"mechaniky": [], "chyba": e, "bezi": bezi}),
+                }
+            }
+            "nap_vybrat" => {
+                let druh = arg::<String>(a, 0)?;
+                let start = v.priecinok_vystupu();
+                json!(self.blokujuco(move |v| v.prostredie.vyber_na_disk(&druh, &start)).await)
+            }
+            "nap_data_plan" => {
+                let cesty: Vec<PathBuf> = arg::<Vec<String>>(a, 0)?.into_iter().map(PathBuf::from).collect();
+                let nazov = arg::<String>(a, 1)?;
+                tokio::task::spawn_blocking(move || napalovanie::plan_dat(&cesty, &nazov))
+                    .await
+                    .map_err(|e| chyba(e.to_string()))?
+            }
+            "nap_obraz_info" => {
+                let c = PathBuf::from(arg::<String>(a, 0)?);
+                let sektorov = napalovanie::iso::over_obraz(&c).map_err(chyba)?;
+                json!({"sektorov": sektorov, "bajtov": sektorov * napalovanie::iso::SEKTOR})
+            }
+            "nap_spustit" => {
+                let druh = arg::<String>(a, 0)?;
+                let mechanika = arg::<String>(a, 1)?;
+                let d = a.get(2).cloned().unwrap_or(Value::Null);
+                let volby: napalovanie::VolbyOkna = arg::<Option<napalovanie::VolbyOkna>>(a, 3)?.unwrap_or_default();
+                let cesty = || -> Vec<PathBuf> {
+                    d.get("cesty")
+                        .and_then(|x| serde_json::from_value::<Vec<String>>(x.clone()).ok())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(PathBuf::from)
+                        .collect()
+                };
+                let text = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                let zadanie = match druh.as_str() {
+                    "zvuk" => napalovanie::Zadanie::Zvuk {
+                        skladby: d
+                            .get("skladby")
+                            .and_then(|x| serde_json::from_value(x.clone()).ok())
+                            .unwrap_or_default(),
+                        album: d
+                            .get("album")
+                            .and_then(|x| serde_json::from_value(x.clone()).ok())
+                            .unwrap_or_default(),
+                    },
+                    "data" => napalovanie::Zadanie::Data { cesty: cesty(), nazov: text("nazov") },
+                    "iso" => napalovanie::Zadanie::UlozitIso {
+                        cesty: cesty(),
+                        nazov: text("nazov"),
+                        priecinok: v.priecinok_konverzie(),
+                    },
+                    "obraz" => napalovanie::Zadanie::Obraz { cesta: PathBuf::from(text("cesta")) },
+                    "mazanie" => napalovanie::Zadanie::Mazanie {
+                        uplne: d.get("uplne").and_then(Value::as_bool).unwrap_or(false),
+                    },
+                    _ => return Err(chyba("Neznáma úloha napaľovania.")),
+                };
+                napalovanie::spusti(v, mechanika, zadanie, volby).map_err(chyba)?;
+                Value::Null
+            }
+            "nap_zrusit" => {
+                napalovanie::zrus(v);
+                Value::Null
+            }
+            "nap_vycistit" => {
+                napalovanie::vycisti(v);
+                Value::Null
+            }
+            "nap_vysunut" => {
+                if v.napalovanie.lock().unwrap().bezi() {
+                    return Err(chyba("Počas napaľovania sa disk vysunúť nedá."));
+                }
+                let c = arg::<String>(a, 0)?;
+                json!(tokio::task::spawn_blocking(move || napalovanie::zapisovac().vysun(&c))
+                    .await
+                    .unwrap_or(false))
             }
             "cd_pridat_do_musicbrainz" => {
                 let odkaz = arg::<String>(a, 0)?;
@@ -1207,6 +1313,7 @@ impl Sluzba {
                 "strazca": self.v.prostredie.sleduje_schranku(),
                 "kurzy": self.v.prostredie.ma_prehliadac(),
                 "ffmpeg_volitelny": true,
+                "napalovanie": true,
             },
         })
     }
@@ -1242,6 +1349,7 @@ impl Sluzba {
             "konverzia": self.v.konverzia.lock().unwrap().pre_okno(),
             "zvuk": self.v.zvuk.lock().unwrap().pre_okno(),
             "cd": self.v.cd.lock().unwrap().pre_okno(),
+            "napalovanie": self.v.napalovanie.lock().unwrap().pre_okno(),
             "graf": graf,
             "jazyky": self.v.jazyky.stav(),
             "ucty": self.v.ucty.stav(),

@@ -357,6 +357,7 @@ export interface Stav {
   zvuk?: { ulohy: UlohaZvuku[] }
   /** hudobné CD: čítanie a uloženie */
   cd?: { citanie: CitanieCd | null }
+  napalovanie?: { uloha: UlohaNapalovania | null }
   graf: number[]
   jazyky: StavJazykov
   ucty: Record<string, StavUctu>
@@ -432,6 +433,8 @@ export interface Funkcie {
   strazca?: boolean
   /** prehliadač na kurzy (len aplikácia) */
   kurzy?: boolean
+  /** napaľovanie diskov */
+  napalovanie?: boolean
 }
 
 export interface StavNastrojov {
@@ -575,4 +578,50 @@ export interface CitanieCd {
   podiel: number
   rychlost: number | null
   text: string
+}
+
+/** Disk v napaľovačke. */
+export interface MediumNapalovania {
+  stav: 'prazdny' | 'data' | 'ziadny' | 'nepodporovany' | 'chyba'
+  druh: string
+  cd: boolean
+  prepisovatelny: boolean
+  /** prepíše sa bez mazania (DVD+RW, DVD-RAM) */
+  bez_mazania: boolean
+  /** sektorov prázdneho disku */
+  kapacita: number
+  volne: number
+  text: string
+}
+
+export interface Napalovacka {
+  cesta: string
+  nazov: string
+  medium: MediumNapalovania
+}
+
+/** Napaľovanie (aj uloženie obrazu, vymazanie). */
+export interface UlohaNapalovania {
+  druh: 'zvuk' | 'data' | 'obraz' | 'iso' | 'mazanie'
+  mechanika: string
+  nazov_mechaniky: string
+  stav: 'bezi' | 'hotovo' | 'chyba' | 'zrusene'
+  faza: '' | 'pripravuje' | 'vytvara' | 'maze' | 'napaluje' | 'uzatvara' | 'overuje'
+  podiel: number
+  podiel_fazy: number
+  rychlost: number | null
+  text: string
+  popis: string
+  vysledok: string | null
+  skladby: [number, number] | null
+}
+
+/** Plán dátového disku. */
+export interface PlanDisku {
+  sektorov: number
+  bajtov: number
+  suborov: number
+  priecinkov: number
+  upozornenia: string[]
+  chyby: string[]
 }

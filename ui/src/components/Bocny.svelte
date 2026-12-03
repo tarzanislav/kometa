@@ -21,6 +21,7 @@
         { id: 'konverzia', text: 'Konverzia videa', ikona: 'konverzia' },
         { id: 'zvuk', text: 'Konverzia zvuku', ikona: 'hudba' },
         { id: 'cd', text: 'Hudobné CD', ikona: 'cd' },
+        { id: 'napalovanie', text: 'Napaľovanie', ikona: 'napalit' },
         { id: 'ucty', text: 'Účty', ikona: 'ucty' },
         { id: 'nastavenia', text: 'Nastavenia', ikona: 'nastavenia' },
       ] as ({ id: Stranka; text: string; ikona: MenoIkony } | false | undefined)[]
@@ -28,6 +29,7 @@
   )
   const zachytenych = $derived(app.stav?.zachytene?.length ?? 0)
   const cdCita = $derived(['cita', 'konvertuje'].includes(app.stav?.cd?.citanie?.stav ?? ''))
+  const napaluje = $derived(app.stav?.napalovanie?.uloha?.stav === 'bezi')
   const zvukBezi = $derived(app.stav?.zvuk?.ulohy.filter((u) => u.stav === 'caka' || u.stav === 'bezi').length ?? 0)
 
   const rezimy: { id: 'auto' | 'den' | 'noc'; text: string; ikona: MenoIkony }[] = [
@@ -77,6 +79,9 @@
           {/if}
           {#if p.id === 'cd' && cdCita}
             <span class="bodka" title="Číta sa CD"></span>
+          {/if}
+          {#if p.id === 'napalovanie' && napaluje}
+            <span class="bodka" title="Napaľuje sa"></span>
           {/if}
           {#if p.id === 'jazyky' && app.stav?.jazyky.busy}
             <span class="bodka" title="Sťahujú sa jazyky"></span>

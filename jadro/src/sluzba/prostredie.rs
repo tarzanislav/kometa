@@ -25,6 +25,12 @@ pub trait Prostredie: Send + Sync {
     fn vyber_zvuk(&self, priecinky: bool, zaciatok: &str) -> Vec<String> {
         vyber_suborov(&VYBER_ZVUKU, priecinky, zaciatok, "KOMETA_SKUSKA_VYBER")
     }
+    /// Výber pre napaľovanie: `druh` „subory“, „priecinok“ (súbory a priečinky na dátový disk),
+    /// „obraz“ (obraz ISO), „zvuk“, „zvuk_priecinok“ (skladby na zvukové CD).
+    fn vyber_na_disk(&self, druh: &str, zaciatok: &str) -> Vec<String> {
+        let (v, priecinky) = vyber_napalovania(druh);
+        vyber_suborov(v, priecinky, zaciatok, "KOMETA_SKUSKA_VYBER")
+    }
     /// Výber obrázka obalu (JPEG, PNG). Prázdny reťazec = zrušené.
     fn vyber_obrazok(&self, zaciatok: &str) -> String {
         vyber_obrazok(zaciatok)
@@ -446,6 +452,44 @@ pub const VYBER_ZVUKU: Vyber<'static> = Vyber {
     viac: true,
 };
 
+/// Výber súborov a priečinkov na dátový disk.
+pub const VYBER_NA_DISK: Vyber<'static> = Vyber {
+    nadpis_suborov: "Súbory na disk",
+    nadpis_priecinka: "Priečinok na disk",
+    filter: "",
+    pripony: &[],
+    viac: true,
+};
+
+/// Výber obrazu ISO na napálenie.
+pub const VYBER_OBRAZU: Vyber<'static> = Vyber {
+    nadpis_suborov: "Obraz disku ISO na napálenie",
+    nadpis_priecinka: "Obraz disku ISO na napálenie",
+    filter: "Obraz disku ISO",
+    pripony: &["iso"],
+    viac: false,
+};
+
+/// Výber skladieb na zvukové CD.
+pub const VYBER_SKLADIEB: Vyber<'static> = Vyber {
+    nadpis_suborov: "Skladby na zvukové CD",
+    nadpis_priecinka: "Priečinok so skladbami na zvukové CD",
+    filter: "Zvuk",
+    pripony: &super::zvuk::PRIPONY,
+    viac: true,
+};
+
+/// Výber pre napaľovanie podľa druhu: (výber, priečinky).
+pub fn vyber_napalovania(druh: &str) -> (&'static Vyber<'static>, bool) {
+    match druh {
+        "priecinok" => (&VYBER_NA_DISK, true),
+        "obraz" => (&VYBER_OBRAZU, false),
+        "zvuk" => (&VYBER_SKLADIEB, false),
+        "zvuk_priecinok" => (&VYBER_SKLADIEB, true),
+        _ => (&VYBER_NA_DISK, false),
+    }
+}
+
 /// Výber obrázka obalu.
 pub const VYBER_OBALU: Vyber<'static> = Vyber {
     nadpis_suborov: "Obrázok obalu",
@@ -493,15 +537,19 @@ pub fn vyber_suborov(v: &Vyber, priecinky: bool, zaciatok: &str, skuska_env: &st
             )
         } else {
             let maska: Vec<String> = v.pripony.iter().map(|p| format!("*.{p}")).collect();
+            let filter = if maska.is_empty() {
+                "Všetky súbory (*.*)|*.*".to_string()
+            } else {
+                format!("{}|{}|Všetky súbory (*.*)|*.*", v.filter, maska.join(";"))
+            };
             format!(
                 "Add-Type -AssemblyName System.Windows.Forms;$d=New-Object System.Windows.Forms.OpenFileDialog;\
                  $d.Multiselect=${};$d.Title='{}';\
-                 $d.Filter='{}|{}|Všetky súbory (*.*)|*.*';\
+                 $d.Filter='{}';\
                  $d.InitialDirectory={};if($d.ShowDialog() -eq 'OK'){{$d.FileNames -join \"`n\"}}",
                 if v.viac { "true" } else { "false" },
                 v.nadpis_suborov,
-                v.filter,
-                maska.join(";"),
+                filter,
                 ps_retazec(zaciatok)
             )
         };
@@ -552,7 +600,10 @@ pub fn vyber_suborov(v: &Vyber, priecinky: bool, zaciatok: &str, skuska_env: &st
             }
             let nadpis = format!("--title={}", v.nadpis_suborov);
             let meno = format!("--filename={z}");
-            a.extend([nadpis.as_str(), meno.as_str(), filter.as_str()]);
+            a.extend([nadpis.as_str(), meno.as_str()]);
+            if !maska.is_empty() {
+                a.push(filter.as_str());
+            }
             spusti("zenity", &a).or_else(|| {
                 let mut k = vec!["--getopenfilename", zaciatok];
                 if v.viac {
