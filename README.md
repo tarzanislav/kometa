@@ -110,7 +110,7 @@ Každú z týchto vecí vypneš v *Nastaveniach* (časť *Do stiahnutého videa 
 
 Kometa sa po spustení a potom raz za 12 hodín pozrie na [vydania na GitHube](https://github.com/tarzanislav/kometa/releases). Novú verziu stiahne a overí súčtom SHA-256 zo zoznamu `SHA256SUMS.txt` (aj odtlačkom, ktorý o súbore uvádza GitHub) – neoverený súbor nikdy nespustí. V okne sa objaví pás **Nová verzia … je stiahnutá a overená** s tlačidlom **Nainštalovať teraz**; ak ju nenainštaluješ, nainštaluje sa sama pri ďalšom spustení (len raz – keď sa inštalácia nedokončí, neskúša sa dookola a okno to povie).
 
-- **Windows:** inštalátor beží viditeľne s ukazovateľom priebehu, bez otázok, a potom sa Kometa spustí znova.
+- **Windows:** Kometa sa zatvorí (sťahovania uloží, konverzie a čítanie CD zastaví), inštalátor počká na jej úplné zatvorenie, beží viditeľne s ukazovateľom priebehu, bez otázok, a potom sa Kometa spustí znova. Počas napaľovania disku sa aktualizácia nespustí.
 - **Linux:** AppImage sa vymení na mieste; balík DEB si vypýta heslo správcu.
 - **macOS:** aplikácia sa vymení z obrazu DMG.
 - **Program bez okna (noGUI)** sa vymení, nová verzia platí od ďalšieho spustenia.

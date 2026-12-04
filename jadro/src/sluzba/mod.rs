@@ -447,8 +447,17 @@ impl Sluzba {
     }
 
     pub async fn zatvor(&self) {
+        let v = &self.v;
+        // konverzie a čítanie CD: zrušiť, aby ich FFmpeg po zatvorení nebežal ďalej (vo Windows
+        // by prežil Kometu) a rozpracované súbory sa upratali; napaľovanie sa nepreruší
+        // (aktualizácia sa počas neho nespustí – aktualizacie::prekazka_instalacie)
+        konverzia::zastav_vsetko(v);
+        zvuk::zastav_vsetko(v);
+        if v.cd.lock().unwrap().cita() {
+            cd::zrus(v);
+        }
         let (ulohy, bezalo) = {
-            let mut f = self.v.fronta.lock().unwrap();
+            let mut f = v.fronta.lock().unwrap();
             f.zatvara = true;
             let bezalo: Vec<String> = f
                 .polozky
@@ -466,11 +475,20 @@ impl Sluzba {
                 .collect();
             (ulohy, bezalo)
         };
-        for u in ulohy {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(8), u).await;
+        // sťahovania sa zastavujú naraz (nie každé zvlášť po 8 s) – Kometa sa zatvorí rýchlo
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            futures_util::future::join_all(ulohy),
+        )
+        .await;
+        let koniec = Instant::now() + std::time::Duration::from_secs(5);
+        while (konverzia::pracuje(v) || zvuk::pracuje(v) || v.cd.lock().unwrap().cita())
+            && Instant::now() < koniec
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        let pokracovat = self.v.nastavenia.lock().unwrap().ano("autoresume", true);
-        let mut f = self.v.fronta.lock().unwrap();
+        let pokracovat = v.nastavenia.lock().unwrap().ano("autoresume", true);
+        let mut f = v.fronta.lock().unwrap();
         for id in bezalo {
             f.uprav(&id, |p| {
                 if matches!(p.stav, Stav::Pauza | Stav::Stahuje) {

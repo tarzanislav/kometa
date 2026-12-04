@@ -452,6 +452,18 @@ class Okno:
         return self.p.returncode
 
 
+def procesy_s_argumentom(argument: str) -> list:
+    """Bežiace procesy (Linux, /proc), ktoré majú v príkazovom riadku daný argument."""
+    najdene = []
+    for p in Path("/proc").glob("[0-9]*"):
+        try:
+            if argument.encode() in (p / "cmdline").read_bytes().split(b"\0"):
+                najdene.append(int(p.name))
+        except OSError:
+            pass
+    return najdene
+
+
 def polozka(s, url):
     return next((x for x in s["polozky"] if x["url"] == url), None)
 
@@ -1496,6 +1508,20 @@ def konverzia(out: Path):
         konverzia_rozhranie(o, d, konverzie)
     finally:
         o.zatvor()
+    # zatvorenie Komety (aj pred aktualizáciou) počas kódovania: FFmpeg skončí, nič rozpracované
+    o = Okno(D / "cfg-konverzia", KOMETA_FFMPEG=shutil.which("ffmpeg"), XDG_DATA_HOME=str(D / "xdg"))
+    try:
+        o.data("konverzia_spustit", [{"cesta": str(d / "dlhy.mkv"), "koren": str(d)}], {"profil": "hevc", "akceleracia": "procesor"})
+        o.cakaj(lambda s: any(u["nazov"] == "dlhy.mkv" and u["stav"] == "bezi" and u["podiel"] > 0
+                              for u in s["konverzia"]["ulohy"]), 60)
+    finally:
+        kod = o.zatvor()
+    time.sleep(0.5)
+    ffmpeg_bezi = procesy_s_argumentom(str(d / "dlhy.mkv"))
+    zvysky = [str(x) for k in (d, konverzie) if k.is_dir() for x in k.rglob("*")
+              if "kometa-konverzia" in x.name or ("dlhy" in x.name and x != d / "dlhy.mkv")]
+    skontroluj("konverzia: zatvorenie Komety počas kódovania zastaví FFmpeg a uprace rozpracované súbory",
+               not ffmpeg_bezi and not zvysky, (kod, ffmpeg_bezi, zvysky))
 
 
 def zmeraj_hlasitost(subor: Path, stopa: str = "a:0") -> dict:
@@ -2945,8 +2971,11 @@ def napalovanie(out: Path):
                         "-metadata", "album=Skúška", *args, str(f)], check=True)
         skladby.append(f)
     konverzie = d / "konverzie"
+    # aktualizácia len na skúšku (nič sa nespustí) – počas napaľovania sa nesmie nainštalovať
+    akt = D / "cfg-nap" / "aktualizacia"
     o = Okno(D / "cfg-nap", KOMETA_FFMPEG=FF, KOMETA_SKUSKA_NAPALOVANIE=str(konf), KOMETA_SKUSKA_VYBER=str(vyber),
-             XDG_DATA_HOME=str(D / "xdg-nap"))
+             XDG_DATA_HOME=str(D / "xdg-nap"), KOMETA_AKTUALIZACIE_ZAKLAD=BASE + "/aktualizacia/ziadna",
+             KOMETA_AKTUALIZACIE_SKUSKA="1", KOMETA_AKTUALIZACIE_BALIK="instalator")
 
     def koniec(sekund=120):
         return o.cakaj(lambda s: (s.get("napalovanie") or {}).get("uloha") and s["napalovanie"]["uloha"]["stav"]
@@ -3062,9 +3091,20 @@ def napalovanie(out: Path):
         o.data("nap_vycistit")
         o.data("nap_spustit", "data", "skuska-nap:5", {"cesty": cesty}, {"vysunut": False, "vymazat": True})
         o.cakaj(lambda s: (s["napalovanie"]["uloha"] or {}).get("faza") == "napaluje", 30)
+        akt.mkdir(parents=True, exist_ok=True)
+        instalator = b"MZ falosny instalator"
+        (akt / "Kometa-99.0.0-windows-x64-setup.exe").write_bytes(instalator)
+        (akt / "caka.json").write_text(json.dumps({
+            "verzia": "99.0.0", "subor": "Kometa-99.0.0-windows-x64-setup.exe",
+            "sha256": hashlib.sha256(instalator).hexdigest(), "pri_starte": False, "pokusy": 0}), encoding="utf-8")
+        r = o.volaj("aktualizacia_instaluj")
+        skontroluj("aktualizácia sa počas napaľovania nespustí (zatvorenie Komety by disk pokazilo)",
+                   not r["ok"] and "napaľuje disk" in r["chyba"] and not (akt / "spustene.txt").exists(), r)
         o.data("nap_zrusit")
         u = koniec(30)
         skontroluj("napaľovanie: zrušenie uprostred zápisu", u["stav"] == "zrusene" and u["text"] == "Zrušené", u)
+        r = o.volaj("aktualizacia_instaluj")
+        skontroluj("aktualizácia po skončení napaľovania sa spustí", r["ok"] and (akt / "spustene.txt").is_file(), r)
         o.data("nap_vycistit")
         o.data("nap_spustit", "mazanie", "skuska-nap:5", {"uplne": False}, {"vysunut": False})
         u = koniec(30)

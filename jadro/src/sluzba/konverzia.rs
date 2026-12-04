@@ -1489,6 +1489,26 @@ pub fn zrus(v: &Vnutro, ids: &[String]) {
     }
 }
 
+/// Pri zatváraní Komety: zruší bežiacu aj čakajúce konverzie (FFmpeg sa ukončí, rozpracované
+/// súbory sa upracú ako pri „Zrušiť“).
+pub fn zastav_vsetko(v: &Vnutro) {
+    let ids: Vec<String> = v
+        .konverzia
+        .lock()
+        .unwrap()
+        .ulohy
+        .iter()
+        .map(|u| u.id.clone())
+        .collect();
+    zrus(v, &ids);
+}
+
+/// Beží ešte konverzia (pracovník, ktorý spúšťa FFmpeg)?
+pub fn pracuje(v: &Vnutro) -> bool {
+    let k = v.konverzia.lock().unwrap();
+    k.pracovnik || k.bezi.is_some()
+}
+
 /// Odstráni zo zoznamu skončené úlohy (hotové, preskočené, chyby, zrušené).
 pub fn vycisti(v: &Vnutro) {
     v.konverzia
