@@ -582,6 +582,7 @@ async fn nativne(
                 heslo: p.heslo.clone(),
                 zo_skenu: true,
                 jazyky: None,
+                nazvy: None,
                 prihlasenie: p.prihlasenie,
                 setrne: p.setrne,
                 // lekcia kurzu s viacerými videami: v prehľade kurzu bude prvé
@@ -776,6 +777,7 @@ async fn cez_ytdlp(
         return Err(Chyba::Ine("Prevod do MP3 potrebuje FFmpeg – vyber „Zvuk – pôvodná kvalita“ alebo nainštaluj FFmpeg.".into()));
     }
     let plny = std::env::var("KOMETA_YTDLP_PLNY").is_ok_and(|x| x == "1");
+    let youtube = zdroje::nazov_zdroja(&p.url) == "YouTube";
     // vlastná cesta: formáty zistí yt-dlp, zvyšok jadro
     let (info, vyber) = if p.format == "mp3" || plny {
         (None, None)
@@ -784,6 +786,33 @@ async fn cez_ytdlp(
         let vyber = ytdlp::vyber_formaty(&info, &p.format, &zvuk);
         (Some(info), vyber)
     };
+    // názov videa z YouTube podľa poradia jazykov (pôvodný názov z yt-dlp, preklady zo stránky)
+    let volba = match (&info, youtube) {
+        (Some(i), true) => {
+            let st = super::jazyky::stopy(i);
+            Some(super::jazyky::nazov_videa(v, &p.url, i, &st, p.nazvy.clone()).await)
+        }
+        (None, true) => {
+            let poradie = v.nastavenia.lock().unwrap().jazyky_nazvov();
+            let id = zdroje::id_youtube(&p.url).unwrap_or_default();
+            let (n, vb) =
+                super::nazvy_yt::pre_video(&id, p.nazvy.clone().unwrap_or_default(), &poradie)
+                    .await;
+            (!vb.nazov.is_empty()).then_some((n, vb))
+        }
+        _ => None,
+    };
+    if let Some((n, vb)) = &volba {
+        uprav(v, &p.id, |x| {
+            x.nazov = vb.nazov.clone();
+            x.nazvy = Some(n.clone());
+        });
+    }
+    // preložený názov (pri pôvodnom ostane názov z yt-dlp)
+    let prelozeny = volba
+        .as_ref()
+        .filter(|(_, vb)| !vb.jazyk.is_empty())
+        .map(|(n, vb)| (vb.nazov.clone(), n.povodny.clone()));
     if vyber.is_none() && (ffmpeg.is_some() || plny) {
         let (v2, id2) = (Arc::downgrade(v), p.id.clone());
         let docasny = move |t: String| {
@@ -806,6 +835,7 @@ async fn cez_ytdlp(
             limit,
             spolocne,
             doplnky: super::doplnky::argumenty_ytdlp(volby, &p.format),
+            nazov: prelozeny.as_ref().map(|x| x.0.clone()),
         };
         return ytdlp::stiahni(&u, z, h, &meta, &docasny)
             .await
@@ -819,11 +849,14 @@ async fn cez_ytdlp(
     };
     meta(ytdlp::meta_z(&info));
     let formaty = vyber.formaty;
-    let titul = info
-        .get("title")
-        .and_then(|t| t.as_str())
-        .unwrap_or("video")
-        .to_string();
+    let titul = match &prelozeny {
+        Some((t, _)) => t.clone(),
+        None => info
+            .get("title")
+            .and_then(|t| t.as_str())
+            .unwrap_or("video")
+            .to_string(),
+    };
     let id_videa = info
         .get("id")
         .and_then(|t| t.as_str())
@@ -869,8 +902,11 @@ async fn cez_ytdlp(
         });
     }
     let mut doplnky = super::doplnky::z_info(&info, volby).await;
-    if doplnky.titul.is_empty() {
+    if doplnky.titul.is_empty() || prelozeny.is_some() {
         doplnky.titul = titul.clone();
+    }
+    if let Some((_, povodny)) = prelozeny.as_ref().filter(|(t, p)| !p.is_empty() && p != t) {
+        doplnky.povodny_titul = Some(povodny.clone());
     }
     if vstupy.len() == 1 && !formaty[0].hls && formaty[0].pripona == pripona {
         // jeden súbor: údaje, kapitoly a obrázok sa doňho vložia prebalením (ak to formát dovolí)

@@ -81,6 +81,8 @@ def md5_crypt(password: str, salt: str) -> str:
 D = Path(tempfile.mkdtemp(prefix="kometa_okno_"))
 CHYBY: list[str] = []
 BASE = ""
+# falošný YouTube pre názvy videí: id → {"orig": pôvodný názov, "hl": {jazyk: názov pre hl}, "bot": overenie}
+NAZVY_YT: dict = {}
 VELKY = bytes((i * 7 + (i >> 9)) & 0xFF for i in range(24 << 20))
 FALOSNY_YTDLP = b"#!/bin/sh\necho 2099.01.01\n" + b"#" * 4096
 FALOSNE_DENO = b"#!/bin/sh\necho deno 2.5.6\n"
@@ -303,7 +305,22 @@ class Server(http.server.SimpleHTTPRequestHandler):
         if u.path.startswith("/archivy/"):
             return self.posli(200, ARCHIVY[u.path.rsplit("/", 1)[1]], "application/octet-stream")
         if u.path == "/oembed":
+            q = urllib.parse.parse_qs(u.query).get("url", [""])[0]
+            vid = q.rsplit("v=", 1)[-1]
+            if vid in NAZVY_YT:
+                return self.posli(200, json.dumps({"title": NAZVY_YT[vid]["orig"]}), "application/json")
             return self.posli(200, json.dumps({"title": "Pieseň o kométe", "author_name": "Kanál"}), "application/json")
+        if u.path == "/watch":
+            q = urllib.parse.parse_qs(u.query)
+            v = NAZVY_YT.get(q.get("v", [""])[0])
+            hl = q.get("hl", [""])[0]
+            if not v:
+                return self.posli(404, "")
+            if v.get("bot"):
+                return self.posli(200, "<html>Sign in to confirm you’re not a bot</html>")
+            pr = {"videoDetails": {"title": v["orig"]},
+                  "microformat": {"playerMicroformatRenderer": {"title": {"simpleText": v["hl"].get(hl, v["orig"])}}}}
+            return self.posli(200, f"<html><script>var ytInitialPlayerResponse = {json.dumps(pr)};var x=1;</script></html>")
         if u.path == "/verejne/odkaz.txt":
             return self.posli(200, f"Materiály (Odkaz vo vnútri súboru)\r\n{BASE}/portal/prihlasenie\r\n",
                               "text/plain; charset=utf-8")
@@ -409,7 +426,7 @@ class Okno:
                       KOMETA_POMOCNICI="nie", KOMETA_YTDLP_API=BASE + "/gh/ytdlp-latest",
                       KOMETA_DENO_API=BASE + "/gh/deno-latest", KOMETA_DENO_ZAKLAD=BASE + "/deno",
                       KOMETA_WEBSHARE_ZAKLAD=BASE + "/ws/api", KOMETA_FASTSHARE_ZAKLAD=BASE + "/fastshare",
-                      KOMETA_DATOID_ZAKLAD=BASE + "/datoid")
+                      KOMETA_DATOID_ZAKLAD=BASE + "/datoid", KOMETA_YOUTUBE_ZAKLAD=BASE)
         e = dict(os.environ, **dict(zaklad, **env))
         self.p = subprocess.Popen([str(EXE), "okno", "--bez-okna"], stdout=subprocess.PIPE, text=True, env=e)
         self.url = ""
@@ -2548,6 +2565,158 @@ def jazyky(out: Path):
         o.zatvor()
 
 
+RU_N = "Самая Смертоносная Метель В Истории Человечества | ИРАН 1972"
+SK_N = "Najsmrteľnejšia snehová víchrica v dejinách ľudstva | IRÁN 1972"
+CS_N = "Nejsmrtelnější sněhová bouře v dějinách lidstva | ÍRÁN 1972"
+EN_N = "The Deadliest Blizzard in Human History | IRAN 1972"
+
+
+def nazvy_videi(out: Path):
+    """Názvy videí z YouTube v jazyku CZ → SK → EN → originál (falošný YouTube a yt-dlp)."""
+    print("Názvy videí z YouTube v jazyku podľa poradia")
+    from playwright.sync_api import sync_playwright
+    info = json.loads((D / "info.json").read_text(encoding="utf-8"))
+    d = D / "nazvy"
+    d.mkdir()
+    yt = lambda i: f"https://www.youtube.com/watch?v={i}"  # noqa: E731
+    bez = lambda t: t.replace("|", "-").replace(":", " -")  # meno súboru  # noqa: E731
+    NAZVY_YT.update({
+        # CZ preklad chýba (YouTube vráti pôvodný), SK a EN sú
+        "nazvyRu0001": {"orig": RU_N, "hl": {"cs": RU_N, "sk": SK_N, "en": EN_N}},
+        "nazvyMp4001": {"orig": RU_N, "hl": {"cs": RU_N, "sk": SK_N, "en": EN_N}},
+        # strojový preklad do každého jazyka
+        "nazvyStr001": {"orig": RU_N, "hl": {"cs": CS_N, "sk": SK_N, "en": EN_N}},
+        # pri chýbajúcej češtine YouTube vráti angličtinu
+        "nazvyCsE001": {"orig": RU_N, "hl": {"cs": EN_N, "sk": SK_N, "en": EN_N}},
+        # žiadny preklad
+        "nazvyNic001": {"orig": RU_N, "hl": {}},
+        "kanalVid001": {"orig": RU_N + " 1", "hl": {}},
+        "kanalVid002": {"orig": RU_N + " 2", "hl": {}},
+        "nazvyPomal1": {"orig": RU_N, "hl": {"cs": CS_N}},
+        "nazvyPomal2": {"orig": RU_N, "hl": {"cs": CS_N}},
+        "nazvyBot001": {"orig": RU_N, "hl": {"cs": CS_N}, "bot": True},
+    })
+    vetvy = []
+    for vid, v in NAZVY_YT.items():
+        (d / f"i_{vid}.json").write_text(json.dumps(dict(info, id=vid, title=v["orig"])), encoding="utf-8")
+        pomaly = "sleep 30; " if "Pomal" in vid else ""
+        vetvy.append(f"*{vid}*) {pomaly}cat '{d / f'i_{vid}.json'}';;")
+    kanal = lambda tit, n1, n2: {"_type": "playlist", "title": tit, "channel": tit.rsplit(" - ", 1)[0], "entries": [  # noqa: E731
+        {"id": "kanalVid001", "url": yt("kanalVid001"), "title": n1, "duration": 3, "ie_key": "Youtube"},
+        {"id": "kanalVid002", "url": yt("kanalVid002"), "title": n2, "duration": 3, "ie_key": "Youtube"}]}
+    (d / "pl_en.json").write_text(json.dumps(kanal("MEMORIA: One day in history - Videos", EN_N + " 1", EN_N + " 2")))
+    (d / "pl_cs.json").write_text(json.dumps(kanal("MEMORIA: Один день в истории - Videa", RU_N + " 1", CS_N + " 2")))
+    (d / "pl_sk.json").write_text(json.dumps(kanal("MEMORIA: Один день в истории - Videá", SK_N + " 1", SK_N + " 2")))
+    nastroj = d / "yt-dlp"
+    nastroj.write_text("#!/bin/sh\ncase \"$*\" in\n"
+                       f"*--flat-playlist*lang=cs*) cat '{d / 'pl_cs.json'}';;\n"
+                       f"*--flat-playlist*lang=sk*) cat '{d / 'pl_sk.json'}';;\n"
+                       f"*--flat-playlist*) cat '{d / 'pl_en.json'}';;\n" + "\n".join(vetvy)
+                       + f"\n*) cat '{D / 'info.json'}';;\nesac\n", encoding="utf-8")
+    nastroj.chmod(0o755)
+    o = Okno(D / "cfg-nazvy", KOMETA_YTDLP=str(nastroj))
+    try:
+        o.data("ulozit_nastavenia", {"outdir": str(out / "nazvy")})
+        skontroluj("nastavenia: predvolené poradie názvov CZ → SK → EN",
+                   o.data("init")["nastavenia"].get("nazvy_jazyky") == ["cs", "sk", "en"])
+        for vid, cakany, jazyk in (("nazvyRu0001", SK_N, "sk"), ("nazvyStr001", CS_N, "cs"),
+                                   ("nazvyCsE001", SK_N, "sk"), ("nazvyNic001", RU_N, "")):
+            n = o.data("jazyky_nacitat", yt(vid))
+            skontroluj(f"jedno video ({vid}): názov {jazyk or 'pôvodný'}",
+                       n["nazov"] == cakany and n["jazyk_nazvu"] == jazyk and n["povodny_nazov"] == RU_N, n)
+        o.data("jazyky_nacitat", yt("nazvyRu0001"))
+        o.data("jazyky_stiahnut", {"poradie": ["cs"], "rezim": "video", "zvuk": "aac", "kontajner": "mkv"})
+        st = o.cakaj(lambda s: not s["jazyky"]["busy"], 90)["jazyky"]
+        f = Path(st["file"]) if st["file"] else None
+        _, tagy, _, _ = doplnky(f) if f else (0, {}, 0, 0)
+        skontroluj("súbor a značky: preložený názov, pôvodný ako ORIGINAL/TITLE",
+                   f is not None and f.name == f"{bez(SK_N)} [cs].mkv" and tagy.get("title") == SK_N
+                   and RU_N in tagy.values() and any("Názov (slovenčina)" in r for r in st["log"]), (st, tagy))
+        # bežné sťahovanie z YouTube (nie jazykové): rovnaké poradie
+        o.data("pridat", yt("nazvyMp4001"), "mp4")
+        s = o.cakaj(lambda s: (polozka(s, yt("nazvyMp4001")) or {}).get("stav") in ("hotovo", "chyba"), 90)
+        m = polozka(s, yt("nazvyMp4001"))
+        _, tagy, _, _ = doplnky(out / "nazvy" / m["subor"]) if m.get("subor") else (0, {}, 0, 0)
+        skontroluj("bežné sťahovanie: názov položky aj súboru preložený, pôvodný v MP4",
+                   m["stav"] == "hotovo" and m["nazov"] == SK_N and m["subor"] == f"{bez(SK_N)} [nazvyMp4001].mp4"
+                   and tagy.get("title") == SK_N and RU_N in tagy.values(), (m, tagy))
+        # poradie v nastaveniach
+        o.data("ulozit_nastavenia", {"nazvy_jazyky": ["en", "xx", "en"]})
+        skontroluj("nastavenia: len známe jazyky bez opakovania", o.data("init")["nastavenia"]["nazvy_jazyky"] == ["en"])
+        skontroluj("poradie EN", o.data("jazyky_nacitat", yt("nazvyStr001"))["nazov"] == EN_N)
+        o.data("ulozit_nastavenia", {"nazvy_jazyky": []})
+        skontroluj("prázdne poradie = vždy pôvodný názov", o.data("jazyky_nacitat", yt("nazvyStr001"))["nazov"] == RU_N)
+        o.data("ulozit_nastavenia", {"nazvy_jazyky": ["cs", "sk", "en"]})
+        # viac odkazov naraz
+        z = o.data("jazyky_zistit", [yt("nazvyRu0001"), yt("nazvyStr001")])
+        skontroluj("viac odkazov: názvy podľa poradia", [v["nazov"] for v in z["videa"]] == [SK_N, CS_N], z["videa"])
+        # kanál: názvy v jazykoch zo zoznamu, pôvodný z oEmbed; v okne = vo fronte = v súbore
+        k = o.data("kolekcia", "https://www.youtube.com/@memoria", "videos")
+        nv = o.data("nazvy_videi", [{"id": e["id"], "kandidati": e["kandidati"]} for e in k["entries"]], "ru")
+        skontroluj("kanál: názov kanála a videí podľa poradia (CZ chýba → SK, CZ je → CZ)",
+                   k["title"] == "MEMORIA: One day in history" and [x["nazov"] for x in nv] == [SK_N + " 1", CS_N + " 2"]
+                   and [x["povodny"] for x in nv] == [RU_N + " 1", RU_N + " 2"], (k, nv))
+        volby = {"poradie": ["cs"], "original": False, "zvuk": "aac", "kontajner": "mkv", "kvalita": "Najlepšia",
+                 "rezim": "video", "bez_jazykov": "povodny"}
+        o.data("pridat_vybrane", [{"url": yt(x["id"]), "title": x["nazov"], "nazvy": x["nazvy"]} for x in nv],
+               "video", k["title"], volby)
+        s = o.cakaj(lambda s: all((polozka(s, yt(i)) or {}).get("stav") in ("hotovo", "chyba")
+                                  for i in ("kanalVid001", "kanalVid002")), 120)
+        a, b = polozka(s, yt("kanalVid001")), polozka(s, yt("kanalVid002"))
+        subor_a = out / "nazvy" / "MEMORIA - One day in history" / (a["subor"] or "-")
+        skontroluj("kanál: názov vo fronte aj súbor = názov v okne, priečinok podľa názvu kanála",
+                   a["nazov"] == SK_N + " 1" and b["nazov"] == CS_N + " 2" and a["subor"] == f"{bez(SK_N)} 1 [cs].mkv"
+                   and b["subor"] == f"{bez(CS_N)} 2 [cs].mkv" and subor_a.exists(), (a, b))
+        # rozhranie: dialóg kanála ukáže preložené názvy; Vymazať frontu v karte Jazykové stopy
+        o.data("ulozit_nastavenia", {"parallel": 2})
+        o.data("pridat_vybrane", [{"url": yt("nazvyPomal1"), "title": "a"}, {"url": yt("nazvyPomal2"), "title": "b"}],
+               "video", "", volby)
+        o.data("pridat", BASE + "/velky.bin", "video")
+        with sync_playwright() as p:
+            br = p.chromium.launch()
+            s = br.new_page(viewport={"width": 1280, "height": 1000})
+            s.route("**/i.ytimg.com/**", lambda r: r.fulfill(status=204, body=""))
+            s.goto(o.url)
+            s.get_by_role("button", name="Nastavenia").first.click()
+            s.get_by_text("Jazyk názvov videí z YouTube").wait_for(timeout=10000)
+            skontroluj("nastavenia: poradie jazykov názvov v okne",
+                       s.locator(".poradie-nazvov .kod").all_inner_texts() == ["CZ", "SK", "EN", "pôvodný názov"])
+            s.get_by_role("button", name="Jazykové stopy").first.click()
+            s.get_by_text("Vo fronte s jazykovými stopami").wait_for(timeout=10000)
+            s.get_by_role("button", name="Vymazať frontu").click()
+            s.get_by_role("alertdialog").wait_for(timeout=5000)
+            if os.environ.get("KOMETA_SNIMKY"):
+                s.screenshot(path=str(Path(os.environ["KOMETA_SNIMKY"]) / "jazyky-vymazat-front.png"))
+            s.get_by_role("alertdialog").get_by_role("button", name="Vymazať frontu").click()
+            s.wait_for_timeout(1500)
+            st = o.data("stav")
+            skontroluj("Vymazať frontu: preč všetky jazykové položky (aj bežiace), iné sťahovanie ostane",
+                       not [x for x in st["polozky"] if x.get("jazyky")]
+                       and any(x["url"] == BASE + "/velky.bin" for x in st["polozky"]) and subor_a.exists(),
+                       [(x["url"], x["stav"]) for x in st["polozky"]])
+            o.data("odstranit", [x["id"] for x in st["polozky"] if x["url"] == BASE + "/velky.bin"])
+            s.locator("#yt-url").fill("https://www.youtube.com/@memoria")
+            s.get_by_role("button", name="Načítať jazyky").click()
+            s.get_by_text(SK_N + " 1").wait_for(timeout=20000)
+            s.get_by_text(CS_N + " 2").wait_for(timeout=20000)
+            skontroluj("dialóg kanála: názvy podľa poradia a názov kanála",
+                       s.get_by_text("MEMORIA: One day in history").count() > 0)
+            if os.environ.get("KOMETA_SNIMKY"):
+                s.screenshot(path=str(Path(os.environ["KOMETA_SNIMKY"]) / "playlist-nazvy.png"))
+            br.close()
+    finally:
+        o.zatvor()
+    # YouTube žiada overenie: Kometa prestane a použije pôvodný názov
+    o = Okno(D / "cfg-nazvy-bot", KOMETA_YTDLP=str(nastroj))
+    try:
+        n1 = o.data("jazyky_nacitat", yt("nazvyBot001"))
+        n2 = o.data("jazyky_nacitat", yt("nazvyStr001"))
+        skontroluj("ochrana proti botom: pôvodný názov a ďalej sa YouTube nepýta",
+                   n1["nazov"] == RU_N and n2["nazov"] == RU_N and n1["jazyk_nazvu"] == "", (n1, n2))
+    finally:
+        o.zatvor()
+
+
 def restart(out: Path):
     print("Zatvorenie počas sťahovania a pokračovanie po spustení")
     cfg = D / "cfg-restart"
@@ -3310,6 +3479,7 @@ def main() -> int:
             doinstalovanie()
             priecinky()
             jazyky(out)
+            nazvy_videi(out)
         aktualizacie()
         pomocnici()
         restart(out)

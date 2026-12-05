@@ -33,6 +33,7 @@ export const BEZNE: [string, string][] = [
   ['nl', 'Holandčina'],
   ['ro', 'Rumunčina'],
   ['hr', 'Chorvátčina'],
+  ['sl', 'Slovinčina'],
   ['sr', 'Srbčina'],
   ['bg', 'Bulharčina'],
   ['el', 'Gréčtina'],
@@ -54,6 +55,16 @@ export const BEZNE: [string, string][] = [
 
 export function nazovJazyka(kod: string): string {
   return BEZNE.find(([k]) => k.toLowerCase() === kod.toLowerCase())?.[1] ?? kod.toUpperCase()
+}
+
+/** Predvolené poradie jazykov názvov videí z YouTube (za nimi pôvodný názov). */
+export const NAZVY_PREDVOLENE = ['cs', 'sk', 'en']
+
+/** Krátky popis poradia názvov, napr. „CZ → SK → EN → originál“. */
+export function popisNazvov(poradie: string[] | undefined): string {
+  const p = poradie ?? NAZVY_PREDVOLENE
+  if (!p.length) return 'vždy pôvodný názov'
+  return [...p.map((k) => (k === 'cs' ? 'CZ' : k.toUpperCase())), 'originál'].join(' → ')
 }
 
 export function priorita(kod: string): number {
@@ -89,6 +100,10 @@ export interface VolbyJazykov {
 export interface ZisteneVideo {
   url: string
   nazov?: string
+  /** pôvodný názov a jazyk zvoleného názvu („“ = pôvodný) */
+  povodny?: string
+  jazyk_nazvu?: string
+  nazvy?: import('./typy').NazvyVidea | null
   dlzka?: number | null
   nahlad?: string
   /** základné kódy jazykov zvuku, napr. ["cs", "en", "ru"] */

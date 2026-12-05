@@ -4,6 +4,7 @@
 //!
 
 use super::nastavenia::PREDVOLENE_JAZYKY;
+use super::nazvy_yt::{self, NazvyVidea, Volba};
 use super::ytdlp::{self, FormatNa, Spolocne};
 use super::zdroje::bezpecny_nazov;
 use super::Vnutro;
@@ -360,7 +361,7 @@ pub fn obraz(info: &Value, vyska: Option<u32>, h264: bool) -> Option<Value> {
 #[derive(Default)]
 pub struct Jazyky {
     stav: Mutex<StavJazykov>,
-    nacitane: Mutex<Option<(Value, Vec<Stopa>)>>,
+    nacitane: Mutex<Option<(Value, Vec<Stopa>, Volba)>>,
     zrusenie: Mutex<CancellationToken>,
 }
 
@@ -408,6 +409,98 @@ fn spolocne(v: &Vnutro) -> Spolocne {
     }
 }
 
+/// Čo o názve vieme z údajov yt-dlp: pôvodný názov a jeho jazyk (pôvodná zvuková stopa, inak
+/// rozpoznaná reč „xx-orig“), k tomu názvy uložené pri položke (z výberu kanála).
+fn nazvy_z_info(info: &Value, st: &[Stopa], ulozene: Option<NazvyVidea>) -> NazvyVidea {
+    let mut n = ulozene.unwrap_or_default();
+    let titul = s(info, "title").trim();
+    if !titul.is_empty() {
+        n.povodny = titul.to_string();
+    }
+    let jazyk = st
+        .iter()
+        .find(|t| t.original && !t.kod.is_empty())
+        .map(|t| t.kod.clone())
+        .or_else(|| {
+            info.get("automatic_captions")
+                .and_then(Value::as_object)?
+                .keys()
+                .find_map(|k| k.strip_suffix("-orig").map(str::to_string))
+        });
+    if let Some(j) = jazyk {
+        n.jazyk_originalu = j.split('-').next().unwrap_or("").to_lowercase();
+    }
+    n
+}
+
+/// Názov videa podľa poradia jazykov z nastavení (pri YouTube), inak názov z yt-dlp.
+pub async fn nazov_videa(
+    v: &Vnutro,
+    url: &str,
+    info: &Value,
+    st: &[Stopa],
+    ulozene: Option<NazvyVidea>,
+) -> (NazvyVidea, Volba) {
+    let n = nazvy_z_info(info, st, ulozene);
+    let id = Some(s(info, "id"))
+        .filter(|i| !i.is_empty())
+        .map(str::to_string)
+        .or_else(|| super::zdroje::id_youtube(url))
+        .unwrap_or_default();
+    let (n, mut volba) = if je_youtube(url) {
+        let poradie = v.nastavenia.lock().unwrap().jazyky_nazvov();
+        nazvy_yt::pre_video(&id, n, &poradie).await
+    } else {
+        let volba = nazvy_yt::rozhodni(&n, &[]);
+        (n, volba)
+    };
+    if volba.nazov.is_empty() {
+        volba.nazov = Some(s(info, "id"))
+            .filter(|x| !x.is_empty())
+            .unwrap_or("video")
+            .to_string();
+    }
+    (n, volba)
+}
+
+/// Názvy videí zo zoznamu kanála alebo playlistu pre okno: k názvom v jazykoch (z behov
+/// `--flat-playlist`) doplní pôvodný názov (oEmbed) a vyberie podľa poradia. `jazyk_kanala` =
+/// pôvodný jazyk podľa vzorky videí (ak je známy).
+pub async fn nazvy_videi(v: &Arc<Vnutro>, polozky: Vec<Value>, jazyk_kanala: &str) -> Value {
+    let poradie = v.nastavenia.lock().unwrap().jazyky_nazvov();
+    let vstup: Vec<(String, NazvyVidea)> = polozky
+        .iter()
+        .take(1000)
+        .filter_map(|p| {
+            let id = p.get("id")?.as_str()?.to_string();
+            let mut n: NazvyVidea = p
+                .get("nazvy")
+                .and_then(|x| serde_json::from_value(x.clone()).ok())
+                .unwrap_or_default();
+            if let Some(k) = p
+                .get("kandidati")
+                .and_then(|x| serde_json::from_value(x.clone()).ok())
+            {
+                n.kandidati = k;
+            }
+            if n.jazyk_originalu.is_empty() {
+                n.jazyk_originalu = jazyk_kanala.split('-').next().unwrap_or("").to_lowercase();
+            }
+            Some((id, n))
+        })
+        .collect();
+    let vystup = nazvy_yt::povodne_nazvy(vstup).await;
+    Value::Array(
+        vystup
+            .into_iter()
+            .map(|(id, n)| {
+                let volba = nazvy_yt::rozhodni(&n, &poradie);
+                json!({"id": id, "nazov": volba.nazov, "jazyk": volba.jazyk, "povodny": n.povodny, "nazvy": n})
+            })
+            .collect(),
+    )
+}
+
 /// Zistí jazyky zvuku vo viacerých videách naraz (playlist, kanál, viac odkazov) – najviac
 /// 4 videá súčasne a najviac 60. Vráti každé video (názov, dĺžka, jazyky) aj súčet: v koľkých
 /// videách je ktorý jazyk (podľa základného kódu, „en-US“ patrí k „en“).
@@ -428,7 +521,7 @@ pub async fn zisti(v: &Arc<Vnutro>, urls: Vec<String>) -> Vysledok<Value> {
         .take(60)
         .collect();
     for (i, url) in urls.iter().cloned().enumerate() {
-        let (exe, sp, sem) = (exe.clone(), sp.clone(), sem.clone());
+        let (exe, sp, sem, v2) = (exe.clone(), sp.clone(), sem.clone(), v.clone());
         ulohy.spawn(async move {
             let _p = sem.acquire_owned().await;
             let r = tokio::time::timeout(
@@ -436,12 +529,19 @@ pub async fn zisti(v: &Arc<Vnutro>, urls: Vec<String>) -> Vysledok<Value> {
                 ytdlp::info(&exe, &url, &sp, &CancellationToken::new()),
             )
             .await;
-            (i, url, r)
+            drop(_p);
+            let nazvy = match &r {
+                Ok(Ok(info)) if info.get("formats").is_some() => {
+                    Some(nazov_videa(&v2, &url, info, &stopy(info), None).await)
+                }
+                _ => None,
+            };
+            (i, url, r, nazvy)
         });
     }
     let mut videa: Vec<(usize, Value)> = vec![];
     let mut pocty: Vec<(String, String, usize, usize)> = vec![]; // kód, názov, počet, z toho pôvodný
-    while let Some(Ok((i, url, r))) = ulohy.join_next().await {
+    while let Some(Ok((i, url, r, nazvy))) = ulohy.join_next().await {
         let info = match r {
             Ok(Ok(info)) if info.get("formats").is_some() => info,
             Ok(Ok(_)) => {
@@ -485,7 +585,10 @@ pub async fn zisti(v: &Arc<Vnutro>, urls: Vec<String>) -> Vysledok<Value> {
             i,
             json!({
                 "url": url,
-                "nazov": s(&info, "title"),
+                "nazov": nazvy.as_ref().map(|x| x.1.nazov.as_str()).unwrap_or(s(&info, "title")),
+                "povodny": s(&info, "title"),
+                "jazyk_nazvu": nazvy.as_ref().map(|x| x.1.jazyk.as_str()).unwrap_or(""),
+                "nazvy": nazvy.as_ref().map(|x| &x.0),
                 "dlzka": info.get("duration"),
                 "nahlad": super::zdroje::nahlad_youtube(&url),
                 "jazyky": kody.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
@@ -535,6 +638,7 @@ pub async fn nacitaj(v: &Arc<Vnutro>, url: &str) -> Vysledok<Value> {
     }
     let st = stopy(&info);
     let (vybrane, _) = vyber(&st, &v.nastavenia.lock().unwrap().jazyky());
+    let (_, volba) = nazov_videa(v, url, &info, &st, None).await;
     let orig = st.iter().find(|s| s.original);
     let autor = [s(&info, "uploader"), s(&info, "channel")]
         .into_iter()
@@ -545,7 +649,9 @@ pub async fn nacitaj(v: &Arc<Vnutro>, url: &str) -> Vysledok<Value> {
         .filter(|x| !x.is_empty())
         .unwrap_or_else(|| s(&info, "thumbnail").to_string());
     let out = json!({
-        "nazov": info.get("title").or(info.get("id")),
+        "nazov": volba.nazov,
+        "povodny_nazov": s(&info, "title"),
+        "jazyk_nazvu": volba.jazyk,
         "autor": autor,
         "dlzka": info.get("duration"),
         "nahlad": nahlad,
@@ -556,13 +662,15 @@ pub async fn nacitaj(v: &Arc<Vnutro>, url: &str) -> Vysledok<Value> {
         "titulky": jazyky_titulkov(&info),
         "auto_titulky": info.get("automatic_captions").and_then(Value::as_object).is_some_and(|m| !m.is_empty()),
     });
-    *v.jazyky.nacitane.lock().unwrap() = Some((info, st));
+    *v.jazyky.nacitane.lock().unwrap() = Some((info, st, volba));
     Ok(out)
 }
 
 /// Voľby z okna.
 struct Uloha {
     info: Value,
+    /// názov výsledku (podľa poradia jazykov názvov) a jazyk názvu („“ = pôvodný)
+    titul: Volba,
     stopy: Vec<Stopa>,
     original: Option<Stopa>,
     rezim: String,
@@ -669,7 +777,7 @@ pub fn stiahni(v: &Arc<Vnutro>, volby: &Map<String, Value>) -> Vysledok<()> {
     if v.jazyky.stav.lock().unwrap().busy {
         return Err(Chyba::Ine("Sťahovanie jazykov už beží.".into()));
     }
-    let (info, vsetky) = v
+    let (info, vsetky, titul) = v
         .jazyky
         .nacitane
         .lock()
@@ -744,6 +852,7 @@ pub fn stiahni(v: &Arc<Vnutro>, volby: &Map<String, Value>) -> Vysledok<()> {
     let uloha = Uloha {
         original: vsetky.iter().find(|s| s.original).cloned(),
         info,
+        titul,
         stopy,
         rezim,
         existujuce,
@@ -820,21 +929,19 @@ pub async fn z_frontu(
         )
     })?;
     let info = ytdlp::info(&exe, &p.url, &spolocne(v), z).await?;
-    let titul = [s(&info, "title"), s(&info, "id")]
-        .into_iter()
-        .find(|x| !x.is_empty())
-        .unwrap_or("video")
-        .to_string();
+    let vsetky = stopy(&info);
+    let (nazvy, volba) = nazov_videa(v, &p.url, &info, &vsetky, p.nazvy.clone()).await;
+    let titul = volba.nazov.clone();
     let meta = ytdlp::meta_z(&info);
     v.fronta.lock().unwrap().uprav(&p.id, |x| {
         x.nazov = titul.clone();
+        x.nazvy = Some(nazvy.clone());
         if x.nahlad.is_empty() {
             x.nahlad = meta.nahlad.clone();
         }
         x.dlzka = meta.dlzka.or(x.dlzka);
         x.autor = meta.autor.clone();
     });
-    let vsetky = stopy(&info);
     if vsetky.is_empty() {
         return Err(Chyba::Nepodporovane(
             "video nemá samostatné zvukové stopy".into(),
@@ -880,6 +987,7 @@ pub async fn z_frontu(
     }
     let uloha = Uloha {
         info,
+        titul: volba,
         stopy: vybrane,
         original,
         rezim: if o.rezim == "audio" {
@@ -1169,11 +1277,22 @@ async fn prace(
     r: Arc<dyn Hlasenie>,
 ) -> Vysledok<PathBuf> {
     tokio::fs::create_dir_all(&u.priecinok).await?;
-    let titul = [s(&u.info, "title"), s(&u.info, "id")]
-        .into_iter()
-        .find(|x| !x.is_empty())
-        .unwrap_or("video")
-        .to_string();
+    let titul = Some(u.titul.nazov.clone())
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| {
+            [s(&u.info, "title"), s(&u.info, "id")]
+                .into_iter()
+                .find(|x| !x.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "video".into());
+    let povodny = s(&u.info, "title").trim().to_string();
+    if !u.titul.jazyk.is_empty() && povodny != titul {
+        r.zapis(format!(
+            "🏷 Názov ({}): {titul} – pôvodný: {povodny}",
+            nazvy_yt::popis_jazyka(&u.titul.jazyk)
+        ));
+    }
     let mut stopy = u.stopy.clone();
     // originál (napr. angličtina) až na koniec – prvé sú jazyky v poradí, ako si ich vybral
     if let (true, Some(o)) = (u.pridat_original, &u.original) {
@@ -1513,8 +1632,9 @@ async fn prace(
         }
         let volby = super::doplnky::Volby::z_nastaveni(&v.nastavenia.lock().unwrap());
         let mut doplnky = super::doplnky::z_info(&u.info, volby).await;
-        if doplnky.titul.is_empty() {
-            doplnky.titul = titul.clone();
+        doplnky.titul = titul.clone();
+        if !povodny.is_empty() && povodny != titul {
+            doplnky.povodny_titul = Some(povodny.clone());
         }
         let mut vlozene = vec![];
         if doplnky.ma_udaje() {

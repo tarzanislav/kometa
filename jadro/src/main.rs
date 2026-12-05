@@ -367,6 +367,7 @@ async fn spusti(cli: Cli, zrusenie: CancellationToken) -> Vysledok<()> {
             };
             let doplnky = media::Doplnky {
                 titul,
+                povodny_titul: None,
                 autor,
                 datum,
                 zdroj,

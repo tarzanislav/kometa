@@ -400,6 +400,8 @@ export interface Nastavenia {
   setrne_rychlost?: number
   /** šetrné sťahovanie: prestávka medzi videami v sekundách */
   setrne_pauza?: number
+  /** poradie jazykov názvov videí z YouTube (za nimi pôvodný názov); prázdne = vždy pôvodný */
+  nazvy_jazyky?: string[]
 }
 
 export interface Init {
@@ -407,6 +409,8 @@ export interface Init {
   platforma: string
   nastavenia: Nastavenia
   jazyky_poradie: string[]
+  /** jazyky, ktoré sa dajú vybrať pre názvy videí z YouTube */
+  nazvy_podporovane?: string[]
   formaty: { id: string; nazov: string }[]
   prehliadace: string[]
   zvuk: Record<string, string>
@@ -466,6 +470,20 @@ export interface VideoKolekcie {
   date: string
   views: number | null
   nahlad: string
+  /** názvy v jazykoch rozhrania YouTube {cs: …, sk: …, en: …} */
+  kandidati?: Record<string, string>
+  /** po doplnení pôvodného názvu (nazvy_videi) */
+  povodny?: string
+  /** jazyk zvoleného názvu („“ = pôvodný) */
+  jazyk?: string
+  nazvy?: NazvyVidea
+}
+
+/** Čo jadro vie o názve videa (pozri jadro/src/sluzba/nazvy_yt.rs). */
+export interface NazvyVidea {
+  povodny: string
+  jazyk_originalu: string
+  kandidati: Record<string, string>
 }
 
 export interface Kolekcia {
@@ -499,6 +517,9 @@ export interface Stopa {
 
 export interface VideoJazyky {
   nazov: string
+  /** pôvodný názov (ak je `nazov` preklad) a jazyk názvu („“ = pôvodný) */
+  povodny_nazov?: string
+  jazyk_nazvu?: string
   autor: string
   dlzka: number | null
   nahlad: string

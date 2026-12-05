@@ -134,6 +134,8 @@ impl Obal {
 #[derive(Clone, Debug, Default)]
 pub struct Doplnky {
     pub titul: String,
+    /// pôvodný názov, keď je `titul` preklad (MKV: ORIGINAL/TITLE, MP4: „ORIGINAL TITLE“)
+    pub povodny_titul: Option<String>,
     pub autor: Option<String>,
     /// dátum zverejnenia v tvare RRRR-MM-DD (alebo len RRRR)
     pub datum: Option<String>,

@@ -265,16 +265,32 @@ fn znacky(d: &Doplnky) -> Vec<u8> {
             polozky.push((meno, h));
         }
     }
-    if polozky.is_empty() {
+    let povodny = d
+        .povodny_titul
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != d.titul.trim());
+    if polozky.is_empty() && povodny.is_none() {
         return vec![];
     }
-    // len TargetTypeValue 50 (bez názvu cieľa) – prehrávače to berú ako údaje celého súboru
-    let mut tag = prvok(0x63C0, &uint(0x68CA, 50));
-    for (meno, hodnota) in polozky {
+    let jednoducha = |meno: &str, hodnota: &str| {
         let mut st = text(0x45A3, meno);
         st.extend(text(0x447A, "und"));
         st.extend(uint(0x4484, 1));
         st.extend(text(0x4487, hodnota));
+        prvok(0x67C8, &st)
+    };
+    // len TargetTypeValue 50 (bez názvu cieľa) – prehrávače to berú ako údaje celého súboru
+    let mut tag = prvok(0x63C0, &uint(0x68CA, 50));
+    for (meno, hodnota) in polozky {
+        tag.extend(jednoducha(meno, hodnota));
+    }
+    if let Some(p) = povodny {
+        // ORIGINAL: vnorené značky o pôvodnom diele (zoznam značiek Matroska) – pôvodný názov
+        let mut st = text(0x45A3, "ORIGINAL");
+        st.extend(text(0x447A, "und"));
+        st.extend(uint(0x4484, 1));
+        st.extend(jednoducha("TITLE", p));
         tag.extend(prvok(0x67C8, &st));
     }
     prvok(TAGS, &prvok(0x7373, &tag))

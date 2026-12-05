@@ -135,6 +135,21 @@ fn udta_filmu(d: &Doplnky, kapitoly: &[Kapitola]) -> Vec<u8> {
         }
     }
     text(b"\xA9too", Some(&format!("Kometa {}", crate::VERZIA)));
+    if let Some(p) = d
+        .povodny_titul
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != d.titul.trim())
+    {
+        // voľná značka iTunes („----“: mean, name, data) – pôvodný názov pri preloženom
+        let mut f = plny(b"mean", 0, 0, b"com.apple.iTunes");
+        f.extend(plny(b"name", 0, 0, b"ORIGINAL TITLE"));
+        let mut dat = 1u32.to_be_bytes().to_vec();
+        dat.extend(0u32.to_be_bytes());
+        dat.extend(p.as_bytes());
+        f.extend(bx(b"data", &dat));
+        ilst.extend(bx(b"----", &f));
+    }
     if let Some(o) = &d.obal {
         ilst.extend(polozka_ilst(
             b"covr",
