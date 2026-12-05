@@ -13,6 +13,7 @@ pub mod hlasitost;
 pub mod jazyky;
 pub mod konverzia;
 pub mod kurzy;
+pub mod linka;
 pub mod musicbrainz;
 pub mod napalovanie;
 pub mod nastavenia;
@@ -23,6 +24,7 @@ pub mod osnova;
 pub mod pomocnici;
 pub mod prehlad;
 pub mod prostredie;
+pub mod proxy;
 pub mod server;
 pub mod stahovanie;
 pub mod strazca;
@@ -143,6 +145,8 @@ pub const METODY: &[&str] = &[
     "prihlasit",
     "odhlasit",
     "ulozit_nastavenia",
+    "linka_zmerat",
+    "linka_zabudnut",
     "doinstalovat_ytdlp",
     "doinstalovat_ffmpeg",
     "doinstalovat_deno",
@@ -194,6 +198,8 @@ pub struct Vnutro {
     pub cd: Mutex<cd::StavCd>,
     /// napaľovanie diskov
     pub napalovanie: Mutex<napalovanie::StavNapalovania>,
+    /// šetrenie linky: strop pre všetky sťahovania, kapacita linky, meranie
+    pub linka: linka::Linka,
     /// karta, ktorú má okno ukázať (po kliknutí na oznámenie) – okno si ju vezme pri ďalšom stave
     ukaz_stranku: Mutex<Option<String>>,
     rt: tokio::runtime::Handle,
@@ -311,6 +317,7 @@ impl Sluzba {
         let pokracovat = n.ano("autoresume", true);
         let v = Arc::new(Vnutro {
             fronta: Mutex::new(Fronta::nacitaj(&priecinok, pokracovat)),
+            linka: linka::Linka::nacitaj(&priecinok),
             nastroje: Nastroje::new(&priecinok),
             ucty: ucty::Ucty::new(),
             jazyky: jazyky::Jazyky::default(),
@@ -345,6 +352,8 @@ impl Sluzba {
                 "Sťahujem do {novy} (systémový priečinok Videá). Skôr stiahnuté súbory ostali v {stary}."
             ));
         }
+        // strop linky platí skôr, než sa rozbehnú sťahovania
+        linka::spusti(&s.v);
         s.v.naplanuj();
         stahovanie::obnov_prerusene(&s.v);
         ucty::over_pri_starte(&s.v);
@@ -450,6 +459,9 @@ impl Sluzba {
 
     pub async fn zatvor(&self) {
         let v = &self.v;
+        // zapamätané rýchlosti linky; prípadné meranie linky už sťahovania nedrží
+        linka::uloz(v);
+        crate::brzda::linka().zastav(false);
         // konverzie a čítanie CD: zrušiť, aby ich FFmpeg po zatvorení nebežal ďalej (vo Windows
         // by prežil Kometu) a rozpracované súbory sa upratali; napaľovanie sa nepreruší
         // (aktualizácia sa počas neho nespustí – aktualizacie::prekazka_instalacie)
@@ -1285,8 +1297,15 @@ impl Sluzba {
                 n.zmen(&z);
                 let out = n.pre_okno();
                 drop(n);
+                // šetrenie linky: nový strop platí hneď, aj pre bežiace sťahovania
+                linka::pouzi(v);
                 v.naplanuj();
                 out
+            }
+            "linka_zmerat" => json!(linka::zmeraj_na_pozadi(v, "rucne")),
+            "linka_zabudnut" => {
+                linka::zabudni(v);
+                Value::Null
             }
             "doinstalovat_ffmpeg" => {
                 self.doinstalovat("FFmpeg");
@@ -1353,7 +1372,8 @@ impl Sluzba {
             (
                 f.polozky.iter().map(polozka_pre_okno).collect::<Vec<_>>(),
                 baliky::fronty(&f),
-                f.rychlost(),
+                // celá Kometa (aj Jazykové stopy, yt-dlp cez proxy, pomocníci) – aspoň súčet frontu
+                f.rychlost().max(crate::brzda::linka().rychlost() as f64),
                 f.setrna_prestavka(),
             )
         };
@@ -1380,6 +1400,7 @@ impl Sluzba {
             "cd": self.v.cd.lock().unwrap().pre_okno(),
             "napalovanie": self.v.napalovanie.lock().unwrap().pre_okno(),
             "graf": graf,
+            "linka": linka::pre_okno(&self.v),
             "jazyky": self.v.jazyky.stav(),
             "ucty": self.v.ucty.stav(),
             "aktualizacia": *self.v.aktualizacia.lock().unwrap(),

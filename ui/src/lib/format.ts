@@ -28,6 +28,13 @@ export function rychlostText(bps: number): string {
   return `${r.cislo} ${r.jednotka}`
 }
 
+/** Rýchlosť linky ako v zmluve s poskytovateľom: „94 Mbit/s“. */
+export function mbit(bps: number | null | undefined): string {
+  if (bps == null || !isFinite(bps)) return ''
+  const m = (bps * 8) / 1e6
+  return `${cislo(m, m < 10 ? 1 : 0)} Mbit/s`
+}
+
 export function zostava(s: number | null | undefined): string {
   if (s == null || !isFinite(s)) return ''
   if (s < 60) return `${Math.max(1, Math.round(s))} s`

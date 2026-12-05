@@ -64,6 +64,16 @@ export async function skus<T>(metoda: string, ...args: unknown[]): Promise<T | n
   }
 }
 
+/** Šetrenie linky v percentách, ale linka ešte nie je zmeraná: ponúkne meranie. */
+export function ponukniMeranieLinky(): void {
+  const l = app.stav?.linka
+  if (l && !l.kapacita && !l.meria)
+    toast('Linka ešte nie je zmeraná – percentá začnú platiť po zmeraní (asi 10 s).', 'info', {
+      text: 'Zmerať',
+      spusti: () => void skus('linka_zmerat'),
+    })
+}
+
 export async function nastav(zmeny: Partial<Nastavenia>): Promise<void> {
   if (!app.nastavenia) return
   Object.assign(app.nastavenia, zmeny)

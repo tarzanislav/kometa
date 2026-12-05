@@ -523,8 +523,10 @@ pub struct Uloha<'a> {
     pub format: &'a str,
     pub zvuk: &'a str,
     pub spojenia: usize,
-    /// strop rýchlosti v bajtoch za sekundu (šetrné sťahovanie)
+    /// strop rýchlosti v bajtoch za sekundu (šetrné sťahovanie, šetrenie linky) – len bez proxy
     pub limit: Option<u64>,
+    /// miestny proxy Komety (`http://meno:heslo@127.0.0.1:port`) – strop platí hneď aj pri zmene
+    pub proxy: Option<String>,
     pub spolocne: Spolocne,
     /// prepínače na vloženie údajov, kapitol a obrázka (pozri [`super::doplnky::argumenty_ytdlp`])
     pub doplnky: Vec<String>,
@@ -594,8 +596,10 @@ async fn stiahni_raz(
         ]);
     }
     a.extend(extra);
-    if let Some(l) = u.limit {
-        a.extend(["--limit-rate".into(), l.to_string()]);
+    match (&u.proxy, u.limit) {
+        (Some(p), _) => a.extend(["--proxy".into(), p.clone()]),
+        (None, Some(l)) => a.extend(["--limit-rate".into(), l.to_string()]),
+        (None, None) => {}
     }
     if u.ffmpeg.is_some() {
         a.extend(u.doplnky.iter().cloned());

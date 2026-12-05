@@ -332,6 +332,37 @@ export interface StavAktualizacie {
   chyba?: string | null
 }
 
+/** Šetrenie linky: spoločný strop pre všetky sťahovania. */
+export interface StavLinky {
+  zapnute: boolean
+  /** strop v B/s (null = bez obmedzenia) */
+  strop: number | null
+  /** platné percento linky (časť linky, podľa času) */
+  podiel: number | null
+  /** pásmo rozvrhu */
+  pasmo: 'den' | 'noc' | null
+  /** percentá sa nedajú použiť – linka nie je zmeraná */
+  chyba_kapacity: boolean
+  /** kapacita linky v B/s */
+  kapacita: number | null
+  zdroj: 'rucne' | 'meranie' | 'pasivne' | null
+  /** čas merania (sekundy od 1970) */
+  kapacita_cas: number | null
+  /** rýchlosť celej Komety (B/s) */
+  rychlost: number
+  /** meranie beží */
+  meria: { podiel: number; rychlost: number } | null
+  /** výsledok posledného merania */
+  sprava: string
+  /** najvyššia rýchlosť v každej hodine dňa (B/s) */
+  hodiny: number[]
+  noc: number | null
+  den: number | null
+  /** odporúčané percento cez deň */
+  odporucanie: number | null
+  merania: { cas: number; hodina: number; bps: number; zdroj: string; mb: number }[]
+}
+
 export interface Stav {
   /** nová verzia Komety */
   aktualizacia?: StavAktualizacie
@@ -359,6 +390,7 @@ export interface Stav {
   cd?: { citanie: CitanieCd | null }
   napalovanie?: { uloha: UlohaNapalovania | null }
   graf: number[]
+  linka?: StavLinky
   jazyky: StavJazykov
   ucty: Record<string, StavUctu>
   nastroje?: StavNastrojov
@@ -402,6 +434,24 @@ export interface Nastavenia {
   setrne_pauza?: number
   /** poradie jazykov názvov videí z YouTube (za nimi pôvodný názov); prázdne = vždy pôvodný */
   nazvy_jazyky?: string[]
+  /** šetrenie linky: zapnuté */
+  linka_zapnute?: boolean
+  /** šetrenie linky: časť linky, pevná rýchlosť alebo podľa času */
+  linka_rezim?: 'podiel' | 'pevna' | 'rozvrh'
+  /** šetrenie linky: percento z kapacity linky */
+  linka_podiel?: number
+  /** šetrenie linky: pevná rýchlosť v MB/s */
+  linka_mbs?: number
+  /** šetrenie linky: denné pásmo „HH:MM“ */
+  linka_den_od?: string
+  linka_den_do?: string
+  /** šetrenie linky: percento cez deň a v noci (100 = celá linka) */
+  linka_den?: number
+  linka_noc?: number
+  /** rýchlosť linky podľa zmluvy v Mbit/s (0 = Kometa ju zistí sama) */
+  linka_kapacita?: number
+  /** merať linku samo v noci */
+  linka_merat_v_noci?: boolean
 }
 
 export interface Init {

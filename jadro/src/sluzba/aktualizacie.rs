@@ -470,6 +470,7 @@ async fn skontroluj_vnutri(v: &Arc<Vnutro>) -> Vysledok<()> {
         }
         h.update(&kus);
         f.write_all(&kus).await?;
+        crate::brzda::pockaj(kus.len() as u64).await;
     }
     f.flush().await?;
     drop(f);

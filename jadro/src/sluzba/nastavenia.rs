@@ -41,7 +41,7 @@ pub const ZVUK: [(&str, &str); 3] = [
 ];
 
 /// Kľúče, ktoré smie meniť okno.
-pub const KLUCE_OKNA: [&str; 32] = [
+pub const KLUCE_OKNA: [&str; 42] = [
     "outdir",
     "konverzia_priecinok",
     "dl_preset",
@@ -74,6 +74,16 @@ pub const KLUCE_OKNA: [&str; 32] = [
     "setrne_rychlost",
     "setrne_pauza",
     "nazvy_jazyky",
+    "linka_zapnute",
+    "linka_rezim",
+    "linka_podiel",
+    "linka_mbs",
+    "linka_den_od",
+    "linka_den_do",
+    "linka_den",
+    "linka_noc",
+    "linka_kapacita",
+    "linka_merat_v_noci",
 ];
 
 /// Domovský priečinok používateľa.
@@ -339,6 +349,14 @@ impl Nastavenia {
             .unwrap_or(predvolene)
     }
 
+    /// Číslo aj s desatinami (napr. MB/s).
+    pub fn realne(&self, k: &str, predvolene: f64) -> f64 {
+        self.data
+            .get(k)
+            .and_then(Value::as_f64)
+            .unwrap_or(predvolene)
+    }
+
     pub fn ano(&self, k: &str, predvolene: bool) -> bool {
         self.data
             .get(k)
@@ -445,15 +463,46 @@ fn predvolene() -> Map<String, Value> {
         "setrne_pauza": 45,
         "nazvy_jazyky": super::nazvy_yt::PREDVOLENE,
     });
-    match v {
+    let mut m = match v {
         Value::Object(m) => m,
         _ => Map::new(),
+    };
+    // šetrenie linky: po aktualizácii vypnuté (nič sa nezmení, kým ho človek nezapne)
+    for (k, h) in [
+        ("linka_zapnute", json!(false)),
+        ("linka_rezim", json!("podiel")),
+        ("linka_podiel", json!(50)),
+        ("linka_mbs", json!(5.0)),
+        ("linka_den_od", json!("07:00")),
+        ("linka_den_do", json!("23:00")),
+        ("linka_den", json!(50)),
+        ("linka_noc", json!(100)),
+        ("linka_kapacita", json!(0.0)),
+        ("linka_merat_v_noci", json!(false)),
+    ] {
+        m.insert(k.into(), h);
     }
+    m
 }
 
 fn jedno_z(v: &Value, moznosti: &[&str], inak: &str) -> Value {
     let s = v.as_str().unwrap_or("");
     json!(if moznosti.contains(&s) { s } else { inak })
+}
+
+/// Číslo s desatinami z okna (aj „2,5“), zaokrúhlené na desatiny.
+fn desatinne(v: &Value) -> Option<f64> {
+    let f = v
+        .as_f64()
+        .or_else(|| v.as_str()?.trim().replace(',', ".").parse().ok())?;
+    f.is_finite().then(|| (f * 10.0).round() / 10.0)
+}
+
+/// Čas „HH:MM“ (aj „7:00“) → „07:00“.
+pub fn cas_dna(v: &Value) -> Option<String> {
+    let (h, m) = v.as_str()?.trim().split_once(':')?;
+    let (h, m): (u32, u32) = (h.trim().parse().ok()?, m.trim().parse().ok()?);
+    (h < 24 && m < 60).then(|| format!("{h:02}:{m:02}"))
 }
 
 fn cele(v: &Value) -> Option<i64> {
@@ -481,7 +530,8 @@ pub fn over(k: &str, v: &Value) -> Option<Value> {
         "connections" => json!(cele(v)?.clamp(1, 16)),
         "autoresume" | "include_original" | "keep_separate" | "rozbalovat" | "strazca"
         | "strazca_ukazat" | "titulky_auto" | "vlozit_udaje" | "vlozit_kapitoly"
-        | "vlozit_obal" | "aktualizacie" | "kurzy_setrne" => {
+        | "vlozit_obal" | "aktualizacie" | "kurzy_setrne" | "linka_zapnute"
+        | "linka_merat_v_noci" => {
             json!(v.as_bool()?)
         }
         "titulky" => jedno_z(v, &["vypnute", "jazyky"], "vypnute"),
@@ -506,6 +556,12 @@ pub fn over(k: &str, v: &Value) -> Option<Value> {
         // šetrné sťahovanie: MB/s a sekundy prestávky medzi videami
         "setrne_rychlost" => json!(cele(v)?.clamp(1, 50)),
         "setrne_pauza" => json!(cele(v)?.clamp(0, 600)),
+        // šetrenie linky: percentá z kapacity, MB/s, čas „HH:MM“, kapacita v Mbit/s (0 = sama)
+        "linka_rezim" => jedno_z(v, &["podiel", "pevna", "rozvrh"], "podiel"),
+        "linka_podiel" | "linka_den" | "linka_noc" => json!(cele(v)?.clamp(5, 100)),
+        "linka_mbs" => json!(desatinne(v)?.clamp(0.1, 1000.0)),
+        "linka_kapacita" => json!(desatinne(v)?.clamp(0.0, 100_000.0)),
+        "linka_den_od" | "linka_den_do" => json!(cas_dna(v)?),
         _ => return None,
     })
 }
@@ -546,6 +602,16 @@ mod testy {
         assert_eq!(over("autoresume", &json!("ano")), None);
         assert_eq!(over("heslo", &json!("x")), None);
         assert_eq!(over("dl_preset", &json!("mp3")), Some(json!("mp3")));
+        // šetrenie linky
+        assert_eq!(over("linka_podiel", &json!(3)), Some(json!(5)));
+        assert_eq!(over("linka_noc", &json!(250)), Some(json!(100)));
+        assert_eq!(over("linka_mbs", &json!("2,54")), Some(json!(2.5)));
+        assert_eq!(over("linka_mbs", &json!(0)), Some(json!(0.1)));
+        assert_eq!(over("linka_kapacita", &json!(94.37)), Some(json!(94.4)));
+        assert_eq!(over("linka_den_od", &json!("7:5")), Some(json!("07:05")));
+        assert_eq!(over("linka_den_do", &json!("25:00")), None);
+        assert_eq!(over("linka_rezim", &json!("iny")), Some(json!("podiel")));
+        assert_eq!(over("linka_zapnute", &json!(true)), Some(json!(true)));
     }
 
     #[test]
