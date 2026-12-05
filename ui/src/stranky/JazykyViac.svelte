@@ -50,7 +50,9 @@
   }
 
   async function stiahnut() {
-    const polozky = videa.filter((v) => vybrane.has(v.url)).map((v) => ({ url: v.url, title: v.nazov ?? '' }))
+    const polozky = videa
+      .filter((v) => vybrane.has(v.url))
+      .map((v) => ({ url: v.url, title: v.nazov ?? '', nazvy: v.nazvy ? $state.snapshot(v.nazvy) : null }))
     const r = await skus<{ pridane: number; uz_vo_fronte: number }>(
       'pridat_vybrane',
       polozky,
@@ -96,7 +98,7 @@
         <input type="checkbox" checked={on} onchange={() => prepni(v.url)} aria-label="Stiahnuť {v.nazov || v.url}" />
         <span class="obr">{#if v.nahlad}<img src={v.nahlad} alt="" loading="lazy" referrerpolicy="no-referrer" />{/if}</span>
         <span class="text">
-          <span class="nazov" title={v.url}>{v.nazov || v.url}</span>
+          <span class="nazov" title={v.povodny && v.povodny !== v.nazov ? `Pôvodný názov: ${v.povodny}` : v.url}>{v.nazov || v.url}</span>
           {#if v.chyba}
             <span class="male chyba">{v.chyba}</span>
           {:else if v.jazyky}

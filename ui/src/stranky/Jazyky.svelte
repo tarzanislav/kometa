@@ -2,7 +2,7 @@
   import { volaj, ChybaJadra } from '../lib/api'
   import { app, nastav, skus, toast } from '../lib/app.svelte'
   import { dlzka, kratkyKod, pocet } from '../lib/format'
-  import { PRIORITA, ZVUKY, priorita, type VolbyJazykov, type Zvuk } from '../lib/jazyky'
+  import { PRIORITA, ZVUKY, popisNazvov, priorita, type VolbyJazykov, type Zvuk } from '../lib/jazyky'
   import type { Rozpoznany, Stopa, VideoJazyky } from '../lib/typy'
   import Ikona from '../components/Ikona.svelte'
   import Kometa from '../components/Kometa.svelte'
@@ -71,6 +71,31 @@
       titulky,
       titulky_auto: titulkyAuto,
     }
+  }
+
+  // front sťahovania: položky s jazykovými stopami (viac videí, kanál, playlist)
+  const frontJazykov = $derived((app.stav?.polozky ?? []).filter((p) => !!p.jazyky))
+  const vFronte = $derived({
+    stahuje: frontJazykov.filter((p) => p.stav === 'stahuje').length,
+    caka: frontJazykov.filter((p) => p.stav === 'caka' || p.stav === 'pauza').length,
+    hotove: frontJazykov.filter((p) => p.stav === 'hotovo' || p.stav === 'rozbalene').length,
+    chyby: frontJazykov.filter((p) => p.stav === 'chyba').length,
+  })
+  let potvrditVymazanie = $state(false)
+  /** výsledok jedného videa skrytý po vymazaní frontu (kým nepríde nový) */
+  let skrytyVysledok = $state(-1)
+
+  async function vymazatFront(potvrdene = false) {
+    if (!potvrdene && vFronte.stahuje + vFronte.caka > 0) {
+      potvrditVymazanie = true
+      return
+    }
+    potvrditVymazanie = false
+    const ids = frontJazykov.map((p) => p.id)
+    if (uloha && !uloha.busy) skrytyVysledok = uloha.rev
+    if (!ids.length) return
+    await skus('odstranit', ids)
+    toast(`Z frontu odstránené: ${pocet(ids.length, 'video', 'videá', 'videí')} s jazykovými stopami. Stiahnuté súbory ostali na disku.`, 'ok')
   }
 
   async function nacitat() {
@@ -230,6 +255,48 @@
     </button>
   </form>
 
+  <p class="male tlmene nazvy-poradie">
+    Názvy videí: {popisNazvov(app.nastavenia?.nazvy_jazyky)} ·
+    <button class="odkaz" onclick={() => (app.stranka = 'nastavenia')}>Zmeniť</button>
+  </p>
+
+  {#if frontJazykov.length}
+    <section class="plocha front-jazykov" aria-label="Front s jazykovými stopami">
+      <Ikona meno="jazyky" velkost={18} />
+      <p class="male">
+        <strong>Vo fronte s jazykovými stopami:</strong>
+        {[
+          vFronte.stahuje && `sťahuje sa ${vFronte.stahuje}`,
+          vFronte.caka && `čaká ${vFronte.caka}`,
+          vFronte.hotove && `hotové ${vFronte.hotove}`,
+          vFronte.chyby && `chyby ${vFronte.chyby}`,
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+      </p>
+      <span class="medzera"></span>
+      {#if potvrditVymazanie}
+        <div class="potvrdenie" role="alertdialog" aria-label="Vymazať front s jazykovými stopami">
+          <p class="male">
+            Odstrániť z frontu {pocet(frontJazykov.length, 'video', 'videá', 'videí')} s jazykovými stopami?
+            {#if vFronte.stahuje}{pocet(vFronte.stahuje, 'video sa práve sťahuje', 'videá sa práve sťahujú', 'videí sa práve sťahuje')} – zruší sa.{/if}
+            Stiahnuté súbory ostanú na disku.
+          </p>
+          <button class="tl hlavne" onclick={() => vymazatFront(true)}>Vymazať frontu</button>
+          <button class="tl tiche" onclick={() => (potvrditVymazanie = false)}>Nie</button>
+        </div>
+      {:else}
+        <button class="tl tiche" onclick={() => (app.stranka = 'stahovanie')}>Otvoriť Sťahovanie</button>
+        <button class="tl tiche" onclick={() => vymazatFront()}><Ikona meno="vycistit" velkost={16} /> Vymazať frontu</button>
+      {/if}
+    </section>
+  {:else if uloha && !uloha.busy && uloha.rev !== skrytyVysledok && (uloha.file || uloha.error)}
+    <div class="front-jazykov prazdny">
+      <span class="medzera"></span>
+      <button class="tl tiche" onclick={() => vymazatFront()}><Ikona meno="vycistit" velkost={16} /> Vymazať frontu</button>
+    </div>
+  {/if}
+
   {#if (viac.length || kolekcie.length) && volbyViac}
     {#key viac.join(' ') + kolekcie.join(' ')}
       <JazykyViac odkazy={viac} {kolekcie} bind:volby={volbyViac} />
@@ -247,6 +314,9 @@
       {#if video.nahlad}<img src={video.nahlad} alt="" referrerpolicy="no-referrer" />{/if}
       <div>
         <h2>{video.nazov}</h2>
+        {#if video.povodny_nazov && video.povodny_nazov !== video.nazov}
+          <p class="tlmene male povodny" title="Pôvodný názov videa">Pôvodný názov: {video.povodny_nazov}</p>
+        {/if}
         <p class="tlmene male">
           {[video.autor, dlzka(video.dlzka), video.original && `pôvodne ${video.original.toLowerCase()}`].filter(Boolean).join(', ')}
         </p>
@@ -478,7 +548,7 @@
           </button>
           <span class="tlmene male cesta" title={app.nastavenia?.outdir}>do {app.nastavenia?.outdir}</span>
         </div>
-      {#if uloha && (uloha.busy || uloha.file || uloha.error || uloha.log.length)}
+      {#if uloha && (uloha.busy || uloha.file || uloha.error || uloha.log.length) && (uloha.busy || uloha.rev !== skrytyVysledok)}
         <div class="uloha" aria-live="polite" aria-label="Priebeh">
           {#if uloha.busy}
             <div class="uloha-hlava">
@@ -518,6 +588,45 @@
 </div>
 
 <style>
+  .nazvy-poradie {
+    margin-top: var(--s2);
+  }
+  .odkaz {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent-ink);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .front-jazykov {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s2) var(--s3);
+    margin-top: var(--s3);
+    padding: var(--s2) var(--s4);
+    color: var(--ink);
+  }
+  .front-jazykov.prazdny {
+    padding: 0;
+  }
+  .front-jazykov .medzera {
+    flex: 1;
+  }
+  .front-jazykov .potvrdenie {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s2);
+  }
+  .front-jazykov .potvrdenie p {
+    max-width: 52ch;
+  }
+  .povodny {
+    margin-top: 2px;
+  }
   .stranka {
     max-width: 1180px;
     padding: var(--s8) var(--s8) var(--s10);

@@ -9,7 +9,8 @@
   import Prepinac from '../components/Prepinac.svelte'
   import Segment from '../components/Segment.svelte'
   import VolbaJazykov from '../components/VolbaJazykov.svelte'
-  import { PRIORITA, vzorka, type VolbyJazykov, type ZisteneJazyky } from '../lib/jazyky'
+  import { PRIORITA, popisNazvov, vzorka, type VolbyJazykov, type ZisteneJazyky } from '../lib/jazyky'
+  import type { NazvyVidea } from '../lib/typy'
 
   let { url, jazyky: zaciatok = undefined }: { url: string; jazyky?: VolbyJazykov } = $props()
 
@@ -78,9 +79,63 @@
     if (sJazykmi && youtube && data && !zistene && !zistuje) zistitJazyky()
   })
 
+  // názvy videí v jazyku podľa poradia: jadro k názvom v jazykoch doplní pôvodný názov (oEmbed)
+  let zistujeNazvy = $state(false)
+  let nazvyHotove = new Set<string>()
+  let jazykKanalaPouzity = ''
+  const jazykKanala = $derived.by(() => {
+    const p = new Map<string, number>()
+    for (const v of zistene?.videa ?? []) if (v.original) p.set(v.original, (p.get(v.original) ?? 0) + 1)
+    return [...p.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
+  })
+
+  async function doplnitNazvy(znova = false) {
+    if (!data || !youtube || zistujeNazvy) return
+    const d = data
+    const chcem = d.entries
+      .slice(0, zobrazit)
+      .filter((e) => e.kandidati && Object.keys(e.kandidati).length && (znova || !nazvyHotove.has(e.id)))
+    if (!chcem.length) return
+    zistujeNazvy = true
+    jazykKanalaPouzity = jazykKanala
+    try {
+      const r = await volaj<{ id: string; nazov: string; jazyk: string; povodny: string; nazvy: NazvyVidea }[]>(
+        'nazvy_videi',
+        chcem.map((e) => ({ id: e.id, kandidati: e.kandidati, nazvy: e.nazvy ?? null })),
+        jazykKanala || null,
+      )
+      if (data !== d) return
+      const podla = new Map(r.map((x) => [x.id, x]))
+      for (const e of d.entries) {
+        const x = podla.get(e.id)
+        if (!x) continue
+        nazvyHotove.add(e.id)
+        if (x.nazov) e.title = x.nazov
+        e.povodny = x.povodny
+        e.jazyk = x.jazyk
+        e.nazvy = x.nazvy
+      }
+    } catch {
+      // názvy ostanú zo zoznamu; presne ich doplní sťahovanie
+    } finally {
+      zistujeNazvy = false
+    }
+  }
+
+  $effect(() => {
+    if (data && youtube && zobrazit) doplnitNazvy()
+  })
+  // keď vzorka ukáže pôvodný jazyk kanála, rozhodnúť znova (pôvodné názvy sú už v pamäti)
+  $effect(() => {
+    if (jazykKanala && jazykKanala !== jazykKanalaPouzity && data && !zistujeNazvy) doplnitNazvy(true)
+  })
+
   const kanal = $derived(/youtube\.com\/(@|channel\/|c\/|user\/)/.test(adresa))
   const zoznam = $derived(
-    (data?.entries ?? []).filter((e) => !hladat.trim() || e.title.toLowerCase().includes(hladat.trim().toLowerCase())),
+    (data?.entries ?? []).filter((e) => {
+      const h = hladat.trim().toLowerCase()
+      return !h || e.title.toLowerCase().includes(h) || (e.povodny ?? '').toLowerCase().includes(h)
+    }),
   )
   const spolu = $derived((data?.entries ?? []).reduce((s, e) => s + (e.duration ?? 0), 0))
 
@@ -96,6 +151,8 @@
       data = await volaj<Kolekcia>('kolekcia', adresa.trim(), karta)
       vybrane = new Set(data.entries.map((e) => e.url))
       zistene = null
+      nazvyHotove = new Set()
+      jazykKanalaPouzity = ''
     } catch (e) {
       chyba = e instanceof ChybaJadra ? e.message : String(e)
     } finally {
@@ -116,7 +173,17 @@
 
   async function pridat() {
     if (!data) return
-    const polozky = data.entries.filter((e) => vybrane.has(e.url)).map((e) => ({ url: e.url, title: e.title }))
+    const polozky = data.entries
+      .filter((e) => vybrane.has(e.url))
+      .map((e) => ({
+        url: e.url,
+        title: e.title,
+        nazvy: e.nazvy
+          ? $state.snapshot(e.nazvy)
+          : e.kandidati
+            ? { povodny: '', jazyk_originalu: jazykKanala, kandidati: $state.snapshot(e.kandidati) }
+            : null,
+      }))
     const r = await skus<{ pridane: number; uz_vo_fronte: number }>(
       'pridat_vybrane',
       polozky,
@@ -190,6 +257,16 @@
     </div>
 
     {#if youtube}
+      <p class="male tlmene nazvy-poradie" aria-live="polite">
+        Názvy videí: {popisNazvov(app.nastavenia?.nazvy_jazyky)}{zistujeNazvy ? ' · zisťujem názvy…' : ''} ·
+        <button
+          class="odkaz"
+          onclick={() => {
+            app.dialog = null
+            app.stranka = 'nastavenia'
+          }}>Zmeniť</button
+        >
+      </p>
       <div class="jazyky-prepinac" class:on={sJazykmi}>
         <Prepinac
           nazov="S jazykovými stopami"
@@ -219,7 +296,7 @@
               {#if e.duration}<span class="cas cisla">{dlzka(e.duration)}</span>{/if}
               <span class="znacka" aria-hidden="true">{#if on}<Ikona meno="fajka" velkost={14} hrubka={2.6} />{/if}</span>
             </span>
-            <span class="nazov">{e.title}</span>
+            <span class="nazov" title={e.povodny && e.povodny !== e.title ? `Pôvodný názov: ${e.povodny}` : undefined}>{e.title}</span>
             {#if e.date}<span class="male tlmene">{datum(e.date)}</span>{/if}
           </button>
         </li>
@@ -388,6 +465,18 @@
   }
   .medzera {
     flex: 1;
+  }
+  .nazvy-poradie {
+    margin: 0 0 var(--s2);
+  }
+  .odkaz {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent-ink);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
   }
   .jazyky-prepinac {
     margin-top: var(--s3);

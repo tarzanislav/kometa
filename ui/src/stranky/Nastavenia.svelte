@@ -6,6 +6,7 @@
   import type { StavAktualizacie } from '../lib/typy'
   import Segment from '../components/Segment.svelte'
   import NahladTemy from './NahladTemy.svelte'
+  import PoradieNazvov from '../components/PoradieNazvov.svelte'
 
   const n = $derived(app.nastavenia!)
   let rezim = $state(app.nastavenia?.rezim ?? 'auto')
@@ -140,6 +141,17 @@
             { id: 'opus', text: 'Len Opus' },
           ]}
         />
+      </div>
+      <div class="riadok-zvuk" id="nazvy-videi">
+        <div>
+          <p class="nazov-zvuk">Jazyk názvov videí z YouTube</p>
+          <p class="male tlmene">
+            Názov videa (aj meno súboru) v prvom jazyku, v ktorom ho video na YouTube má – preklad od autora alebo
+            strojový preklad YouTube. Keď ho nemá v žiadnom, ostane pôvodný názov. Platí pre kanály, playlisty aj
+            jednotlivé videá.
+          </p>
+        </div>
+        <PoradieNazvov />
       </div>
       <Prepinac
         nazov="Po spustení pokračovať v nedokončených"

@@ -122,6 +122,9 @@ pub struct Polozka {
     /// lekcia kurzu (kľúč v `kometa-kurz.json`) – po stiahnutí sa doplní prehľad kurzu
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lekcia: String,
+    /// názvy videa z YouTube v jazykoch (z výberu kanála alebo zoznamu) – pozri `nazvy_yt`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nazvy: Option<super::nazvy_yt::NazvyVidea>,
 }
 
 /// Stav rozbaľovania: „caka“ (na ďalšie časti), „bezi“, „hotovo“, „heslo“, „chyba“, „cast“
@@ -160,6 +163,7 @@ pub struct Nova {
     pub prihlasenie: bool,
     pub setrne: bool,
     pub lekcia: String,
+    pub nazvy: Option<super::nazvy_yt::NazvyVidea>,
 }
 
 pub struct Beh {
@@ -282,6 +286,7 @@ impl Fronta {
                 prihlasenie: false,
                 setrne: false,
                 lekcia: String::new(),
+                nazvy: None,
             })
             .collect();
         let pridane = self.pridaj(nove).len();
@@ -375,6 +380,7 @@ impl Fronta {
                 prihlasenie: n.prihlasenie,
                 setrne: n.setrne,
                 lekcia: n.lekcia,
+                nazvy: n.nazvy,
             });
             pridane.push(id);
         }

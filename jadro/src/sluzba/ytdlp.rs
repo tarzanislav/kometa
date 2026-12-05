@@ -242,20 +242,122 @@ pub async fn info(
     .await
 }
 
-/// Zoznam videí playlistu alebo kanála: {title, uploader, url, entries:[{url,title,duration,…}]}.
-pub async fn zoznam(exe: &Path, url: &str, s: &Spolocne) -> Vysledok<Value> {
-    let v = s_cookies_ak_treba(s, |s| async move {
+/// Surový zoznam (`--flat-playlist`); `lang` = jazyk rozhrania YouTube pre názvy (bez neho
+/// yt-dlp pýta anglické).
+async fn zoznam_raz(exe: &Path, url: &str, s: &Spolocne, lang: Option<&str>) -> Vysledok<Value> {
+    s_cookies_ak_treba(s, |s| async move {
         let mut a = s.argumenty();
         a.extend([
             "-J".into(),
             "--flat-playlist".into(),
             "--ignore-errors".into(),
-            "--".into(),
-            url.to_string(),
         ]);
+        if let Some(l) = lang {
+            // len pri zozname: názvy v jazyku; formáty sa tu nezisťujú (pozri nazvy_yt)
+            a.extend(["--extractor-args".into(), format!("youtube:lang={l}")]);
+        }
+        a.extend(["--".into(), url.to_string()]);
         json(exe, &a, &CancellationToken::new()).await
     })
-    .await?;
+    .await
+}
+
+/// Názov kolekcie bez prípony karty kanála („Kanál - Videos“ → „Kanál“).
+fn titul_kolekcie(v: &Value) -> String {
+    let mut titul = ["title", "playlist_title", "uploader"]
+        .iter()
+        .find_map(|k| v.get(*k).and_then(Value::as_str).filter(|t| !t.is_empty()))
+        .unwrap_or("")
+        .to_string();
+    if let Some(k) = v
+        .get("channel")
+        .and_then(Value::as_str)
+        .filter(|k| !k.is_empty())
+    {
+        if titul.starts_with(k) && titul[k.len()..].starts_with(" - ") {
+            return k.to_string();
+        }
+    }
+    for k in [
+        " - Videos",
+        " - Videá",
+        " - Videa",
+        " - Shorts",
+        " - Live",
+        " - Naživo",
+        " - Živě",
+    ] {
+        if let Some(t) = titul.strip_suffix(k) {
+            titul = t.to_string();
+        }
+    }
+    titul
+}
+
+/// Zoznam videí playlistu alebo kanála: {title, uploader, url, entries:[{url,title,duration,…}]}.
+/// Pri YouTube s jazykmi názvov (`jazyky_nazvov`, napr. cs, sk, en) zistí názvy videí aj kanála
+/// v každom jazyku (jeden beh yt-dlp navyše na jazyk) – pri videu `kandidati` {jazyk: názov}
+/// a `title` podľa poradia (pôvodný názov doplní okno cez oEmbed, pozri `nazvy_yt`).
+pub async fn zoznam(
+    exe: &Path,
+    url: &str,
+    s: &Spolocne,
+    jazyky_nazvov: &[String],
+) -> Vysledok<Value> {
+    let jazyky = super::nazvy_yt::ocisti(jazyky_nazvov);
+    let youtube = super::zdroje::nazov_zdroja(url) == "YouTube";
+    let ine: Vec<(String, &'static str)> = if youtube {
+        jazyky
+            .iter()
+            .filter(|k| *k != "en")
+            .filter_map(|k| Some((k.clone(), super::nazvy_yt::hl(k)?)))
+            .collect()
+    } else {
+        vec![]
+    };
+    let (v, preklady) = tokio::join!(
+        zoznam_raz(exe, url, s, None),
+        futures_util::future::join_all(ine.iter().map(|(_, hl)| zoznam_raz(exe, url, s, Some(hl))))
+    );
+    let v = v?;
+    // id → {jazyk: názov}; predvolený beh je anglický
+    let mut kandidati: std::collections::HashMap<
+        String,
+        std::collections::BTreeMap<String, String>,
+    > = Default::default();
+    let mut tituly: std::collections::BTreeMap<String, String> = Default::default();
+    let mut zapis = |kod: &str, z: &Value| {
+        let t = titul_kolekcie(z);
+        if !t.is_empty() {
+            tituly.insert(kod.to_string(), t);
+        }
+        for e in z
+            .get("entries")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let (Some(id), Some(t)) = (
+                e.get("id").and_then(Value::as_str),
+                e.get("title")
+                    .and_then(Value::as_str)
+                    .filter(|t| !t.trim().is_empty()),
+            ) {
+                kandidati
+                    .entry(id.to_string())
+                    .or_default()
+                    .insert(kod.to_string(), t.trim().to_string());
+            }
+        }
+    };
+    if youtube && !jazyky.is_empty() {
+        zapis("en", &v);
+        for ((kod, _), p) in ine.iter().zip(&preklady) {
+            if let Ok(p) = p {
+                zapis(kod, p);
+            }
+        }
+    }
     let mut polozky = vec![];
     for e in v
         .get("entries")
@@ -281,25 +383,36 @@ pub async fn zoznam(exe: &Path, url: &str, s: &Spolocne) -> Vysledok<Value> {
                 continue;
             }
         }
+        let titul_en = e
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+            .unwrap_or(if id.is_empty() { &u } else { id })
+            .to_string();
+        let k = kandidati.remove(id).unwrap_or_default();
+        let titul = if k.is_empty() {
+            titul_en
+        } else {
+            super::nazvy_yt::nazov_kolekcie(k.clone(), &jazyky, &titul_en)
+        };
         polozky.push(serde_json::json!({
             "url": u,
-            "title": e.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or(if id.is_empty() { &u } else { id }),
+            "title": titul,
             "duration": e.get("duration"),
             "id": id,
             "date": e.get("upload_date").and_then(Value::as_str).unwrap_or(""),
             "views": e.get("view_count"),
+            "kandidati": k,
         }));
     }
-    let mut titul = ["title", "playlist_title", "uploader"]
-        .iter()
-        .find_map(|k| v.get(*k).and_then(Value::as_str).filter(|t| !t.is_empty()))
-        .unwrap_or("Playlist")
-        .to_string();
-    for k in [" - Videos", " - Videá", " - Shorts", " - Live"] {
-        if let Some(t) = titul.strip_suffix(k) {
-            titul = t.to_string();
-        }
-    }
+    let zaloha = Some(titul_kolekcie(&v))
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "Playlist".into());
+    let titul = if youtube && !jazyky.is_empty() {
+        super::nazvy_yt::nazov_kolekcie(tituly, &jazyky, &zaloha)
+    } else {
+        zaloha
+    };
     Ok(serde_json::json!({
         "title": titul,
         "uploader": v.get("uploader").or(v.get("channel")).and_then(Value::as_str).unwrap_or(""),
@@ -415,6 +528,8 @@ pub struct Uloha<'a> {
     pub spolocne: Spolocne,
     /// prepínače na vloženie údajov, kapitol a obrázka (pozri [`super::doplnky::argumenty_ytdlp`])
     pub doplnky: Vec<String>,
+    /// názov výsledku namiesto názvu z yt-dlp (preložený názov z YouTube, pozri `nazvy_yt`)
+    pub nazov: Option<String>,
 }
 
 /// Stiahne video samotným yt-dlp (s FFmpeg). Vráti cestu k výsledku.
@@ -460,8 +575,24 @@ async fn stiahni_raz(
         "-P".into(),
         u.priecinok.to_string_lossy().into_owned(),
         "-o".into(),
-        "%(title).120B [%(id)s].%(ext)s".into(),
+        match &u.nazov {
+            // doslovný text v šablóne: % zdvojiť; znaky, ktoré by vytvorili priečinok, preč
+            Some(n) => format!(
+                "{} [%(id)s].%(ext)s",
+                super::zdroje::bezpecny_nazov(n, 120).replace('%', "%%")
+            ),
+            None => "%(title).120B [%(id)s].%(ext)s".into(),
+        },
     ]);
+    if let Some(n) = &u.nazov {
+        // aj názov vložený do súboru (--embed-metadata); náhrada v regulárnom výraze Pythonu
+        a.extend([
+            "--replace-in-metadata".into(),
+            "title".into(),
+            "^.*$".into(),
+            n.replace('\\', "\\\\"),
+        ]);
+    }
     a.extend(extra);
     if let Some(l) = u.limit {
         a.extend(["--limit-rate".into(), l.to_string()]);

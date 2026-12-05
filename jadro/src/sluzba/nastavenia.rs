@@ -41,7 +41,7 @@ pub const ZVUK: [(&str, &str); 3] = [
 ];
 
 /// Kľúče, ktoré smie meniť okno.
-pub const KLUCE_OKNA: [&str; 31] = [
+pub const KLUCE_OKNA: [&str; 32] = [
     "outdir",
     "konverzia_priecinok",
     "dl_preset",
@@ -73,6 +73,7 @@ pub const KLUCE_OKNA: [&str; 31] = [
     "kurzy_format",
     "setrne_rychlost",
     "setrne_pauza",
+    "nazvy_jazyky",
 ];
 
 /// Domovský priečinok používateľa.
@@ -368,6 +369,22 @@ impl Nastavenia {
         }
     }
 
+    /// Poradie jazykov názvov videí z YouTube (za nimi pôvodný názov); prázdne = vždy pôvodný.
+    pub fn jazyky_nazvov(&self) -> Vec<String> {
+        match self.data.get("nazvy_jazyky").and_then(Value::as_array) {
+            Some(a) => super::nazvy_yt::ocisti(
+                &a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>(),
+            ),
+            None => super::nazvy_yt::PREDVOLENE
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        }
+    }
+
     /// Kľúče, ktoré vidí okno.
     pub fn pre_okno(&self) -> Value {
         let mut m = Map::new();
@@ -426,6 +443,7 @@ fn predvolene() -> Map<String, Value> {
         "kurzy_format": "video",
         "setrne_rychlost": 2,
         "setrne_pauza": 45,
+        "nazvy_jazyky": super::nazvy_yt::PREDVOLENE,
     });
     match v {
         Value::Object(m) => m,
@@ -476,6 +494,13 @@ pub fn over(k: &str, v: &Value) -> Option<Value> {
         "rezim" => jedno_z(v, &["auto", "den", "noc"], "auto"),
         "mode" => jedno_z(v, &["video", "existing", "audio"], "video"),
         "kontajner" => jedno_z(v, &["mkv", "mp4"], "mkv"),
+        "nazvy_jazyky" => json!(super::nazvy_yt::ocisti(
+            &v.as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        )),
         "max_height" => jedno_z(v, &KVALITY, "Najlepšia"),
         "kurzy_format" => jedno_z(v, &formaty, "video"),
         // šetrné sťahovanie: MB/s a sekundy prestávky medzi videami

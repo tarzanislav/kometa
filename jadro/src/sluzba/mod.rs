@@ -18,6 +18,7 @@ pub mod napalovanie;
 pub mod nastavenia;
 pub mod nastroje;
 pub mod nazvy;
+pub mod nazvy_yt;
 pub mod osnova;
 pub mod pomocnici;
 pub mod prehlad;
@@ -136,6 +137,7 @@ pub const METODY: &[&str] = &[
     "jazyky_zistit",
     "jazyky_stiahnut",
     "jazyky_zrusit",
+    "nazvy_videi",
     "vybrat_priecinok",
     "vybrat_video",
     "prihlasit",
@@ -1242,6 +1244,14 @@ impl Sluzba {
             "aktualizacia_instaluj" => aktualizacie::instaluj(v)?,
             "aktualizacia_pri_starte" => aktualizacie::pri_starte(v),
             "jazyky_nacitat" => jazyky::nacitaj(v, &arg::<String>(a, 0)?).await?,
+            "nazvy_videi" => {
+                jazyky::nazvy_videi(
+                    v,
+                    arg::<Vec<Value>>(a, 0)?,
+                    &arg::<Option<String>>(a, 1)?.unwrap_or_default(),
+                )
+                .await
+            }
             "jazyky_stiahnut" => {
                 jazyky::stiahni(v, &arg::<Map<String, Value>>(a, 0)?)?;
                 Value::Null
@@ -1314,6 +1324,7 @@ impl Sluzba {
             "platforma": if cfg!(windows) { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" },
             "nastavenia": n.pre_okno(),
             "jazyky_poradie": n.jazyky(),
+            "nazvy_podporovane": nazvy_yt::podporovane(),
             "formaty": nastavenia::FORMATY.iter().map(|(id, nazov)| json!({"id": id, "nazov": nazov})).collect::<Vec<_>>(),
             "prehliadace": nastavenia::PREHLIADACE,
             "zvuk": nastavenia::ZVUK.iter().map(|(k, t)| (k.to_string(), json!(t))).collect::<Map<String, Value>>(),
@@ -1514,11 +1525,23 @@ impl Sluzba {
         }
         let exe = self.v.nastroje.ytdlp().ok_or_else(|| chyba("Playlisty a kanály načíta pomocník yt-dlp – v Nastaveniach klikni na „Doinštalovať yt-dlp“."))?;
         let karta = if karta.is_empty() { "videos" } else { karta };
-        let spol = ytdlp::Spolocne {
-            prehliadac: self.v.nastavenia.lock().unwrap().text("cookies_browser"),
-            ..Default::default()
+        let (spol, jazyky_nazvov) = {
+            let n = self.v.nastavenia.lock().unwrap();
+            (
+                ytdlp::Spolocne {
+                    prehliadac: n.text("cookies_browser"),
+                    ..Default::default()
+                },
+                n.jazyky_nazvov(),
+            )
         };
-        let mut d = ytdlp::zoznam(&exe, &zdroje::adresa_kolekcie(url, karta), &spol).await?;
+        let mut d = ytdlp::zoznam(
+            &exe,
+            &zdroje::adresa_kolekcie(url, karta),
+            &spol,
+            &jazyky_nazvov,
+        )
+        .await?;
         if let Some(e) = d.get_mut("entries").and_then(Value::as_array_mut) {
             for x in e {
                 let n = zdroje::nahlad_youtube(x["url"].as_str().unwrap_or(""));
@@ -1562,6 +1585,10 @@ impl Sluzba {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string(),
+                    nazvy: p
+                        .get("nazvy")
+                        .filter(|_| youtube)
+                        .and_then(|n| serde_json::from_value(n.clone()).ok()),
                     format: format_pre(&url, &preset),
                     jazyky: jazyky.clone().filter(|_| youtube),
                     url,
@@ -1629,6 +1656,7 @@ impl Sluzba {
                 prihlasenie: false,
                 setrne: false,
                 lekcia: String::new(),
+                nazvy: None,
             })
             .collect();
         let n = self.v.fronta.lock().unwrap().pridaj(nove).len();

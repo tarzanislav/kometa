@@ -36,6 +36,7 @@ sevenz-rust2 = { version = "0.25", default-features = false, features = ["aes256
 unrar = "0.5"
 lofty = "0.25"
 cd-da-reader = "1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(windows)'.dependencies]
 # napaľovanie cez IMAPI2 (súčasť Windows)
