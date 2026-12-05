@@ -609,7 +609,12 @@ async fn stiahni_raz(
     }
     a.extend(["--".into(), u.url.to_string()]);
     tokio::fs::create_dir_all(u.priecinok).await?;
-    let mut ch = prikaz(u.exe)
+    let mut c = prikaz(u.exe);
+    if u.proxy.is_some() {
+        // cez proxy Komety ide všetko – ani adresy z NO_PROXY ho nesmú obísť (strop linky)
+        c.env_remove("NO_PROXY").env_remove("no_proxy");
+    }
+    let mut ch = c
         .args(&a)
         .spawn()
         .map_err(|e| Chyba::Ine(format!("yt-dlp sa nepodarilo spustiť: {e}")))?;

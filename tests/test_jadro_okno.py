@@ -86,7 +86,7 @@ NAZVY_YT: dict = {}
 VELKY = bytes((i * 7 + (i >> 9)) & 0xFF for i in range(24 << 20))
 # šetrenie linky: súbor na plnej rýchlosti servera (strop určuje Kometa) a rýchlosť jedného
 # spojenia falošného testovacieho servera na meranie linky
-LINKA_SUBOR = VELKY + VELKY[: 16 << 20]
+LINKA_SUBOR = VELKY + VELKY
 LINKA_TEST_RYCHLOST = 1 << 20
 MB = 1 << 20
 FALOSNY_YTDLP = b"#!/bin/sh\necho 2099.01.01\n" + b"#" * 4096
@@ -973,30 +973,31 @@ def setrenie_linky(out: Path):
         u = BASE + "/linka/subor.bin"
         o.data("pridat", u, "video")
         o.cakaj(lambda s: (polozka(s, u) or {}).get("stav") == "stahuje", 20)
+        # rýchlosť položky (priebeh) aj celej Komety (meria jadro, posledných 5 s)
         body, stavy = [], []
         t0 = time.time()
-        zaznamenaj(o, u, body, t0 + 5.0, stavy)
-        r1 = rychlost_z_bodov(body, t0 + 1.0, t0 + 5.0)
-        o.data("ulozit_nastavenia", {"linka_mbs": 6})
+        zaznamenaj(o, u, body, t0 + 6.0, stavy)
+        r1 = rychlost_z_bodov(body, t0 + 1.0, t0 + 6.0)
+        rc1 = o.data("stav")["linka"]["rychlost"]
+        o.data("ulozit_nastavenia", {"linka_mbs": 4})
         tz = time.time()
-        zaznamenaj(o, u, body, tz + 3.3, stavy)
-        r2 = rychlost_z_bodov(body, tz + 0.8, tz + 3.3)
-        # rýchlosť celej Komety (posledných 5 s) – porovnať s rýchlosťou položky za ten istý čas
-        rc = o.data("stav")["linka"]["rychlost"]
-        r5 = rychlost_z_bodov(body, body[-1][0] - 5.0, body[-1][0])
+        zaznamenaj(o, u, body, tz + 6.0, stavy)
+        r2 = rychlost_z_bodov(body, tz + 1.0, tz + 6.0)
+        rc2 = o.data("stav")["linka"]["rychlost"]
         o.data("ulozit_nastavenia", {"linka_zapnute": False})
         s = o.cakaj(lambda s: (polozka(s, u) or {}).get("stav") in ("hotovo", "chyba"), 30)
         p = polozka(s, u)
-        skontroluj("strop 2 MB/s pre sťahovanie viacerými spojeniami (±10 %)", abs(r1 - 2 * MB) <= 0.10 * 2 * MB,
-                   f"{r1 / MB:.2f} MB/s")
-        skontroluj("zmena na 6 MB/s počas sťahovania platí hneď (±12 %)", abs(r2 - 6 * MB) <= 0.12 * 6 * MB,
-                   f"{r2 / MB:.2f} MB/s")
-        skontroluj("rýchlosť celej Komety v stave zodpovedá sťahovaniu", abs(rc - r5) <= 0.2 * r5, (rc, r5))
+        skontroluj("strop 2 MB/s pre sťahovanie viacerými spojeniami (±10 %)",
+                   abs(r1 - 2 * MB) <= 0.10 * 2 * MB and abs(rc1 - 2 * MB) <= 0.10 * 2 * MB,
+                   f"položka {r1 / MB:.2f} MB/s, Kometa {rc1 / MB:.2f} MB/s")
+        skontroluj("zmena na 4 MB/s počas sťahovania platí hneď (±12 %)",
+                   abs(r2 - 4 * MB) <= 0.12 * 4 * MB and abs(rc2 - 4 * MB) <= 0.12 * 4 * MB,
+                   f"položka {r2 / MB:.2f} MB/s, Kometa {rc2 / MB:.2f} MB/s")
         skontroluj("po vypnutí naplno: súbor celý, sťahovanie sa nezastavilo ani nezačalo znova",
                    p["stav"] == "hotovo" and (ciel / p["subor"]).read_bytes() == LINKA_SUBOR
                    and all(x == "stahuje" for x in stavy)
                    and not any("Pokračujem" in z for z in s["zaznam"]), (p, set(stavy)))
-        skontroluj("záznam: zmena šetrenia linky", any("Šetrenie linky: najviac 6,0 MB/s" in z for z in s["zaznam"])
+        skontroluj("záznam: zmena šetrenia linky", any("Šetrenie linky: najviac 4,0 MB/s" in z for z in s["zaznam"])
                    and any("Šetrenie linky je vypnuté" in z for z in s["zaznam"]), s["zaznam"][-8:])
 
         o.data("ulozit_nastavenia", {"linka_zapnute": True, "linka_rezim": "podiel", "linka_podiel": 25,
@@ -1062,7 +1063,11 @@ def ytdlp_linka(out: Path):
                                      "linka_mbs": 1})
         u = BASE + "/media/linka.mp4"
         o.data("pridat", u, "video")
-        o.cakaj(lambda s: (polozka(s, u) or {}).get("hotovo", 0) > 200_000, 60)
+        # začiatok sťahovania podľa dát, ktoré prešli cez proxy (priebeh hlási yt-dlp po veľkých blokoch)
+        t_start = time.time()
+        s0 = o.cakaj(lambda s: s["linka"]["rychlost"] > 300_000
+                     or (polozka(s, u) or {}).get("stav") in ("hotovo", "chyba"), 60)
+        pri_starte = dict(polozka(s0, u) or {}, rychlost_kometa=s0["linka"]["rychlost"])
         proxy = []
         for pid in procesy_s_argumentom("--proxy"):
             try:
@@ -1084,7 +1089,10 @@ def ytdlp_linka(out: Path):
         o.data("ulozit_nastavenia", {"linka_zapnute": False})
         s = o.cakaj(lambda s: (polozka(s, u) or {}).get("stav") in ("hotovo", "chyba"), 60)
         p = polozka(s, u)
-        skontroluj("yt-dlp: strop 1 MB/s (±15 %)", abs(r1 - MB) <= 0.15 * MB, f"{r1 / MB:.2f} MB/s")
+        info = dict(ytdlp=s["nastroje"].get("ytdlp_verzia"), velkost=m.stat().st_size, hotovo_pri_starte=pri_starte.get("hotovo"),
+                    stav_pri_starte=pri_starte.get("stav"), kometa_pri_starte=pri_starte.get("rychlost_kometa"),
+                    trvanie=round(time.time() - t_start, 1))
+        skontroluj("yt-dlp: strop 1 MB/s (±15 %)", abs(r1 - MB) <= 0.15 * MB, (f"{r1 / MB:.2f} MB/s", info))
         skontroluj("yt-dlp: zmena na 3 MB/s platí hneď, bez reštartu yt-dlp (±15 %)",
                    abs(r2 - 3 * MB) <= 0.15 * 3 * MB and pred and pred == po, (f"{r2 / MB:.2f} MB/s", pred, po))
         skontroluj("yt-dlp cez proxy: video stiahnuté celé", p["stav"] == "hotovo"
