@@ -119,3 +119,63 @@ jobs:
       - name: Kontrola kódu aplikácie
         if: runner.os == 'Linux'
         run: cargo clippy --locked -p kometa-aplikacia --all-targets -- -D warnings
+
+  instalator:
+    name: Inštalátor Windows (NSIS) – aktualizácia, kým sa Kometa zatvára
+    # len kontrola: inštalátor sa zostaví a vyskúša na serveri CI, nič sa nezverejní
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Tauri CLI (pevná verzia ako pri vydaní)
+        shell: bash
+        run: npm install --prefix "$RUNNER_TEMP/tauri" --no-audit --no-fund @tauri-apps/cli@2.12.6
+      - name: Zostavenie inštalátora NSIS
+        shell: bash
+        working-directory: aplikacia
+        run: '"$RUNNER_TEMP/tauri/node_modules/.bin/tauri" build --ci --bundles nsis'
+      - name: Inštalácia a aktualizácia bez otázok (/P), kým Kometa ešte beží
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1).FullName
+          $kam = Join-Path $env:RUNNER_TEMP 'Kometa skuska'
+          $p = Start-Process -FilePath $setup -ArgumentList '/S', "/D=$kam" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Prvá inštalácia skončila kódom $($p.ExitCode)." }
+          $exe = (Get-ChildItem $kam -Filter *.exe | Where-Object Name -ne 'uninstall.exe' | Select-Object -First 1).FullName
+          if (-not $exe) { throw "V $kam chýba program Komety." }
+          Write-Host "Nainštalované: $exe"
+          # nainštalovaná je „staršia verzia“ – ďalšia inštalácia je aktualizácia ako z Komety
+          $kluc = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Kometa'
+          $verzia = (Get-ItemProperty $kluc).DisplayVersion
+          Set-ItemProperty $kluc -Name DisplayVersion -Value '0.0.1'
+          $k = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 8
+          if ($k.HasExited) {
+            Write-Host "::warning::Kometa sa na serveri CI nespustila (kód $($k.ExitCode)) – čakanie inštalátora sa nedá vyskúšať."
+            exit 0
+          }
+          # aktualizácia ako z Komety: s priebehom a bez otázok
+          $i = Start-Process -FilePath $setup -ArgumentList '/P', "/D=$kam" -PassThru
+          $null = $i.Handle
+          Start-Sleep -Seconds 5
+          if ($i.HasExited -or $k.HasExited) {
+            Stop-Process -Id $k.Id -Force -ErrorAction SilentlyContinue
+            throw "Inštalátor nečakal na zatvorenie Komety (inštalátor skončil: $($i.HasExited), Kometa skončila: $($k.HasExited))."
+          }
+          Write-Host 'Inštalátor čaká, kým sa Kometa zatvorí – zatváram ju.'
+          Stop-Process -Id $k.Id -Force
+          if (-not $i.WaitForExit(120000)) {
+            Stop-Process -Id $i.Id -Force
+            throw 'Inštalátor neskončil ani 2 minúty po zatvorení Komety.'
+          }
+          if ($i.ExitCode -ne 0) { throw "Aktualizácia skončila kódom $($i.ExitCode)." }
+          if (-not (Test-Path $exe)) { throw 'Po aktualizácii chýba program Komety.' }
+          $po = (Get-ItemProperty $kluc).DisplayVersion
+          if ($po -ne $verzia) { throw "Po aktualizácii je verzia $po, čakala sa $verzia." }
+          Get-Process | Where-Object { $_.Path -eq $exe } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host 'Aktualizácia prešla: inštalátor počkal na zatvorenie Komety a dokončil sa.'

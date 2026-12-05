@@ -10,6 +10,9 @@
 //!    sa dookola a okno to povie.
 //!
 //! Inštalátor beží viditeľne (Windows s ukazovateľom priebehu, bez otázok), nič sa nespúšťa skryto.
+//! Vo Windows sa spustí až po úplnom zatvorení Komety (pomocný skript `instaluj.cmd` počká na jej
+//! proces) – inštalátor by inak Kometu zastihol pri zatváraní a skončil hláškou, že ju nemôže
+//! zavrieť. Počas napaľovania disku sa inštalácia nespustí (disk by sa pokazil).
 
 use super::Vnutro;
 use crate::chyba::{Chyba, Vysledok};
@@ -207,8 +210,60 @@ pub fn sucet_zo_zoznamu(zoznam: &str, meno: &str) -> Option<String> {
 
 fn nedokoncena(verzia: &str) -> String {
     format!(
-        "Inštalácia verzie {verzia} sa minule nedokončila. Skús „Nainštalovať teraz“, alebo inštalačku stiahni z GitHubu."
+        "Inštalácia verzie {verzia} sa minule nedokončila (inštalátor možno nemohol zatvoriť Kometu). \
+         Skús „Nainštalovať teraz“ znova. Ak to nepomôže, zatvor Kometu a inštalačku stiahni z GitHubu."
     )
+}
+
+/// Prečo sa aktualizácia práve teraz nemôže nainštalovať (Kometa sa pri nej zatvára).
+pub fn prekazka_instalacie(v: &Vnutro) -> Option<String> {
+    v.napalovanie.lock().unwrap().bezi().then(|| {
+        "Práve sa napaľuje disk – zatvorenie Komety by ho pokazilo. \
+         Aktualizáciu nainštaluj, keď napaľovanie skončí."
+            .to_string()
+    })
+}
+
+/// Pomocný skript pre Windows (`aktualizacia\instaluj.cmd`): počká, kým sa Kometa (číslo procesu
+/// `%1`) naozaj zatvorí – najviac asi minútu –, potom spustí inštalátor `%2` s priebehom a bez
+/// otázok (`/P`) a po ňom znova Kometu `%3`. Cesty dostane ako argumenty (nie v texte skriptu),
+/// takže mu nevadí diakritika v mene používateľa. Systémové príkazy volá celou cestou (iný
+/// `find` v PATH, napr. z Gitu, by čakanie pokazil).
+pub const SKRIPT_INSTALACIE: &str = "@echo off\r\n\
+rem Kometa - aktualizacia: pocka na zatvorenie Komety, spusti instalator a potom znova Kometu.\r\n\
+rem %1 = cislo procesu Komety, %2 = instalator, %3 = Kometa\r\n\
+set /a pokus=0\r\n\
+:caka\r\n\
+\"%SystemRoot%\\System32\\tasklist.exe\" /FI \"PID eq %~1\" /NH 2>nul | \"%SystemRoot%\\System32\\find.exe\" \" %~1 \" >nul || goto instaluj\r\n\
+set /a pokus+=1\r\n\
+if %pokus% geq 60 goto instaluj\r\n\
+\"%SystemRoot%\\System32\\ping.exe\" -n 2 127.0.0.1 >nul\r\n\
+goto caka\r\n\
+:instaluj\r\n\
+start \"\" /wait \"%~2\" /P\r\n\
+start \"\" \"%~3\"\r\n";
+
+/// Spustí `skript` (SKRIPT_INSTALACIE) bez okna: po skončení procesu `pid` inštalátor, potom Kometu.
+#[cfg(windows)]
+pub fn spusti_skript_instalacie(
+    skript: &Path,
+    pid: u32,
+    instalator: &Path,
+    program: &Path,
+) -> std::io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    // cmd /S /C ""skript" pid "inštalátor" "program"" – vonkajšie úvodzovky cmd odstráni
+    let prikaz = format!(
+        "\"\"{}\" {pid} \"{}\" \"{}\"\"",
+        skript.display(),
+        instalator.display(),
+        program.display()
+    );
+    std::process::Command::new("cmd")
+        .args(["/D", "/S", "/C"])
+        .raw_arg(prikaz)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn()
 }
 
 fn nastav(v: &Vnutro, f: impl FnOnce(&mut StavAktualizacie)) {
@@ -475,6 +530,10 @@ pub fn instaluj(v: &Arc<Vnutro>) -> Vysledok<Value> {
             "Súbor aktualizácie sa zmenil alebo poškodil – stiahne sa znova.".into(),
         ));
     }
+    if let Some(p) = prekazka_instalacie(v) {
+        nastav(v, |s| s.chyba = Some(p.clone()));
+        return Err(Chyba::Ine(p));
+    }
     c.pokusy += 1;
     uloz_caka(v, &c)?;
     let balik = v.aktualizacia.lock().unwrap().balik;
@@ -491,7 +550,9 @@ pub fn instaluj(v: &Arc<Vnutro>) -> Vysledok<Value> {
     }
     let zavriet = vysledok?;
     if zavriet && !skuska() {
-        // zavrieť aplikáciu, aby inštalátor mohol vymeniť jej súbory
+        // zavrieť aplikáciu, aby inštalátor mohol vymeniť jej súbory; pri zatváraní sa uloží
+        // front (rozbehnuté sťahovania a rozbaľovanie pokračujú po spustení) a zastavia sa
+        // konverzie a čítanie CD aj s ich FFmpeg (Sluzba::zatvor)
         let v2 = v.clone();
         v.rt_spawn(async move {
             tokio::time::sleep(Duration::from_millis(400)).await;
@@ -516,18 +577,10 @@ fn spusti_instalaciu(v: &Vnutro, balik: Balik, subor: &Path, verzia: &str) -> Vy
         Balik::Instalator => {
             #[cfg(windows)]
             {
-                use std::os::windows::process::CommandExt;
-                // inštalátor s priebehom a bez otázok (/P), po skončení znova Kometa
-                let prikaz = format!(
-                    "start \"\" /wait \"{}\" /P & start \"\" \"{}\"",
-                    subor.display(),
-                    exe.display()
-                );
-                std::process::Command::new("cmd")
-                    .arg("/C")
-                    .raw_arg(prikaz)
-                    .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-                    .spawn()?;
+                // inštalátor až po zatvorení Komety, s priebehom a bez otázok (/P), potom Kometa
+                let skript = priecinok(v).join("instaluj.cmd");
+                std::fs::write(&skript, SKRIPT_INSTALACIE)?;
+                spusti_skript_instalacie(&skript, std::process::id(), subor, &exe)?;
                 Ok(true)
             }
             #[cfg(not(windows))]
@@ -628,6 +681,67 @@ mod testy {
         assert!(!novsia("1.9.0", "1.9.0"));
         assert!(!novsia("1.8.9", "1.9"));
         assert!(novsia("1.9.1", "1.9"));
+    }
+
+    #[test]
+    fn skript_spusti_instalator_az_po_zatvoreni_komety() {
+        let t = SKRIPT_INSTALACIE;
+        let caka = t.find("tasklist.exe").unwrap();
+        let instalator = t.find("start \"\" /wait \"%~2\" /P").unwrap();
+        let kometa = t.find("start \"\" \"%~3\"").unwrap();
+        assert!(caka < instalator && instalator < kometa);
+        assert!(t.contains("PID eq %~1") && t.contains("if %pokus% geq 60 goto instaluj"));
+        // cmd číta skript v kódovej stránke konzoly – len ASCII, riadky CRLF
+        assert!(t.is_ascii());
+        assert_eq!(t.matches("\r\n").count(), t.matches('\n').count());
+    }
+
+    /// Skutočný beh skriptu vo Windows: inštalátor sa spustí až po skončení procesu Komety
+    /// (tu `ping`), s /P, a po ňom znova Kometa. Cesty s diakritikou a medzerami.
+    #[cfg(windows)]
+    #[test]
+    fn skript_vo_windows_caka_na_proces() {
+        use std::time::Instant;
+        let d = std::env::temp_dir().join(format!("kometa-akt Štefan {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let skript = d.join("instaluj.cmd");
+        std::fs::write(&skript, SKRIPT_INSTALACIE).unwrap();
+        // falošný inštalátor a Kometa: zapíšu argumenty a skončia
+        let instalator = d.join("Kometa setup.cmd");
+        std::fs::write(&instalator, "@echo %*> \"%~dp0instalator.txt\"\r\nexit\r\n").unwrap();
+        let program = d.join("Kometa.cmd");
+        std::fs::write(&program, "@echo spustena> \"%~dp0kometa.txt\"\r\nexit\r\n").unwrap();
+        // „Kometa“, ktorá sa zatvára asi 3 s
+        let mut kometa = std::process::Command::new("ping")
+            .args(["-n", "4", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let zaciatok = Instant::now();
+        let mut s = spusti_skript_instalacie(&skript, kometa.id(), &instalator, &program).unwrap();
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(
+            !d.join("instalator.txt").exists(),
+            "inštalátor sa spustil, kým Kometa ešte bežala"
+        );
+        kometa.wait().unwrap();
+        let skoncila = zaciatok.elapsed();
+        s.wait().unwrap();
+        let koniec = Instant::now() + Duration::from_secs(20);
+        while !(d.join("instalator.txt").exists() && d.join("kometa.txt").exists())
+            && Instant::now() < koniec
+        {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let argumenty = std::fs::read_to_string(d.join("instalator.txt")).unwrap_or_default();
+        assert_eq!(argumenty.trim(), "/P");
+        assert!(
+            d.join("kometa.txt").exists(),
+            "Kometa sa po inštalácii nespustila"
+        );
+        assert!(skoncila >= Duration::from_secs(2));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

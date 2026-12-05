@@ -1481,6 +1481,24 @@ pub fn zrus(v: &Vnutro, ids: &[String]) {
     }
 }
 
+/// Pri zatváraní Komety: zruší všetky konverzie zvuku (FFmpeg sa ukončí).
+pub fn zastav_vsetko(v: &Vnutro) {
+    let ids: Vec<String> = v
+        .zvuk
+        .lock()
+        .unwrap()
+        .ulohy
+        .iter()
+        .map(|u| u.id.clone())
+        .collect();
+    zrus(v, &ids);
+}
+
+/// Beží ešte konverzia zvuku?
+pub fn pracuje(v: &Vnutro) -> bool {
+    v.zvuk.lock().unwrap().pracovnik
+}
+
 /// Odstráni skončené úlohy zo zoznamu.
 pub fn vycisti(v: &Vnutro) {
     let mut k = v.zvuk.lock().unwrap();
