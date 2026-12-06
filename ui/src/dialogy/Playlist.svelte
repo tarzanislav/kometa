@@ -24,6 +24,12 @@
   let vybrane = $state(new Set<string>())
   let najnovsich = $state(10)
   let doPriecinka = $state(true)
+  /** číslovanie súborov podľa poradia; predvolene podľa „Do vlastného priečinka“, kým ho nezmeníš */
+  let cislovatRucne = $state<boolean | null>(null)
+  const cislovanieMozne = $derived(!!data?.cislovanie?.druh)
+  const cislovat = $derived(cislovanieMozne && (cislovatRucne ?? doPriecinka))
+  const predpona = (c: number | undefined) =>
+    cislovat && c ? `${String(c).padStart(data?.cislovanie?.sirka ?? 2, '0')}_` : ''
   // svelte-ignore state_referenced_locally
   let format = $state(zaciatok ? 'jazyky' : app.nastavenia?.dl_preset === 'jazyky' ? 'jazyky' : (app.nastavenia?.dl_preset ?? 'video'))
   /** formát, ku ktorému sa vráti vypnutie jazykových stôp */
@@ -178,6 +184,7 @@
       .map((e) => ({
         url: e.url,
         title: e.title,
+        predpona: predpona(e.cislo),
         nazvy: e.nazvy
           ? $state.snapshot(e.nazvy)
           : e.kandidati
@@ -296,6 +303,7 @@
               {#if e.duration}<span class="cas cisla">{dlzka(e.duration)}</span>{/if}
               <span class="znacka" aria-hidden="true">{#if on}<Ikona meno="fajka" velkost={14} hrubka={2.6} />{/if}</span>
             </span>
+            {#if cislovat && e.cislo}<span class="cislo cisla">{predpona(e.cislo).slice(0, -1)}</span>{/if}
             <span class="nazov" title={e.povodny && e.povodny !== e.title ? `Pôvodný názov: ${e.povodny}` : undefined}>{e.title}</span>
             {#if e.date}<span class="male tlmene">{datum(e.date)}</span>{/if}
           </button>
@@ -308,7 +316,26 @@
   {/if}
 
   {#snippet pata()}
-    <Prepinac nazov="Do vlastného priečinka" bind:zapnute={doPriecinka} popis={data ? `Priečinok „${data.title}“` : undefined} />
+    <Prepinac
+      nazov="Do vlastného priečinka"
+      bind:zapnute={doPriecinka}
+      popis={data
+        ? `Priečinok „${data.title}“${data.title_jazyk === '' && data.kanal ? ' (YouTube nemá názov kanála preložený)' : ''}`
+        : undefined}
+    />
+    {#if data}
+      <Prepinac
+        nazov={data.cislovanie?.druh === 'playlist' ? 'Číslovať podľa poradia v playliste' : 'Číslovať podľa poradia zverejnenia'}
+        zapnute={cislovat}
+        zmena={(v) => (cislovatRucne = v)}
+        zakazane={!cislovanieMozne}
+        popis={cislovanieMozne
+          ? data.cislovanie?.druh === 'playlist'
+            ? '01_Názov… podľa poradia v playliste.'
+            : '01_Názov… – 01 je najstaršie video, nové videá dostanú ďalšie čísla.'
+          : `Nedá sa: ${data.cislovanie?.dovod ?? 'poradie nie je známe'}.`}
+      />
+    {/if}
     <span class="medzera"></span>
     {#if sJazykmi}
       <span class="format-jazyky"><Ikona meno="jazyky" velkost={16} /> S jazykovými stopami</span>
@@ -465,6 +492,11 @@
   }
   .medzera {
     flex: 1;
+  }
+  .cislo {
+    font-size: var(--t-xs);
+    font-weight: 700;
+    color: var(--accent-ink);
   }
   .nazvy-poradie {
     margin: 0 0 var(--s2);

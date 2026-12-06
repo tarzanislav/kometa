@@ -527,6 +527,8 @@ export interface VideoKolekcie {
   /** jazyk zvoleného názvu („“ = pôvodný) */
   jazyk?: string
   nazvy?: NazvyVidea
+  /** poradie: v kanáli podľa zverejnenia (najstaršie = 1), v playliste podľa autora */
+  cislo?: number
 }
 
 /** Čo jadro vie o názve videa (pozri jadro/src/sluzba/nazvy_yt.rs). */
@@ -542,6 +544,11 @@ export interface Kolekcia {
   url: string
   entries: VideoKolekcie[]
   kanal: boolean
+  /** číslovanie: „zverejnenie“ (karta kanála, najstaršie = 1) alebo „playlist“, inak dôvod */
+  cislovanie?: { druh?: 'zverejnenie' | 'playlist'; sirka?: number; dovod?: string }
+  /** jazyk názvu kanála („“ = pôvodný) a pôvodný názov kanála */
+  title_jazyk?: string
+  title_povodny?: string
 }
 
 export interface Nalez {

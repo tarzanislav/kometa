@@ -83,6 +83,8 @@ CHYBY: list[str] = []
 BASE = ""
 # falošný YouTube pre názvy videí: id → {"orig": pôvodný názov, "hl": {jazyk: názov pre hl}, "bot": overenie}
 NAZVY_YT: dict = {}
+# falošné stránky kanálov: cesta → {"orig": pôvodný názov, "hl": {jazyk: názov v hlavičke}}
+KANALY_YT: dict = {}
 VELKY = bytes((i * 7 + (i >> 9)) & 0xFF for i in range(24 << 20))
 # šetrenie linky: súbor na plnej rýchlosti servera (strop určuje Kometa) a rýchlosť jedného
 # spojenia falošného testovacieho servera na meranie linky
@@ -338,6 +340,13 @@ class Server(http.server.SimpleHTTPRequestHandler):
             if vid in NAZVY_YT:
                 return self.posli(200, json.dumps({"title": NAZVY_YT[vid]["orig"]}), "application/json")
             return self.posli(200, json.dumps({"title": "Pieseň o kométe", "author_name": "Kanál"}), "application/json")
+        if u.path in KANALY_YT:
+            k = KANALY_YT[u.path]
+            hl = urllib.parse.parse_qs(u.query).get("hl", [""])[0]
+            t = k["orig"] if hl == "lo" else k["hl"].get(hl, k["orig"])
+            data = {"metadata": {"channelMetadataRenderer": {"title": t}},
+                    "header": {"pageHeaderRenderer": {"pageTitle": t}}}
+            return self.posli(200, f"<html><script>var ytInitialData = {json.dumps(data)};</script></html>")
         if u.path == "/watch":
             q = urllib.parse.parse_qs(u.query)
             v = NAZVY_YT.get(q.get("v", [""])[0])
@@ -2908,6 +2917,108 @@ def nazvy_videi(out: Path):
         o.zatvor()
 
 
+def cislovanie_kanala(out: Path):
+    """Názov kanála podľa poradia jazykov a číslovanie súborov podľa poradia zverejnenia."""
+    print("Kanál: názov priečinka v jazyku a číslovanie podľa poradia zverejnenia")
+    from playwright.sync_api import sync_playwright
+    d = D / "cislovanie"
+    d.mkdir()
+    yt = lambda i: f"https://www.youtube.com/watch?v={i}"  # noqa: E731
+    datum = lambda i: time.strftime("%Y%m%d", time.gmtime(1577836800 + i * 86400))  # noqa: E731
+    # kanál so 105 videami, od najnovšieho (tak ich dáva YouTube)
+    videa = [{"id": f"cisla{i:06d}", "url": yt(f"cisla{i:06d}"), "title": f"Diel {i}", "duration": 3,
+              "upload_date": datum(i), "ie_key": "Youtube"} for i in range(105, 0, -1)]
+    pl = lambda tit, e: {"_type": "playlist", "title": tit + " - Videos", "channel": tit, "entries": e}  # noqa: E731
+    (d / "cisla.json").write_text(json.dumps(pl("Kronika", videa)), encoding="utf-8")
+    zle = [dict(x) for x in videa[:5]]
+    zle[1]["upload_date"] = "20990101"  # nie je zoradené podľa dátumu
+    (d / "zle.json").write_text(json.dumps(pl("Zlý", zle)), encoding="utf-8")
+    (d / "playlist.json").write_text(json.dumps({"_type": "playlist", "title": "Môj výber", "entries": videa[:12]}),
+                                     encoding="utf-8")
+    nastroj = d / "yt-dlp"
+    nastroj.write_text("#!/bin/sh\ncase \"$*\" in\n"
+                       f"*--flat-playlist*@kronika*) cat '{d / 'cisla.json'}';;\n"
+                       f"*--flat-playlist*@neuplny*) cat '{d / 'cisla.json'}'; "
+                       "echo 'WARNING: [youtube:tab] Incomplete data received. Giving up after 3 retries' >&2;;\n"
+                       f"*--flat-playlist*@zly*) cat '{d / 'zle.json'}';;\n"
+                       f"*--flat-playlist*list=*) cat '{d / 'playlist.json'}';;\n"
+                       f"*) cat '{D / 'info.json'}';;\nesac\n", encoding="utf-8")
+    nastroj.chmod(0o755)
+    # stránka kanála: český názov je, slovenský nie (YouTube vráti pôvodný), anglický je
+    KANALY_YT["/@kronika"] = {"orig": "Хроника: Один день в истории",
+                              "hl": {"cs": "Kronika: Jeden den v dějinách", "en": "Chronicle: One day in history"}}
+    KANALY_YT["/@neuplny"] = {"orig": "Хроника", "hl": {}}
+    o = Okno(D / "cfg-cislovanie", KOMETA_YTDLP=str(nastroj))
+    try:
+        o.data("ulozit_nastavenia", {"outdir": str(out / "cisla")})
+        k = o.data("kolekcia", "https://www.youtube.com/@kronika", "videos")
+        c = [e.get("cislo") for e in k["entries"]]
+        skontroluj("kanál: názov priečinka podľa poradia (CZ je → CZ), pôvodný známy",
+                   k["title"] == "Kronika: Jeden den v dějinách" and k["title_jazyk"] == "cs"
+                   and k["title_povodny"] == "Хроника: Один день в истории", (k["title"], k.get("title_jazyk")))
+        skontroluj("kanál: čísla podľa zverejnenia – najstaršie 1, najnovšie 105, šírka 3",
+                   c[0] == 105 and c[-1] == 1 and c == list(range(105, 0, -1))
+                   and k["cislovanie"] == {"druh": "zverejnenie", "sirka": 3}, (c[:3], k["cislovanie"]))
+        o.data("ulozit_nastavenia", {"nazvy_jazyky": ["sk"]})
+        k2 = o.data("kolekcia", "https://www.youtube.com/@kronika", "videos")
+        skontroluj("kanál bez slovenského názvu: ostane pôvodný (a okno to vie)",
+                   k2["title"] == "Хроника: Один день в истории" and k2["title_jazyk"] == "", k2["title"])
+        o.data("ulozit_nastavenia", {"nazvy_jazyky": ["cs", "sk", "en"]})
+        n = o.data("kolekcia", "https://www.youtube.com/@neuplny", "videos")
+        z = o.data("kolekcia", "https://www.youtube.com/@zly", "videos")
+        skontroluj("neúplný zoznam alebo zlé poradie: bez čísel a zápis do záznamu",
+                   "dovod" in n["cislovanie"] and "cislo" not in n["entries"][0]
+                   and "dovod" in z["cislovanie"] and "cislo" not in z["entries"][0]
+                   and any("číslovanie podľa poradia sa nedá" in r for r in o.data("stav")["zaznam"]),
+                   (n["cislovanie"], z["cislovanie"]))
+        p = o.data("kolekcia", "https://www.youtube.com/playlist?list=PLvyber", "videos")
+        skontroluj("playlist: čísla podľa poradia v playliste",
+                   [e["cislo"] for e in p["entries"]] == list(range(1, 13))
+                   and p["cislovanie"] == {"druh": "playlist", "sirka": 2}, p["cislovanie"])
+        # stiahnuté len najnovšie a jedno staré: čísla ostanú podľa celého kanála
+        e105, e7 = k["entries"][0], k["entries"][98]
+        volby = {"poradie": ["cs"], "original": False, "zvuk": "aac", "kontajner": "mkv", "kvalita": "Najlepšia",
+                 "rezim": "video", "bez_jazykov": "povodny"}
+        nz = lambda e: {"povodny": "", "jazyk_originalu": "", "kandidati": e["kandidati"]}  # noqa: E731
+        o.data("pridat_vybrane", [{"url": e105["url"], "title": e105["title"], "predpona": "105_", "nazvy": nz(e105)},
+                                  {"url": e7["url"], "title": e7["title"], "predpona": "007_", "nazvy": nz(e7)},
+                                  {"url": yt("cisla000050"), "title": "x", "predpona": "../"}],
+               "video", k["title"], volby)
+        o.data("pridat_vybrane", [{"url": k["entries"][1]["url"], "title": "Diel 104", "predpona": "104_",
+                                   "nazvy": nz(k["entries"][1])}], "mp4", "", None)
+        hotove = lambda s, u: (polozka(s, u) or {}).get("stav") in ("hotovo", "chyba")  # noqa: E731
+        s = o.cakaj(lambda s: all(hotove(s, u) for u in (e105["url"], e7["url"], yt("cisla000050"),
+                                                         k["entries"][1]["url"])), 180)
+        a, b, x, m = (polozka(s, u) for u in (e105["url"], e7["url"], yt("cisla000050"), k["entries"][1]["url"]))
+        skontroluj("súbory s číslom podľa zverejnenia (jazykové aj bežné), zlé číslo sa zahodí",
+                   a["subor"].startswith("105_Diel 105 [") and b["subor"].startswith("007_Diel 7 [")
+                   and not x["subor"].startswith(".") and "_" not in x["subor"][:4]
+                   and m["subor"].startswith("104_Diel 104 [") and m["subor"].endswith(".mp4")
+                   and (out / "cisla" / "Kronika - Jeden den v dějinách" / a["subor"]).exists(),
+                   (a["subor"], b["subor"], x["subor"], m["subor"]))
+        with sync_playwright() as pw:
+            br = pw.chromium.launch()
+            st = br.new_page(viewport={"width": 1280, "height": 1000})
+            st.route("**/i.ytimg.com/**", lambda r: r.fulfill(status=204, body=""))
+            st.goto(o.url)
+            st.get_by_role("button", name="Playlist alebo kanál").first.click()
+            st.locator("#pl-url").fill("https://www.youtube.com/@kronika")
+            st.get_by_role("button", name="Načítať", exact=True).click()
+            st.get_by_text("Diel 105").first.wait_for(timeout=20000)
+            prep = st.get_by_role("switch", name="Číslovať podľa poradia zverejnenia")
+            skontroluj("dialóg: číslovanie zapnuté s priečinkom, číslo pri videu",
+                       prep.get_attribute("aria-checked") == "true" and st.locator(".mriezka .cislo").first.inner_text() == "105")
+            if os.environ.get("KOMETA_SNIMKY"):
+                st.screenshot(path=str(Path(os.environ["KOMETA_SNIMKY"]) / "playlist-cislovanie.png"))
+            st.get_by_role("switch", name="Do vlastného priečinka").click()
+            skontroluj("dialóg: bez vlastného priečinka predvolene bez čísel", prep.get_attribute("aria-checked") == "false")
+            prep.click()
+            skontroluj("dialóg: číslovanie sa dá zapnúť aj samostatne", prep.get_attribute("aria-checked") == "true")
+            br.close()
+    finally:
+        o.zatvor()
+
+
 def restart(out: Path):
     print("Zatvorenie počas sťahovania a pokračovanie po spustení")
     cfg = D / "cfg-restart"
@@ -3690,6 +3801,7 @@ def main() -> int:
             priecinky()
             jazyky(out)
             nazvy_videi(out)
+            cislovanie_kanala(out)
         aktualizacie()
         pomocnici()
         restart(out)

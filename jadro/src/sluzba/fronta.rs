@@ -125,6 +125,9 @@ pub struct Polozka {
     /// názvy videa z YouTube v jazykoch (z výberu kanála alebo zoznamu) – pozri `nazvy_yt`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nazvy: Option<super::nazvy_yt::NazvyVidea>,
+    /// číslo pred menom súboru podľa poradia zverejnenia v kanáli (napr. „01_“)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub predpona: String,
 }
 
 /// Stav rozbaľovania: „caka“ (na ďalšie časti), „bezi“, „hotovo“, „heslo“, „chyba“, „cast“
@@ -164,6 +167,17 @@ pub struct Nova {
     pub setrne: bool,
     pub lekcia: String,
     pub nazvy: Option<super::nazvy_yt::NazvyVidea>,
+    pub predpona: String,
+}
+
+/// Predpona mena súboru z okna: len číslice a „_“ na konci (napr. „007_“), inak nič.
+pub fn cista_predpona(p: &str) -> String {
+    let c = p.strip_suffix('_').unwrap_or("");
+    if (1..=6).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_digit()) {
+        format!("{c}_")
+    } else {
+        String::new()
+    }
 }
 
 pub struct Beh {
@@ -287,6 +301,7 @@ impl Fronta {
                 setrne: false,
                 lekcia: String::new(),
                 nazvy: None,
+                predpona: String::new(),
             })
             .collect();
         let pridane = self.pridaj(nove).len();
@@ -381,6 +396,7 @@ impl Fronta {
                 setrne: n.setrne,
                 lekcia: n.lekcia,
                 nazvy: n.nazvy,
+                predpona: n.predpona,
             });
             pridane.push(id);
         }

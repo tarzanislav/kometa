@@ -207,6 +207,15 @@ where
 
 /// Spustí yt-dlp a vráti jeho JSON (napr. `-J`).
 pub async fn json(exe: &Path, args: &[String], zrusenie: &CancellationToken) -> Vysledok<Value> {
+    json_a_varovania(exe, args, zrusenie).await.map(|x| x.0)
+}
+
+/// Ako [`json`], k tomu výpis chýb a varovaní (napr. neúplný zoznam kanála).
+pub async fn json_a_varovania(
+    exe: &Path,
+    args: &[String],
+    zrusenie: &CancellationToken,
+) -> Vysledok<(Value, String)> {
     let mut c = prikaz(exe);
     c.args(args);
     let ch = c
@@ -219,7 +228,9 @@ pub async fn json(exe: &Path, args: &[String], zrusenie: &CancellationToken) -> 
     if !vystup.status.success() {
         return Err(chyba_z(&String::from_utf8_lossy(&vystup.stderr)));
     }
-    serde_json::from_slice(&vystup.stdout).map_err(|e| Chyba::Format(format!("yt-dlp: {e}")))
+    let v = serde_json::from_slice(&vystup.stdout)
+        .map_err(|e| Chyba::Format(format!("yt-dlp: {e}")))?;
+    Ok((v, String::from_utf8_lossy(&vystup.stderr).into_owned()))
 }
 
 /// Údaje o jednom videe (bez sťahovania).
@@ -244,7 +255,12 @@ pub async fn info(
 
 /// Surový zoznam (`--flat-playlist`); `lang` = jazyk rozhrania YouTube pre názvy (bez neho
 /// yt-dlp pýta anglické).
-async fn zoznam_raz(exe: &Path, url: &str, s: &Spolocne, lang: Option<&str>) -> Vysledok<Value> {
+async fn zoznam_raz(
+    exe: &Path,
+    url: &str,
+    s: &Spolocne,
+    lang: Option<&str>,
+) -> Vysledok<(Value, String)> {
     s_cookies_ak_treba(s, |s| async move {
         let mut a = s.argumenty();
         a.extend([
@@ -257,9 +273,45 @@ async fn zoznam_raz(exe: &Path, url: &str, s: &Spolocne, lang: Option<&str>) -> 
             a.extend(["--extractor-args".into(), format!("youtube:lang={l}")]);
         }
         a.extend(["--".into(), url.to_string()]);
-        json(exe, &a, &CancellationToken::new()).await
+        json_a_varovania(exe, &a, &CancellationToken::new()).await
     })
     .await
+}
+
+/// Číslovanie videí zoznamu: druh („zverejnenie“ – karta kanála, najstaršie = 1; „playlist“ –
+/// poradie v playliste) alebo dôvod, prečo sa poradie nedá spoľahlivo zistiť.
+fn druh_cislovania(url: &str, varovania: &str) -> Result<&'static str, String> {
+    let youtube = super::zdroje::nazov_zdroja(url) == "YouTube";
+    let druh =
+        match super::zdroje::kanal_youtube(url) {
+            Some((_, Some(k))) if matches!(k.as_str(), "videos" | "shorts" | "streams") => {
+                "zverejnenie"
+            }
+            _ if youtube && url.contains("list=") => "playlist",
+            _ => return Err(
+                "číslovať sa dá len kartu kanála YouTube (Videá, Shorts, Naživo) alebo playlist"
+                    .into(),
+            ),
+        };
+    if varovania.contains("Incomplete data") || varovania.lines().any(|r| r.starts_with("ERROR:")) {
+        return Err("YouTube neposlal celý zoznam videí".into());
+    }
+    Ok(druh)
+}
+
+/// Dátum zverejnenia z položky zoznamu (RRRRMMDD alebo čas v sekundách), ak ho yt-dlp poznal.
+fn datum_polozky(e: &Value) -> Option<i64> {
+    if let Some(t) = e.get("timestamp").and_then(Value::as_i64) {
+        return Some(t);
+    }
+    let d = e.get("upload_date").and_then(Value::as_str)?;
+    (d.len() == 8)
+        .then(|| d.parse::<i64>().ok())
+        .flatten()
+        .map(|d| {
+            // RRRRMMDD → približné sekundy (stačí na porovnanie poradia)
+            (d / 10000) * 372 * 86400 + (d / 100 % 100) * 31 * 86400 + (d % 100) * 86400
+        })
 }
 
 /// Názov kolekcie bez prípony karty kanála („Kanál - Videos“ → „Kanál“).
@@ -319,7 +371,7 @@ pub async fn zoznam(
         zoznam_raz(exe, url, s, None),
         futures_util::future::join_all(ine.iter().map(|(_, hl)| zoznam_raz(exe, url, s, Some(hl))))
     );
-    let v = v?;
+    let (v, varovania) = v?;
     // id → {jazyk: názov}; predvolený beh je anglický
     let mut kandidati: std::collections::HashMap<
         String,
@@ -353,12 +405,14 @@ pub async fn zoznam(
     if youtube && !jazyky.is_empty() {
         zapis("en", &v);
         for ((kod, _), p) in ine.iter().zip(&preklady) {
-            if let Ok(p) = p {
+            if let Ok((p, _)) = p {
                 zapis(kod, p);
             }
         }
     }
-    let mut polozky = vec![];
+    let mut polozky: Vec<Value> = vec![];
+    let mut videne = std::collections::HashSet::new();
+    let mut datumy: Vec<i64> = vec![];
     for e in v
         .get("entries")
         .and_then(Value::as_array)
@@ -383,6 +437,10 @@ pub async fn zoznam(
                 continue;
             }
         }
+        if !id.is_empty() && !videne.insert(id.to_string()) {
+            continue; // to isté video dvakrát (YouTube niekedy zopakuje položku)
+        }
+        datumy.extend(datum_polozky(e));
         let titul_en = e
             .get("title")
             .and_then(Value::as_str)
@@ -405,9 +463,31 @@ pub async fn zoznam(
             "kandidati": k,
         }));
     }
+    // číslovanie podľa poradia zverejnenia (karta kanála je od najnovších) alebo v playliste
+    let mut cislovanie = druh_cislovania(url, &varovania);
+    if let Ok("zverejnenie") = cislovanie {
+        if datumy.windows(2).any(|w| w[1] > w[0]) {
+            cislovanie = Err("videá na YouTube nie sú zoradené podľa dátumu".into());
+        }
+    }
+    if polozky.is_empty() {
+        cislovanie = Err("zoznam je prázdny".into());
+    }
+    let pocet = polozky.len();
+    let sirka = pocet.to_string().len().max(2);
+    if let Ok(druh) = cislovanie {
+        for (i, p) in polozky.iter_mut().enumerate() {
+            p["cislo"] = serde_json::json!(if druh == "zverejnenie" {
+                pocet - i
+            } else {
+                i + 1
+            });
+        }
+    }
     let zaloha = Some(titul_kolekcie(&v))
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| "Playlist".into());
+    let tituly_pre_okno = tituly.clone();
     let titul = if youtube && !jazyky.is_empty() {
         super::nazvy_yt::nazov_kolekcie(tituly, &jazyky, &zaloha)
     } else {
@@ -415,9 +495,14 @@ pub async fn zoznam(
     };
     Ok(serde_json::json!({
         "title": titul,
+        "tituly": tituly_pre_okno,
         "uploader": v.get("uploader").or(v.get("channel")).and_then(Value::as_str).unwrap_or(""),
         "url": url,
         "entries": polozky,
+        "cislovanie": match &cislovanie {
+            Ok(druh) => serde_json::json!({"druh": druh, "sirka": sirka}),
+            Err(dovod) => serde_json::json!({"dovod": dovod}),
+        },
     }))
 }
 
@@ -532,6 +617,8 @@ pub struct Uloha<'a> {
     pub doplnky: Vec<String>,
     /// názov výsledku namiesto názvu z yt-dlp (preložený názov z YouTube, pozri `nazvy_yt`)
     pub nazov: Option<String>,
+    /// číslo pred menom súboru (napr. „01_“), pozri `fronta::cista_predpona`
+    pub predpona: String,
 }
 
 /// Stiahne video samotným yt-dlp (s FFmpeg). Vráti cestu k výsledku.
@@ -580,10 +667,11 @@ async fn stiahni_raz(
         match &u.nazov {
             // doslovný text v šablóne: % zdvojiť; znaky, ktoré by vytvorili priečinok, preč
             Some(n) => format!(
-                "{} [%(id)s].%(ext)s",
+                "{}{} [%(id)s].%(ext)s",
+                u.predpona,
                 super::zdroje::bezpecny_nazov(n, 120).replace('%', "%%")
             ),
-            None => "%(title).120B [%(id)s].%(ext)s".into(),
+            None => format!("{}%(title).120B [%(id)s].%(ext)s", u.predpona),
         },
     ]);
     if let Some(n) = &u.nazov {
