@@ -22,8 +22,11 @@
   let kvalita = $state(n.max_height || 'Najlepšia')
   let original = $state(n.include_original)
   let samostatne = $state(n.keep_separate)
-  let titulky = $state<'vypnute' | 'jazyky'>(n.titulky ?? 'vypnute')
+  let titulky = $state<'vypnute' | 'jazyky' | 'vybrane'>(n.titulky ?? 'vypnute')
   let titulkyAuto = $state(n.titulky_auto ?? false)
+  let titulkyJazyky = $state<string[]>([...(n.titulky_jazyky ?? ['cs', 'sk', 'en'])])
+  let titulkyOriginal = $state(n.titulky_original ?? true)
+  let titulkySrt = $state(n.titulky_srt ?? false)
   let subor = $state('')
   let zaznam = $state(false)
   let tahany = $state<number | null>(null)
@@ -70,6 +73,9 @@
       bez_jazykov: 'povodny',
       titulky,
       titulky_auto: titulkyAuto,
+      titulky_jazyky: [...titulkyJazyky],
+      titulky_original: titulkyOriginal,
+      titulky_srt: titulkySrt,
     }
   }
 
@@ -187,6 +193,9 @@
       samostatne,
       titulky,
       titulky_auto: titulkyAuto,
+      titulky_jazyky: titulkyJazyky,
+      titulky_original: titulkyOriginal,
+      titulky_srt: titulkySrt,
       kvalita,
       kontajner,
       zvuk: zvukVsetky,
@@ -514,7 +523,30 @@
             bind:zapnute={samostatne}
             popis="Popri spoločnom súbore uloží každú stopu ako vlastný zvukový súbor (a titulky ako .srt)."
           />
-          <VolbaTitulkov bind:titulky bind:auto={titulkyAuto} mp4={kontajner === 'mp4'} />
+          <VolbaTitulkov
+            bind:titulky
+            bind:auto={titulkyAuto}
+            bind:jazyky={titulkyJazyky}
+            bind:original={titulkyOriginal}
+            bind:srt={titulkySrt}
+            mp4={kontajner === 'mp4'}
+          />
+          {#if titulky === 'vybrane' && video}
+            {@const s = new Set(video.titulky ?? [])}
+            {@const o = video.jazyk_originalu ?? ''}
+            {@const k = titulkyJazyky.filter((x) => x !== o)}
+            <p class="male tlmene">
+              {k.filter((x) => s.has(x)).length
+                ? `Titulky od autora: ${k.filter((x) => s.has(x)).map((x) => kratkyKod(x)).join(', ')}.`
+                : ''}
+              {k.filter((x) => !s.has(x)).length
+                ? video.auto_titulky && titulkyAuto
+                  ? ` Preklad YouTube: ${k.filter((x) => !s.has(x)).map((x) => kratkyKod(x)).join(', ')}.`
+                  : ` Bez titulkov: ${k.filter((x) => !s.has(x)).map((x) => kratkyKod(x)).join(', ')}.`
+                : ''}
+              {o && (titulkyOriginal || titulkyJazyky.includes(o)) ? ` Originál: ${kratkyKod(o)}.` : ''}
+            </p>
+          {/if}
           {#if titulky === 'jazyky' && video}
             {@const s = new Set(video.titulky ?? [])}
             {@const k = vybrane.map((x) => x.kod.split('-')[0].toLowerCase())}

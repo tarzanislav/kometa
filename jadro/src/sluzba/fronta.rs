@@ -148,6 +148,9 @@ pub struct Polozka {
     /// číslo pred menom súboru podľa poradia zverejnenia v kanáli (napr. „01_“)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub predpona: String,
+    /// jazykové stopy: titulky, ktoré sa nepodarilo vložiť (napr. „CS, SK“)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub titulky_chybaju: String,
 }
 
 /// Stav rozbaľovania: „caka“ (na ďalšie časti), „bezi“, „hotovo“, „heslo“, „chyba“, „cast“
@@ -417,6 +420,7 @@ impl Fronta {
                 lekcia: n.lekcia,
                 nazvy: n.nazvy,
                 predpona: n.predpona,
+                titulky_chybaju: String::new(),
             });
             pridane.push(id);
         }

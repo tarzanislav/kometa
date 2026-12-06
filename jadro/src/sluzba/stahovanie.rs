@@ -146,6 +146,12 @@ pub async fn prace(v: Arc<Vnutro>, id: String, zrusenie: CancellationToken) {
             e.to_string().lines().next().unwrap_or("")
         )),
     }
+    if !matches!(vysledok, Err(Chyba::Pauza)) {
+        let p2 = v.fronta.lock().unwrap().najdi(&id).cloned();
+        if let Some(p2) = p2 {
+            super::jazyky::po_polozke(&v, &p2);
+        }
+    }
     v.naplanuj();
 }
 

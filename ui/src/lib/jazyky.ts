@@ -91,9 +91,14 @@ export interface VolbyJazykov {
   rezim: 'video' | 'audio'
   bez_jazykov: 'povodny' | 'preskocit'
   /** ku každému jazyku zvuku aj titulky v tom istom jazyku */
-  titulky?: 'vypnute' | 'jazyky'
+  titulky?: 'vypnute' | 'jazyky' | 'vybrane'
   /** aj automatické titulky YouTube, keď autor nedal vlastné */
   titulky_auto?: boolean
+  /** režim „vybrane“: jazyky titulkov (len cs, sk, en) a či aj originál */
+  titulky_jazyky?: string[]
+  titulky_original?: boolean
+  /** titulky aj ako .srt vedľa videa */
+  titulky_srt?: boolean
 }
 
 /** Výsledok zistenia jazykov vo viacerých videách (jazyky_zistit). */

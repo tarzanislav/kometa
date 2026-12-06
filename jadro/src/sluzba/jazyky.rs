@@ -360,10 +360,13 @@ pub fn obraz(info: &Value, vyska: Option<u32>, h264: bool) -> Option<Value> {
 // Stav pre okno a úloha
 // ---------------------------------------------------------------------------------------------
 
+/// Načítané video: údaje yt-dlp, stopy, názov a kedy sa načítalo.
+type Nacitane = (Value, Vec<Stopa>, Volba, Instant);
+
 #[derive(Default)]
 pub struct Jazyky {
     stav: Mutex<StavJazykov>,
-    nacitane: Mutex<Option<(Value, Vec<Stopa>, Volba, Instant)>>,
+    nacitane: Mutex<Option<Nacitane>>,
     zrusenie: Mutex<CancellationToken>,
 }
 
@@ -888,6 +891,7 @@ pub async fn z_frontu(
         }
         x.dlzka = meta.dlzka.or(x.dlzka);
         x.autor = meta.autor.clone();
+        x.titulky_chybaju.clear();
     });
     if vsetky.is_empty() {
         return Err(Chyba::Nepodporovane(
@@ -1020,10 +1024,105 @@ pub fn popis_volieb(o: &super::fronta::VolbyJazykov) -> String {
     t
 }
 
+/// Priečinky dávok, ktorých koniec už bol oznámený (dve súbežne skončené položky – jedno oznámenie).
+static OZNAMENE: std::sync::LazyLock<Mutex<std::collections::HashMap<String, Instant>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Po skončení položky s jazykmi: keď v jej priečinku nič s jazykmi nečaká ani sa nesťahuje,
+/// pošle jedno oznámenie za celú dávku (kanál, playlist, viac videí) – nie pri každom videu.
+pub fn po_polozke(v: &Vnutro, p: &super::fronta::Polozka) {
+    use super::fronta::Stav;
+    if p.jazyky.is_none() {
+        return;
+    }
+    let davka: Vec<super::fronta::Polozka> = {
+        let f = v.fronta.lock().unwrap();
+        let davka: Vec<_> = f
+            .polozky
+            .iter()
+            .filter(|x| x.jazyky.is_some() && x.priecinok == p.priecinok)
+            .cloned()
+            .collect();
+        if davka
+            .iter()
+            .any(|x| matches!(x.stav, Stav::Caka | Stav::Stahuje | Stav::Pauza))
+        {
+            return;
+        }
+        davka
+    };
+    if davka.len() < 2 {
+        return;
+    }
+    {
+        let mut o = OZNAMENE.lock().unwrap();
+        o.retain(|_, kedy| kedy.elapsed() < std::time::Duration::from_secs(30));
+        if o.insert(p.priecinok.clone(), Instant::now()).is_some() {
+            return;
+        }
+    }
+    let hotove: Vec<_> = davka.iter().filter(|x| x.stav == Stav::Hotovo).collect();
+    let zlyhali = davka.len() - hotove.len();
+    let kanal = Some(p.autor.trim())
+        .filter(|a| !a.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            Path::new(&p.priecinok)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "Jazykové stopy".into());
+    let videi = |n: usize| match n {
+        1 => format!("{n} video"),
+        2..=4 => format!("{n} videá"),
+        _ => format!("{n} videí"),
+    };
+    let mut t = if zlyhali == 0 {
+        format!(
+            "{kanal}: všetko stiahnuté a spojené – {}",
+            videi(hotove.len())
+        )
+    } else {
+        format!(
+            "{kanal}: hotovo {} z {}, nepodarilo sa {}",
+            hotove.len(),
+            davka.len(),
+            zlyhali
+        )
+    };
+    let s_titulkami = hotove
+        .iter()
+        .filter(|x| {
+            x.jazyky
+                .as_ref()
+                .is_some_and(|j| j.titulky != "vypnute" && !j.titulky.is_empty())
+        })
+        .count();
+    if s_titulkami > 0 {
+        let chybaju = hotove
+            .iter()
+            .filter(|x| !x.titulky_chybaju.is_empty())
+            .count();
+        t.push_str(&if chybaju == 0 {
+            ", titulky úplné".to_string()
+        } else {
+            format!(
+                ", titulky úplné pri {}, chýbajú pri {chybaju}",
+                s_titulkami - chybaju
+            )
+        });
+    }
+    v.zapis(format!("🏁 {t}"));
+    v.prostredie
+        .oznam_so_strankou("Kometa – jazykové stopy", &t, "jazyky");
+}
+
 /// Kam úloha jazykov hlási priebeh a záznam: karta Jazykové stopy alebo položka frontu.
 pub trait Hlasenie: Send + Sync {
     fn priebeh(&self, podiel: f64, text: &str, rychlost: f64);
     fn zapis(&self, t: String);
+    /// titulky, ktoré chýbajú (prázdne = všetky sú)
+    fn titulky_chybaju(&self, _kody: &[String]) {}
 }
 
 /// Karta Jazykové stopy.
@@ -1062,6 +1161,14 @@ impl Hlasenie for DoPolozky {
                 x.rychlost = rychlost;
             });
             f.uloz(false);
+        }
+    }
+    fn titulky_chybaju(&self, kody: &[String]) {
+        if let Some(v) = self.v.upgrade() {
+            v.fronta
+                .lock()
+                .unwrap()
+                .uprav(&self.id, |x| x.titulky_chybaju = kody.join(", "));
         }
     }
     fn zapis(&self, t: String) {
@@ -1275,6 +1382,7 @@ async fn stiahni_titulky(
             odmietnute.join(", ")
         ));
     }
+    r.titulky_chybaju(&[odmietnute.clone(), chyba.clone()].concat());
     if !chyba.is_empty() {
         r.zapis(format!(
             "ℹ Titulky nie sú k dispozícii: {}{}",
@@ -1657,13 +1765,17 @@ async fn prace(
             });
         }
         {
-            // titulky ako samostatné stopy – v MKV aj v MP4 (tx3g) s jazykom a názvom; zapnuté
-            // len vtedy, keď predvolený (prvý) zvuk nie je v jazyku žiadnych titulkov
+            // titulky ako samostatné stopy – v MKV aj v MP4 (tx3g) s jazykom a názvom; prvé sa
+            // zapnú len vtedy, keď predvolený (prvý) zvuk nie je v jazyku žiadnych titulkov
             let zvuk = jazyky
                 .first()
                 .map(|(t, _)| zakladny(&t.kod))
                 .unwrap_or_default();
-            let zapnut = !titulky.iter().any(|t| zakladny(&t.kod) == zvuk);
+            // (titulky originálu sa nerátajú – pri ruskom zvuku sa zapnú české, nie ruské)
+            let zapnut = titulky.first().is_some_and(|t| zakladny(&t.kod) != zvuk)
+                && !titulky
+                    .iter()
+                    .any(|t| !t.original && zakladny(&t.kod) == zvuk);
             for (i, t) in titulky.iter().enumerate() {
                 vstupy.push(Vstup {
                     cesta: t.cesta.clone(),
