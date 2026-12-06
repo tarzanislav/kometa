@@ -671,6 +671,8 @@ struct Uloha {
     info: Value,
     /// názov výsledku (podľa poradia jazykov názvov) a jazyk názvu („“ = pôvodný)
     titul: Volba,
+    /// číslo pred menom súboru (poradie zverejnenia v kanáli, napr. „01_“)
+    predpona: String,
     stopy: Vec<Stopa>,
     original: Option<Stopa>,
     rezim: String,
@@ -853,6 +855,7 @@ pub fn stiahni(v: &Arc<Vnutro>, volby: &Map<String, Value>) -> Vysledok<()> {
         original: vsetky.iter().find(|s| s.original).cloned(),
         info,
         titul,
+        predpona: String::new(),
         stopy,
         rezim,
         existujuce,
@@ -988,6 +991,7 @@ pub async fn z_frontu(
     let uloha = Uloha {
         info,
         titul: volba,
+        predpona: p.predpona.clone(),
         stopy: vybrane,
         original,
         rezim: if o.rezim == "audio" {
@@ -1549,12 +1553,14 @@ async fn prace(
                     povodny: None,
                 });
                 u.priecinok.join(format!(
-                    "{} [{znacka}].{pripona}",
+                    "{}{} [{znacka}].{pripona}",
+                    u.predpona,
                     bezpecny_nazov(&titul, 140)
                 ))
             }
             _ => u.priecinok.join(format!(
-                "{} [{znacka}].{pripona}",
+                "{}{} [{znacka}].{pripona}",
+                u.predpona,
                 bezpecny_nazov(&titul, 140)
             )),
         };
@@ -1685,7 +1691,8 @@ async fn prace(
             {
                 let p = if *kodek == "aac" { "m4a" } else { "mka" };
                 let c = jedinecna(u.priecinok.join(format!(
-                    "{} [{}].{p}",
+                    "{}{} [{}].{p}",
+                    u.predpona,
                     bezpecny_nazov(&titul, 140),
                     if t.kod.is_empty() { "orig" } else { &t.kod }
                 )));

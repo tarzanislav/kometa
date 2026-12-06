@@ -278,25 +278,49 @@ pub struct Stranka {
     pub jazyk_reci: String,
 }
 
-/// Údaje prehrávača zo stránky videa (`ytInitialPlayerResponse`).
-pub fn z_html(html: &str) -> Option<Stranka> {
-    let znacka = "ytInitialPlayerResponse";
+/// JSON priradený v stránke do premennej `znacka` (`var x = {…}` aj `window["x"] = {…}`).
+fn json_za(html: &str, znacka: &str) -> Option<Value> {
     let mut od = 0;
     while let Some(i) = html[od..].find(znacka) {
         let za = od + i + znacka.len();
-        let zvysok = html[za..].trim_start();
+        let zvysok = html[za..].trim_start_matches(['"', '\'', ']']).trim_start();
         if let Some(z) = zvysok.strip_prefix('=') {
             let z = z.trim_start();
             if z.starts_with('{') {
                 let mut it = serde_json::Deserializer::from_str(z).into_iter::<Value>();
                 if let Some(Ok(v)) = it.next() {
-                    return z_odpovede(&v);
+                    return Some(v);
                 }
             }
         }
         od = za;
     }
     None
+}
+
+/// Údaje prehrávača zo stránky videa (`ytInitialPlayerResponse`).
+pub fn z_html(html: &str) -> Option<Stranka> {
+    z_odpovede(&json_za(html, "ytInitialPlayerResponse")?)
+}
+
+/// Názov kanála zo stránky kanála (`ytInitialData`): názov v hlavičke stránky (ten YouTube
+/// prekladá do jazyka rozhrania), inak z údajov kanála.
+pub fn nazov_kanala_z_html(html: &str) -> Option<String> {
+    let v = json_za(html, "ytInitialData")?;
+    [
+        "/header/pageHeaderRenderer/content/pageHeaderViewModel/title/dynamicTextViewModel/text/content",
+        "/header/pageHeaderRenderer/pageTitle",
+        "/header/c4TabbedHeaderRenderer/title",
+        "/metadata/channelMetadataRenderer/title",
+    ]
+    .iter()
+    .find_map(|c| {
+        v.pointer(c)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+    })
 }
 
 fn text(v: &Value) -> String {
@@ -382,6 +406,19 @@ async fn telo(r: reqwest::Response) -> Option<String> {
 }
 
 async fn stiahni_stranku(id: &str, hl: &str) -> Odpoved<Stranka> {
+    match stiahni_html("/watch", &[("v", id)], hl).await {
+        Odpoved::Ok(html) => match z_html(&html) {
+            Some(s) => Odpoved::Ok(s),
+            None if html.contains("not a bot") || html.contains("/sorry/") => Odpoved::Blokovane,
+            None => Odpoved::Nic,
+        },
+        Odpoved::Nic => Odpoved::Nic,
+        Odpoved::Blokovane => Odpoved::Blokovane,
+    }
+}
+
+/// Stránka YouTube (`cesta` od koreňa) v jazyku rozhrania `hl`.
+async fn stiahni_html(cesta: &str, query: &[(&str, &str)], hl: &str) -> Odpoved<String> {
     let Some(k) = klient() else {
         return Odpoved::Nic;
     };
@@ -389,10 +426,12 @@ async fn stiahni_stranku(id: &str, hl: &str) -> Odpoved<Stranka> {
     if pozastavene() {
         return Odpoved::Blokovane;
     }
-    let adresa = format!("{}/watch", zaklad_youtube());
+    let adresa = format!("{}{cesta}", zaklad_youtube());
+    let mut q: Vec<(&str, &str)> = query.to_vec();
+    q.extend([("hl", hl), ("persist_hl", "1")]);
     let r = k
         .get(&adresa)
-        .query(&[("v", id), ("hl", hl), ("persist_hl", "1")])
+        .query(&q)
         // jazyk rozhrania a súhlas s cookies ako yt-dlp; nič z prehliadača používateľa
         .header(
             reqwest::header::COOKIE,
@@ -415,14 +454,79 @@ async fn stiahni_stranku(id: &str, hl: &str) -> Odpoved<Stranka> {
     if !r.status().is_success() {
         return Odpoved::Nic;
     }
-    let Some(html) = telo(r).await else {
-        return Odpoved::Nic;
-    };
-    match z_html(&html) {
-        Some(s) => Odpoved::Ok(s),
-        None if html.contains("not a bot") || html.contains("/sorry/") => Odpoved::Blokovane,
+    match telo(r).await {
+        Some(html) => Odpoved::Ok(html),
         None => Odpoved::Nic,
     }
+}
+
+/// Názov kanála v jazyku `hl` zo stránky kanála (`cesta` napr. „/@kanal“).
+async fn stranka_kanala(cesta: &str, hl: &str) -> Option<String> {
+    if pozastavene() {
+        return None;
+    }
+    match stiahni_html(cesta, &[], hl).await {
+        Odpoved::Ok(html) => {
+            let n = nazov_kanala_z_html(&html);
+            if n.is_none() && (html.contains("not a bot") || html.contains("/sorry/")) {
+                pozastav();
+            }
+            n
+        }
+        Odpoved::Nic => None,
+        Odpoved::Blokovane => {
+            pozastav();
+            None
+        }
+    }
+}
+
+/// Jazyk rozhrania, ktorý YouTube pozná, ale nič doňho neprekladá – stránka ukáže pôvodné názvy
+/// (laoština; tak to robí aj rozšírenie YouTube Anti Translate).
+const HL_POVODNY: &str = "lo";
+
+/// Názov kanála podľa poradia jazykov. Kandidáti: hlavička stránky kanála v každom jazyku
+/// (inak názov z behu `--flat-playlist` s `lang`); pôvodný názov zo stránky v jazyku, do ktorého
+/// YouTube neprekladá. Vráti (údaje, voľba) – voľba s prázdnym jazykom = preklad nie je.
+pub async fn nazov_kanala(
+    adresa_kanala: &str,
+    poradie: &[String],
+    zo_zoznamu: &BTreeMap<String, String>,
+) -> (NazvyVidea, Volba) {
+    let poradie = ocisti(poradie);
+    let cesta = url::Url::parse(adresa_kanala)
+        .map(|u| u.path().trim_end_matches('/').to_string())
+        .unwrap_or_default();
+    let mut n = NazvyVidea::default();
+    if !cesta.is_empty() {
+        let mut ulohy = vec![(String::new(), HL_POVODNY)];
+        ulohy.extend(poradie.iter().filter_map(|k| Some((k.clone(), hl(k)?))));
+        let vysledky =
+            futures_util::future::join_all(ulohy.iter().map(|(_, h)| stranka_kanala(&cesta, h)))
+                .await;
+        for ((k, _), v) in ulohy.iter().zip(vysledky) {
+            if let Some(t) = v {
+                if k.is_empty() {
+                    n.povodny = t;
+                } else {
+                    n.kandidati.insert(k.clone(), t);
+                }
+            }
+        }
+    }
+    for (k, t) in zo_zoznamu {
+        n.kandidati.entry(k.clone()).or_insert_with(|| t.clone());
+    }
+    let mut v = rozhodni(&n, &poradie);
+    if v.nazov.is_empty() {
+        // pôvodný nepoznáme a žiadny jazyk neplatí: názov z anglického zoznamu (ako doteraz)
+        v.nazov = zo_zoznamu
+            .get("en")
+            .or_else(|| zo_zoznamu.values().next())
+            .cloned()
+            .unwrap_or_default();
+    }
+    (n, v)
 }
 
 /// Stránka videa pre jazyk (z pamäte, inak zo siete). `None` = nedá sa zistiť.
@@ -779,6 +883,27 @@ mod testy {
         // názov po častiach („runs“)
         let h2 = r#"ytInitialPlayerResponse={"videoDetails":{"title":"A"},"microformat":{"playerMicroformatRenderer":{"title":{"runs":[{"text":"B"},{"text":"C"}]}}}};"#;
         assert_eq!(z_html(h2).unwrap().prelozeny, "BC");
+    }
+
+    #[test]
+    fn stranka_kanala_html() {
+        let h = r#"<script>var ytInitialData = {"metadata":{"channelMetadataRenderer":{"title":"MEMORIA"}},"header":{"pageHeaderRenderer":{"pageTitle":"MEMORIA: Jeden den"}}};</script>"#;
+        assert_eq!(
+            nazov_kanala_z_html(h).as_deref(),
+            Some("MEMORIA: Jeden den")
+        );
+        let h2 = r#"window["ytInitialData"] = {"metadata":{"channelMetadataRenderer":{"title":"Kanál"}}};"#;
+        assert_eq!(nazov_kanala_z_html(h2).as_deref(), Some("Kanál"));
+        // ruský kanál bez prekladu: všetky jazyky vrátia pôvodný → pôvodný názov
+        let ru = "MEMORIA: Один день в истории";
+        let v = rozhodni(&n(ru, "", &[("cs", ru), ("sk", ru), ("en", ru)]), &p());
+        assert_eq!(
+            v,
+            Volba {
+                nazov: ru.into(),
+                jazyk: String::new()
+            }
+        );
     }
 
     #[test]

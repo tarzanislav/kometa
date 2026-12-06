@@ -51,7 +51,8 @@ pub fn je_ulozisko(adresa: &str) -> bool {
 }
 
 /// Kanál YouTube: (základ kanála, karta) – napr. ("https://www.youtube.com/@ucitel", Some("videos")).
-fn kanal_youtube(adresa: &str) -> Option<(String, Option<String>)> {
+/// Kanál YouTube: (adresa kanála bez karty, karta) – napr. („https://www.youtube.com/@x“, „videos“).
+pub fn kanal_youtube(adresa: &str) -> Option<(String, Option<String>)> {
     let (h, u) = hostitel(adresa)?;
     if h != "youtube.com" {
         return None;

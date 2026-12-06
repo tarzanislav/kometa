@@ -585,6 +585,7 @@ async fn nativne(
                 zo_skenu: true,
                 jazyky: None,
                 nazvy: None,
+                predpona: String::new(),
                 prihlasenie: p.prihlasenie,
                 setrne: p.setrne,
                 // lekcia kurzu s viacerými videami: v prehľade kurzu bude prvé
@@ -854,6 +855,7 @@ async fn cez_ytdlp(
             spolocne,
             doplnky: super::doplnky::argumenty_ytdlp(volby, &p.format),
             nazov: prelozeny.as_ref().map(|x| x.0.clone()),
+            predpona: p.predpona.clone(),
         };
         return ytdlp::stiahni(&u, z, h, &meta, &docasny)
             .await
@@ -882,10 +884,11 @@ async fn cez_ytdlp(
         .to_string();
     let pripona = vyber.pripona.as_str();
     let meno = if id_videa.is_empty() {
-        titul.clone()
+        format!("{}{titul}", p.predpona)
     } else {
         format!(
-            "{} [{id_videa}]",
+            "{}{} [{id_videa}]",
+            p.predpona,
             titul.chars().take(120).collect::<String>()
         )
     };

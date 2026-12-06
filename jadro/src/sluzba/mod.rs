@@ -1570,6 +1570,23 @@ impl Sluzba {
             }
         }
         d["kanal"] = json!(zdroje::je_kanal(url));
+        // názov kanála (priečinok) podľa poradia jazykov názvov: hlavička stránky kanála v jazyku
+        if let (Some((adresa, _)), false) = (zdroje::kanal_youtube(url), jazyky_nazvov.is_empty()) {
+            let zo_zoznamu: std::collections::BTreeMap<String, String> =
+                serde_json::from_value(d["tituly"].clone()).unwrap_or_default();
+            let (n, volba) = nazvy_yt::nazov_kanala(&adresa, &jazyky_nazvov, &zo_zoznamu).await;
+            if !volba.nazov.is_empty() {
+                d["title"] = json!(volba.nazov);
+            }
+            d["title_jazyk"] = json!(volba.jazyk);
+            d["title_povodny"] = json!(n.povodny);
+        }
+        if let Some(dovod) = d.pointer("/cislovanie/dovod").and_then(Value::as_str) {
+            self.v.zapis(format!(
+                "{}: číslovanie podľa poradia sa nedá – {dovod}; súbory budú bez čísla",
+                d["title"].as_str().unwrap_or("Playlist")
+            ));
+        }
         Ok(d)
     }
 
@@ -1610,6 +1627,9 @@ impl Sluzba {
                         .get("nazvy")
                         .filter(|_| youtube)
                         .and_then(|n| serde_json::from_value(n.clone()).ok()),
+                    predpona: fronta::cista_predpona(
+                        p.get("predpona").and_then(Value::as_str).unwrap_or(""),
+                    ),
                     format: format_pre(&url, &preset),
                     jazyky: jazyky.clone().filter(|_| youtube),
                     url,
@@ -1678,6 +1698,7 @@ impl Sluzba {
                 setrne: false,
                 lekcia: String::new(),
                 nazvy: None,
+                predpona: String::new(),
             })
             .collect();
         let n = self.v.fronta.lock().unwrap().pridaj(nove).len();
