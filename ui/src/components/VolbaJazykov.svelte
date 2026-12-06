@@ -233,7 +233,14 @@
       </div>
     </div>
     <div class="pole-volby">
-      <VolbaTitulkov bind:titulky={volby.titulky} bind:auto={volby.titulky_auto} mp4={volby.kontajner === 'mp4'} />
+      <VolbaTitulkov
+        bind:titulky={volby.titulky}
+        bind:auto={volby.titulky_auto}
+        bind:jazyky={volby.titulky_jazyky}
+        bind:original={volby.titulky_original}
+        bind:srt={volby.titulky_srt}
+        mp4={volby.kontajner === 'mp4'}
+      />
     </div>
     <div class="pole-volby">
       <Prepinac

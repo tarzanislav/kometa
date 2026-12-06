@@ -28,6 +28,7 @@ pub mod proxy;
 pub mod server;
 pub mod stahovanie;
 pub mod strazca;
+pub mod titulky;
 pub mod ucty;
 pub mod ytdlp;
 pub mod zdroje;
@@ -1526,6 +1527,9 @@ impl Sluzba {
             bez_jazykov: "povodny".into(),
             titulky: n.text("titulky"),
             titulky_auto: n.ano("titulky_auto", false),
+            titulky_jazyky: n.jazyky_titulkov(),
+            titulky_original: n.ano("titulky_original", true),
+            titulky_srt: n.ano("titulky_srt", false),
         }
     }
 

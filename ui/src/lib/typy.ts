@@ -408,8 +408,11 @@ export interface Nastavenia {
   rezim: 'auto' | 'den' | 'noc'
   include_original: boolean
   keep_separate: boolean
-  titulky?: 'vypnute' | 'jazyky'
+  titulky?: 'vypnute' | 'jazyky' | 'vybrane'
   titulky_auto?: boolean
+  titulky_jazyky?: string[]
+  titulky_original?: boolean
+  titulky_srt?: boolean
   vlozit_udaje?: boolean
   vlozit_kapitoly?: boolean
   vlozit_obal?: boolean
@@ -587,6 +590,8 @@ export interface VideoJazyky {
   titulky?: string[]
   /** má video automatické titulky YouTube */
   auto_titulky?: boolean
+  /** pôvodný jazyk videa (základný kód), ak je známy */
+  jazyk_originalu?: string | null
 }
 
 /** Mechanika CD a čo je v nej. */

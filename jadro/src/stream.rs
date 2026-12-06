@@ -318,6 +318,7 @@ pub async fn stiahni(
             jazyk: s.jazyk.clone(),
             nazov: s.nazov.clone(),
             povodny: None,
+            predvolena: false,
         });
     }
     udalosti::info(hlasic, "Spájam stopy…");

@@ -247,6 +247,14 @@ class Server(http.server.SimpleHTTPRequestHandler):
         CESTY.append(self.path)
         if u.path == "/velky.bin":
             return self.rozsah(VELKY, pomaly=True)
+        if u.path == "/api/timedtext":
+            # falošné titulky YouTube: rozpoznaná reč RU, preklad podľa tlang; preklad do EN odmietne
+            tl = urllib.parse.parse_qs(u.query).get("tlang", ["ru"])[0]
+            if tl == "en":
+                return self.posli(429, "Too Many Requests", "text/plain", [("Retry-After", "1")])
+            return self.posli(200, json.dumps({"events": [
+                {"tStartMs": 300, "dDurationMs": 1200, "segs": [{"utf8": f"[{tl}] prvý titulok"}]},
+                {"tStartMs": 1600, "dDurationMs": 1000, "segs": [{"utf8": f"[{tl}] druhý"}]}]}), "application/json")
         if u.path == "/ws/subor.bin":
             return self.rozsah(WS_SUBOR)
         if u.path == "/linka/subor.bin":
@@ -2529,8 +2537,23 @@ def priprav_jazyky() -> tuple[Path, str]:
     info["automatic_captions"] = {"en-orig": [{"ext": "json3", "url": u("en.json3")}],
                                   "de": [{"ext": "json3", "url": u("en.json3")}]}
     (D / "info.json").write_text(json.dumps(info), encoding="utf-8")
+    # video s ruským originálom (AI dabing CZ): titulky len rozpoznaná reč RU, preklady cez tlang
+    ru = json.loads(json.dumps(info))
+    ru["id"], ru["title"] = "ruvideo0001", "Ruské video"
+    ru["formats"] = ru["formats"][:2] + [
+        zvuk("140-0", "ru", "mp4a.40.2", "en.m4a", "Russian original (default), medium", 10),
+        zvuk("140-1", "cs", "mp4a.40.2", "cs.m4a", "Czech, medium", -1)]
+    tt = f"{BASE}/api/timedtext?v=ruvideo0001&lang=ru"
+    ru["subtitles"] = {}
+    # SK a EN yt-dlp nevypísal – Kometa ich odvodí z originálu (tlang); EN server odmietne (429)
+    ru["automatic_captions"] = {"ru-orig": [{"ext": "json3", "url": tt + "&fmt=json3"}],
+                                "ru": [{"ext": "json3", "url": tt + "&fmt=json3"}],
+                                "cs": [{"ext": "json3", "url": tt + "&fmt=json3&tlang=cs"}],
+                                "de": [{"ext": "json3", "url": tt + "&fmt=json3&tlang=de"}]}
+    (D / "info-ru.json").write_text(json.dumps(ru), encoding="utf-8")
     nastroj = D / "falosny-yt-dlp"
-    nastroj.write_text(f"#!/bin/sh\ncat '{D / 'info.json'}'\n", encoding="utf-8")
+    nastroj.write_text(f"#!/bin/sh\ncase \"$*\" in *ruvideo*) cat '{D / 'info-ru.json'}';; *) cat '{D / 'info.json'}';; esac\n",
+                       encoding="utf-8")
     nastroj.chmod(0o755)
     return nastroj, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 
@@ -2593,6 +2616,60 @@ def jazyky_rozhranie(o: Okno, yt):
     o.cakaj(lambda s: all(x["stav"] in ("hotovo", "chyba") for x in s["polozky"]), 240)
 
 
+def jazyky_titulky(o: Okno, out: Path):
+    """Titulky CZ, SK, EN a originál: od autora, preklad YouTube (falošný), jazyk a názov stopy, odmietnutie."""
+    def uloha_url(u: str, volby: dict):
+        o.data("jazyky_nacitat", u)
+        o.data("jazyky_stiahnut", volby)
+        s = o.cakaj(lambda s: not s["jazyky"]["busy"], 90)["jazyky"]
+        return s, Path(s["file"]) if s["file"] else None
+
+    def bcp(f: Path, kod: str) -> bool:   # MKV LanguageBCP47 (0x22B59D) s dĺžkou kódu
+        return bytes([0x22, 0xB5, 0x9D, 0x80 | len(kod)]) + kod.encode() in f.read_bytes()
+
+    zaklad = {"rezim": "video", "zvuk": "aac", "titulky": "vybrane", "titulky_auto": True,
+              "titulky_jazyky": ["cs", "sk", "en"], "titulky_original": True}
+    en = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    s, f = uloha_url(en, dict(zaklad, poradie=["cs"], original=True, kontajner="mkv"))
+    tit = [x for x in (prud(f) if f else []) if x[0] == "subtitle"]
+    skontroluj("titulky CZ, SK, EN: od autora, originál EN len raz (bez prekladu do EN), jazyky stôp",
+               s["text"] == "Hotovo" and tit == [
+                   ("subtitle", "subrip", "cze", "Čeština", 0), ("subtitle", "subrip", "slo", "Slovenčina", 0),
+                   ("subtitle", "subrip", "eng", "Angličtina – automaticky rozpoznané (originál)", 0)]
+               and bcp(f, "cs") and bcp(f, "sk") and bcp(f, "en")
+               and not any("tlang" in c for c in CESTY), (s, tit))
+    ru = "https://www.youtube.com/watch?v=ruvideo0001"
+    n = o.data("jazyky_nacitat", ru)
+    skontroluj("načítanie: jazyk originálu pre titulky", n.get("jazyk_originalu") == "ru" and n["titulky"] == [], n)
+    s, f = uloha_url(ru, dict(zaklad, poradie=["cs"], original=True, kontajner="mp4", titulky_jazyky=["cs"]))
+    tit = [x for x in (prud(f) if f else []) if x[0] == "subtitle"]
+    r = subprocess.run([FF, "-v", "error", "-i", str(f), "-map", "0:s:0", "-f", "srt", "-"], capture_output=True,
+                       text=True) if f else None
+    skontroluj("MP4: preklad YouTube CZ a rozpoznaná reč RU ako stopy tx3g s jazykom (zvuk CZ → titulky vypnuté)",
+               s["text"] == "Hotovo" and tit == [
+                   ("subtitle", "mov_text", "ces", "Čeština – automatický preklad YouTube", 0),
+                   ("subtitle", "mov_text", "rus", "Ruština – automaticky rozpoznané (originál)", 0)]
+               and r is not None and "[cs] prvý titulok" in r.stdout, (s, tit))
+    CESTY.clear()
+    s, f = uloha_url(ru, dict(zaklad, poradie=[], original=True, kontajner="mkv", titulky_srt=True))
+    tit = [x for x in (prud(f) if f else []) if x[0] == "subtitle"]
+    srt = sorted(x.name for x in f.parent.iterdir() if x.name.startswith(f.stem + ".") and x.suffix == ".srt") if f else []
+    skontroluj("MKV: zvuk len RU → CZ titulky zapnuté; SK odvodené z originálu; EN odmietnuté (429), video uložené",
+               s["text"] == "Hotovo" and tit == [
+                   ("subtitle", "subrip", "cze", "Čeština – automatický preklad YouTube", 1),
+                   ("subtitle", "subrip", "slo", "Slovenčina – automatický preklad YouTube", 0),
+                   ("subtitle", "subrip", "rus", "Ruština – automaticky rozpoznané (originál)", 0)]
+               and bcp(f, "cs") and bcp(f, "sk") and bcp(f, "ru")
+               and any("tlang=sk" in c for c in CESTY) and any("tlang=en" in c for c in CESTY)
+               and any("Bez titulkov EN – YouTube teraz odmieta preklad" in x for x in s["log"])
+               and srt == [f"{f.stem}.cs.srt", f"{f.stem}.ru.srt", f"{f.stem}.sk.srt"], (s, tit, srt))
+    CESTY.clear()
+    s, f = uloha_url(ru, dict(zaklad, poradie=[], original=True, kontajner="mkv", titulky_jazyky=["en"]))
+    skontroluj("po odmietnutí sa preklad chvíľu nepýta (šetrnosť), originál áno",
+               s["text"] == "Hotovo" and not any("tlang" in c for c in CESTY)
+               and [x[2] for x in prud(f) if x[0] == "subtitle"] == ["rus"], (s, CESTY))
+
+
 def jazyky(out: Path):
     print("Jazykové stopy z YouTube (simulovaný yt-dlp, sťahuje a spája jadro)")
     nastroj, url = priprav_jazyky()
@@ -2648,7 +2725,8 @@ def jazyky(out: Path):
                          "titulky": "jazyky", "titulky_auto": True})
         tit = [x for x in (prud(f) if f else []) if x[0] == "subtitle"]
         skontroluj("automatické titulky k originálu (rozpoznaná reč)", tit == [
-            ("subtitle", "subrip", "cze", "Čeština", 0), ("subtitle", "subrip", "eng", "Angličtina (automatické)", 0)], tit)
+            ("subtitle", "subrip", "cze", "Čeština", 0),
+            ("subtitle", "subrip", "eng", "Angličtina – automaticky rozpoznané (originál)", 0)], tit)
         s, f = uloha(o, {"poradie": ["cs", "sk"], "rezim": "video", "original": False, "zvuk": "aac",
                          "kontajner": "mp4", "titulky": "jazyky"})
         srt = sorted(x.name for x in f.parent.iterdir() if x.name.startswith(f.stem + ".") and x.suffix == ".srt") if f else []
@@ -2665,6 +2743,7 @@ def jazyky(out: Path):
                    and tagy.get("date") == "2024-05-17" and tagy.get("comment", "").endswith("dQw4w9WgXcQ")
                    and tagy.get("title") == "Jazyková skúška" and obal and roly == [("ces", 1, 0), ("slk", 1, 0)],
                    (kap, tagy, obal, roly))
+        jazyky_titulky(o, out)
         o.data("ulozit_nastavenia", {"vlozit_udaje": False, "vlozit_kapitoly": False, "vlozit_obal": False})
         s, f = uloha(o, {"poradie": ["cs"], "rezim": "audio", "zvuk": "aac", "kontajner": "mp4"})
         kap, tagy, obal, _ = doplnky(f) if f else ([1], {}, True, [])
@@ -2710,6 +2789,9 @@ def jazyky(out: Path):
         skontroluj("playlist s jazykmi: každé video SK (len AAC) → CZ (AAC, Opus), do priečinka kanála",
                    r["pridane"] == 2 and a["stav"] == b["stav"] == "hotovo" and pa == cakane and pb == cakane
                    and a["format"] == "jazyky" and a["subor"] != b["subor"], (r, a, b, pa))
+        s = o.cakaj(lambda s: any("Kanál: všetko stiahnuté a spojené – 2 videá" in z for z in s["zaznam"]), 15)
+        skontroluj("koniec dávky: jedno oznámenie za celý kanál", sum("🏁 Kanál:" in z for z in s["zaznam"]) == 1,
+                   s["zaznam"][-6:])
         skontroluj("položka ukáže voľby jazykov", (a.get("jazyky") or "").startswith("SK, CS · AAC + Opus · MKV"), a)
         o.data("pridat_vybrane", [{"url": yt("c"), "title": "Tretie"}], "video", "", dict(volby, poradie=["de"],
                                                                                          bez_jazykov="preskocit"))

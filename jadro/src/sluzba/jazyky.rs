@@ -5,6 +5,7 @@
 
 use super::nastavenia::PREDVOLENE_JAZYKY;
 use super::nazvy_yt::{self, NazvyVidea, Volba};
+use super::titulky::{self, Pokus, Zdroj};
 use super::ytdlp::{self, FormatNa, Spolocne};
 use super::zdroje::bezpecny_nazov;
 use super::Vnutro;
@@ -17,6 +18,7 @@ use crate::udalosti::{Hlasic, Udalost};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 /// Slovenské názvy jazykov podľa kódu.
@@ -358,10 +360,13 @@ pub fn obraz(info: &Value, vyska: Option<u32>, h264: bool) -> Option<Value> {
 // Stav pre okno a úloha
 // ---------------------------------------------------------------------------------------------
 
+/// Načítané video: údaje yt-dlp, stopy, názov a kedy sa načítalo.
+type Nacitane = (Value, Vec<Stopa>, Volba, Instant);
+
 #[derive(Default)]
 pub struct Jazyky {
     stav: Mutex<StavJazykov>,
-    nacitane: Mutex<Option<(Value, Vec<Stopa>, Volba)>>,
+    nacitane: Mutex<Option<Nacitane>>,
     zrusenie: Mutex<CancellationToken>,
 }
 
@@ -659,10 +664,11 @@ pub async fn nacitaj(v: &Arc<Vnutro>, url: &str) -> Vysledok<Value> {
         "stopy": st.iter().map(|t| json!({"kod": t.kod, "nazov": t.nazov, "original": t.original,
             "aac": t.aac.is_some(), "kbps": n(&t.najlepsi, "abr").round() as i64})).collect::<Vec<_>>(),
         "vybrane": vybrane.iter().filter(|t| !t.original).map(|t| t.kod.clone()).collect::<Vec<_>>(),
-        "titulky": jazyky_titulkov(&info),
+        "titulky": titulky::jazyky_autora(&info),
+        "jazyk_originalu": titulky::jazyk_originalu(&info, orig.map(|o| o.kod.as_str())),
         "auto_titulky": info.get("automatic_captions").and_then(Value::as_object).is_some_and(|m| !m.is_empty()),
     });
-    *v.jazyky.nacitane.lock().unwrap() = Some((info, st, volba));
+    *v.jazyky.nacitane.lock().unwrap() = Some((info, st, volba, Instant::now()));
     Ok(out)
 }
 
@@ -686,100 +692,31 @@ struct Uloha {
     zvuky: std::collections::HashMap<String, String>,
     mp4: bool,
     priecinok: PathBuf,
-    /// ku každému jazyku zvuku aj titulky v tom istom jazyku
-    titulky: bool,
-    /// aj automatické titulky YouTube, keď autor nedal vlastné
+    /// kedy sa načítali údaje o videu (preklad titulkov sa pýta najskôr minútu potom)
+    nacitane: Instant,
+    /// titulky: "vypnute", "jazyky" (k jazykom zvuku) alebo "vybrane" (CZ, SK, EN a originál)
+    titulky: String,
+    /// aj automatické titulky YouTube (rozpoznané a preložené), keď autor nedal vlastné
     titulky_auto: bool,
+    /// režim „vybrane“: jazyky (len cs, sk, en) a či aj originál
+    titulky_jazyky: Vec<String>,
+    titulky_original: bool,
+    /// titulky aj ako .srt vedľa videa
+    titulky_srt: bool,
 }
 
-/// Titulky k jazyku: najprv od autora videa, potom (ak sú povolené) automatické YouTube.
-/// Vráti (adresa, prípona, automatické).
-fn najdi_titulky(
-    info: &Value,
-    kod: &str,
-    original: bool,
-    auto: bool,
-) -> Option<(String, String, bool)> {
-    let z = kod.to_lowercase();
-    let z = z.split('-').next().unwrap_or("").to_string();
-    if z.is_empty() {
-        return None;
+fn rezim_titulkov(t: &str) -> String {
+    match t {
+        "jazyky" | "vybrane" => t.to_string(),
+        _ => "vypnute".into(),
     }
-    for (kluc, automaticke) in [("subtitles", false), ("automatic_captions", true)] {
-        if automaticke && !auto {
-            continue;
-        }
-        let Some(m) = info.get(kluc).and_then(Value::as_object) else {
-            continue;
-        };
-        // poradie kľúčov: presný kód, základný kód, varianty („en-US“); pri automatických
-        // titulkoch originálu prvé „xx-orig“ (rozpoznaná reč, nie preklad)
-        let mut kandidati: Vec<String> = vec![];
-        if automaticke && original {
-            kandidati.push(format!("{z}-orig"));
-        }
-        kandidati.push(kod.to_string());
-        kandidati.push(z.clone());
-        let mut ine: Vec<&String> = m
-            .keys()
-            .filter(|k| k.to_lowercase().starts_with(&format!("{z}-")) && !k.ends_with("-orig"))
-            .collect();
-        ine.sort();
-        kandidati.extend(ine.into_iter().cloned());
-        for k in kandidati {
-            let Some(zoznam) = m.get(&k).and_then(Value::as_array) else {
-                continue;
-            };
-            for pripona in ["json3", "vtt"] {
-                if let Some(f) = zoznam.iter().find(|f| s(f, "ext") == pripona) {
-                    let u = s(f, "url");
-                    if !u.is_empty() {
-                        return Some((u.to_string(), pripona.to_string(), automaticke));
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Jazyky (základné kódy), ku ktorým dal autor videa titulky.
-fn jazyky_titulkov(info: &Value) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    for k in info
-        .get("subtitles")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flat_map(|m| m.keys())
-    {
-        let z = k.to_lowercase().split('-').next().unwrap_or("").to_string();
-        if !z.is_empty() && z != "live_chat" && !out.contains(&z) {
-            out.push(z);
-        }
-    }
-    out
-}
-
-/// Stiahne titulky a uloží ich ako SRT; vráti počet titulkov (0 = nič použiteľné).
-async fn stiahni_titulky(url: &str, pripona: &str, ciel: &Path) -> Vysledok<usize> {
-    let k = crate::klient::klient(&crate::klient::Nastavenia::default())?;
-    let t = k.get(url).send().await?.error_for_status()?.text().await?;
-    let titulky = if pripona == "json3" {
-        crate::media::srt::z_json3(&t)
-    } else {
-        crate::media::srt::z_vtt(&t)
-    };
-    if !titulky.is_empty() {
-        tokio::fs::write(ciel, crate::media::srt::na_srt(&titulky)).await?;
-    }
-    Ok(titulky.len())
 }
 
 pub fn stiahni(v: &Arc<Vnutro>, volby: &Map<String, Value>) -> Vysledok<()> {
     if v.jazyky.stav.lock().unwrap().busy {
         return Err(Chyba::Ine("Sťahovanie jazykov už beží.".into()));
     }
-    let (info, vsetky, titul) = v
+    let (info, vsetky, titul, nacitane) = v
         .jazyky
         .nacitane
         .lock()
@@ -823,6 +760,15 @@ pub fn stiahni(v: &Arc<Vnutro>, volby: &Map<String, Value>) -> Vysledok<()> {
         .filter(|z| matches!(z.as_str(), "oboje" | "aac" | "opus"))
         .unwrap_or_else(|| "oboje".into());
     let mp4 = t("kontajner") == "mp4";
+    let titulky_jazyky = titulky::ocisti(
+        &volby
+            .get("titulky_jazyky")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str().map(str::to_string))
+            .collect::<Vec<_>>(),
+    );
     {
         let mut n = v.nastavenia.lock().unwrap();
         let jazyky: Vec<String> = stopy
@@ -840,15 +786,11 @@ pub fn stiahni(v: &Arc<Vnutro>, volby: &Map<String, Value>) -> Vysledok<()> {
         z.insert("max_height".into(), json!(kvalita));
         z.insert("audio_mode".into(), json!(zvuk));
         z.insert("kontajner".into(), json!(if mp4 { "mp4" } else { "mkv" }));
-        z.insert(
-            "titulky".into(),
-            json!(if t("titulky") == "jazyky" {
-                "jazyky"
-            } else {
-                "vypnute"
-            }),
-        );
+        z.insert("titulky".into(), json!(rezim_titulkov(&t("titulky"))));
         z.insert("titulky_auto".into(), json!(b("titulky_auto")));
+        z.insert("titulky_jazyky".into(), json!(titulky_jazyky));
+        z.insert("titulky_original".into(), json!(b("titulky_original")));
+        z.insert("titulky_srt".into(), json!(b("titulky_srt")));
         n.zmen(&z);
     }
     let uloha = Uloha {
@@ -879,8 +821,12 @@ pub fn stiahni(v: &Arc<Vnutro>, volby: &Map<String, Value>) -> Vysledok<()> {
             .collect(),
         mp4,
         priecinok: PathBuf::from(v.nastavenia.lock().unwrap().text("outdir")),
-        titulky: t("titulky") == "jazyky",
+        nacitane,
+        titulky: rezim_titulkov(&t("titulky")),
         titulky_auto: b("titulky_auto"),
+        titulky_jazyky,
+        titulky_original: b("titulky_original"),
+        titulky_srt: b("titulky_srt"),
     };
     let z = CancellationToken::new();
     *v.jazyky.zrusenie.lock().unwrap() = z.clone();
@@ -932,6 +878,7 @@ pub async fn z_frontu(
         )
     })?;
     let info = ytdlp::info(&exe, &p.url, &spolocne(v), z).await?;
+    let nacitane = Instant::now();
     let vsetky = stopy(&info);
     let (nazvy, volba) = nazov_videa(v, &p.url, &info, &vsetky, p.nazvy.clone()).await;
     let titul = volba.nazov.clone();
@@ -944,6 +891,7 @@ pub async fn z_frontu(
         }
         x.dlzka = meta.dlzka.or(x.dlzka);
         x.autor = meta.autor.clone();
+        x.titulky_chybaju.clear();
     });
     if vsetky.is_empty() {
         return Err(Chyba::Nepodporovane(
@@ -1016,8 +964,12 @@ pub async fn z_frontu(
             .collect(),
         mp4: o.kontajner == "mp4",
         priecinok: PathBuf::from(&p.priecinok),
-        titulky: o.titulky == "jazyky",
+        nacitane,
+        titulky: rezim_titulkov(&o.titulky),
         titulky_auto: o.titulky_auto,
+        titulky_jazyky: titulky::ocisti(&o.titulky_jazyky),
+        titulky_original: o.titulky_original,
+        titulky_srt: o.titulky_srt,
     };
     prace(v, uloha, z, r).await
 }
@@ -1051,7 +1003,18 @@ pub fn popis_volieb(o: &super::fronta::VolbyJazykov) -> String {
     if !o.zvuky.is_empty() && !mp4 {
         t.push_str(" · rôzny zvuk pri jazykoch");
     }
-    if o.titulky == "jazyky" {
+    if o.titulky == "vybrane" {
+        let mut k: Vec<String> = titulky::ocisti(&o.titulky_jazyky)
+            .iter()
+            .map(|x| x.to_uppercase())
+            .collect();
+        if o.titulky_original {
+            k.push("originál".into());
+        }
+        if !k.is_empty() {
+            t.push_str(&format!(" · titulky {}", k.join(", ")));
+        }
+    } else if o.titulky == "jazyky" {
         t.push_str(if o.titulky_auto {
             " · titulky (aj automatické)"
         } else {
@@ -1061,10 +1024,105 @@ pub fn popis_volieb(o: &super::fronta::VolbyJazykov) -> String {
     t
 }
 
+/// Priečinky dávok, ktorých koniec už bol oznámený (dve súbežne skončené položky – jedno oznámenie).
+static OZNAMENE: std::sync::LazyLock<Mutex<std::collections::HashMap<String, Instant>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Po skončení položky s jazykmi: keď v jej priečinku nič s jazykmi nečaká ani sa nesťahuje,
+/// pošle jedno oznámenie za celú dávku (kanál, playlist, viac videí) – nie pri každom videu.
+pub fn po_polozke(v: &Vnutro, p: &super::fronta::Polozka) {
+    use super::fronta::Stav;
+    if p.jazyky.is_none() {
+        return;
+    }
+    let davka: Vec<super::fronta::Polozka> = {
+        let f = v.fronta.lock().unwrap();
+        let davka: Vec<_> = f
+            .polozky
+            .iter()
+            .filter(|x| x.jazyky.is_some() && x.priecinok == p.priecinok)
+            .cloned()
+            .collect();
+        if davka
+            .iter()
+            .any(|x| matches!(x.stav, Stav::Caka | Stav::Stahuje | Stav::Pauza))
+        {
+            return;
+        }
+        davka
+    };
+    if davka.len() < 2 {
+        return;
+    }
+    {
+        let mut o = OZNAMENE.lock().unwrap();
+        o.retain(|_, kedy| kedy.elapsed() < std::time::Duration::from_secs(30));
+        if o.insert(p.priecinok.clone(), Instant::now()).is_some() {
+            return;
+        }
+    }
+    let hotove: Vec<_> = davka.iter().filter(|x| x.stav == Stav::Hotovo).collect();
+    let zlyhali = davka.len() - hotove.len();
+    let kanal = Some(p.autor.trim())
+        .filter(|a| !a.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            Path::new(&p.priecinok)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "Jazykové stopy".into());
+    let videi = |n: usize| match n {
+        1 => format!("{n} video"),
+        2..=4 => format!("{n} videá"),
+        _ => format!("{n} videí"),
+    };
+    let mut t = if zlyhali == 0 {
+        format!(
+            "{kanal}: všetko stiahnuté a spojené – {}",
+            videi(hotove.len())
+        )
+    } else {
+        format!(
+            "{kanal}: hotovo {} z {}, nepodarilo sa {}",
+            hotove.len(),
+            davka.len(),
+            zlyhali
+        )
+    };
+    let s_titulkami = hotove
+        .iter()
+        .filter(|x| {
+            x.jazyky
+                .as_ref()
+                .is_some_and(|j| j.titulky != "vypnute" && !j.titulky.is_empty())
+        })
+        .count();
+    if s_titulkami > 0 {
+        let chybaju = hotove
+            .iter()
+            .filter(|x| !x.titulky_chybaju.is_empty())
+            .count();
+        t.push_str(&if chybaju == 0 {
+            ", titulky úplné".to_string()
+        } else {
+            format!(
+                ", titulky úplné pri {}, chýbajú pri {chybaju}",
+                s_titulkami - chybaju
+            )
+        });
+    }
+    v.zapis(format!("🏁 {t}"));
+    v.prostredie
+        .oznam_so_strankou("Kometa – jazykové stopy", &t, "jazyky");
+}
+
 /// Kam úloha jazykov hlási priebeh a záznam: karta Jazykové stopy alebo položka frontu.
 pub trait Hlasenie: Send + Sync {
     fn priebeh(&self, podiel: f64, text: &str, rychlost: f64);
     fn zapis(&self, t: String);
+    /// titulky, ktoré chýbajú (prázdne = všetky sú)
+    fn titulky_chybaju(&self, _kody: &[String]) {}
 }
 
 /// Karta Jazykové stopy.
@@ -1103,6 +1161,14 @@ impl Hlasenie for DoPolozky {
                 x.rychlost = rychlost;
             });
             f.uloz(false);
+        }
+    }
+    fn titulky_chybaju(&self, kody: &[String]) {
+        if let Some(v) = self.v.upgrade() {
+            v.fronta
+                .lock()
+                .unwrap()
+                .uprav(&self.id, |x| x.titulky_chybaju = kody.join(", "));
         }
     }
     fn zapis(&self, t: String) {
@@ -1212,6 +1278,125 @@ fn na(f: &Value, druh: &'static str) -> Vysledok<FormatNa> {
     })
 }
 
+fn zakladny(kod: &str) -> String {
+    kod.split('-').next().unwrap_or("").to_lowercase()
+}
+
+/// Stiahnuté titulky pripravené na vloženie.
+struct Titulky {
+    kod: String,
+    cesta: PathBuf,
+    zdroj: Zdroj,
+    original: bool,
+}
+
+/// Stiahne titulky podľa voľby. Čo chýba, zapíše do záznamu – video sa uloží aj bez nich.
+async fn stiahni_titulky(
+    u: &Uloha,
+    jazyky: &[(Stopa, Vec<(PathBuf, &'static str)>)],
+    tmp: &Path,
+    z: &CancellationToken,
+    r: &Arc<dyn Hlasenie>,
+) -> Vysledok<Vec<Titulky>> {
+    let mut chyba: Vec<String> = vec![];
+    let ciele: Vec<titulky::Ciel> = if u.titulky == "vybrane" {
+        let (c, ch) = titulky::vyber(
+            &u.info,
+            &u.titulky_jazyky,
+            u.titulky_original,
+            u.original.as_ref().map(|o| o.kod.as_str()),
+            u.titulky_auto,
+        );
+        chyba.extend(ch.iter().map(|k| k.to_uppercase()));
+        c
+    } else {
+        let mut c = vec![];
+        for (t, _) in jazyky {
+            if t.kod.is_empty() {
+                continue;
+            }
+            match titulky::k_zvuku(&u.info, &t.kod, t.original, u.titulky_auto) {
+                Some(x) => c.push(x),
+                None => chyba.push(t.kod.to_uppercase()),
+            }
+        }
+        c
+    };
+    let (mut out, mut odmietnute) = (vec![], vec![]);
+    for (i, c) in ciele.iter().enumerate() {
+        if z.is_cancelled() {
+            return Err(Chyba::Pauza);
+        }
+        let cesta = tmp.join(format!("t{:02}_{}.srt", i + 1, bezpecny_nazov(&c.kod, 20)));
+        let mut vysledok = None;
+        let mut odmietnute_teraz = false;
+        for m in &c.moznosti {
+            let pokus = tokio::select! {
+                _ = z.cancelled() => return Err(Chyba::Pauza),
+                p = titulky::stiahni(m, &cesta, u.nacitane) => p,
+            };
+            match pokus {
+                Pokus::Ok(n) if n > 0 => {
+                    vysledok = Some(m.zdroj);
+                    break;
+                }
+                Pokus::Ok(_) => {}
+                Pokus::Odmietnute => {
+                    odmietnute_teraz = true;
+                    break;
+                }
+                Pokus::Chyba(e) => r.zapis(format!("ℹ titulky {}: {e}", nazov_jazyka(&c.kod, ""))),
+            }
+        }
+        match vysledok {
+            Some(zdroj) => out.push(Titulky {
+                kod: c.kod.clone(),
+                cesta,
+                zdroj,
+                original: c.original,
+            }),
+            None if odmietnute_teraz => odmietnute.push(c.kod.to_uppercase()),
+            None => chyba.push(c.kod.to_uppercase()),
+        }
+    }
+    if !out.is_empty() {
+        r.zapis(format!(
+            "💬 Titulky: {}",
+            out.iter()
+                .map(|t| format!(
+                    "{}{}",
+                    t.kod.to_uppercase(),
+                    match t.zdroj {
+                        Zdroj::Autor => "",
+                        Zdroj::Rozpoznane => " (automatické, originál)",
+                        Zdroj::Preklad => " (preklad YouTube)",
+                    }
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if !odmietnute.is_empty() {
+        r.zapis(format!(
+            "ℹ Bez titulkov {} – YouTube teraz odmieta preklad titulkov, skús neskôr (video je uložené)",
+            odmietnute.join(", ")
+        ));
+    }
+    r.titulky_chybaju(&[odmietnute.clone(), chyba.clone()].concat());
+    if !chyba.is_empty() {
+        r.zapis(format!(
+            "ℹ Titulky nie sú k dispozícii: {}{}",
+            chyba.join(", "),
+            if u.titulky_auto {
+                ""
+            } else {
+                " (automatické sú vypnuté)"
+            }
+        ));
+    }
+    Ok(out)
+}
+
 /// Voľný názov, ktorý si hneď zaberie (prázdny súbor) – dve súbežné úlohy si nevyberú ten istý.
 fn rezervuj(p: PathBuf) -> PathBuf {
     let kmen = p
@@ -1317,7 +1502,7 @@ async fn prace(
         .sum();
     let krokov = vystupov as f64
         + if u.rezim == "video" { 1.0 } else { 0.0 }
-        + if u.titulky { 1.0 } else { 0.0 }
+        + if u.titulky != "vypnute" { 1.0 } else { 0.0 }
         + 1.0;
     let p = Arc::new(Mutex::new(Priebeh {
         krokov,
@@ -1450,56 +1635,11 @@ async fn prace(
         if z.is_cancelled() {
             return Err(Chyba::Pauza);
         }
-        // titulky ku každému jazyku zvuku (v rovnakom poradí ako zvuk)
-        let mut titulky: Vec<(Stopa, PathBuf, bool)> = vec![];
-        if u.titulky {
+        // titulky (len CZ, SK, EN a originál): k jazykom zvuku alebo vybrané jazyky
+        let mut titulky: Vec<Titulky> = vec![];
+        if u.titulky != "vypnute" {
             krok(&r, &p, "Sťahujem titulky…".into());
-            let mut chyba: Vec<String> = vec![];
-            for (i, (t, _)) in jazyky.iter().enumerate() {
-                if t.kod.is_empty() {
-                    continue;
-                }
-                let Some((url, pripona, auto)) =
-                    najdi_titulky(&u.info, &t.kod, t.original, u.titulky_auto)
-                else {
-                    chyba.push(t.kod.to_uppercase());
-                    continue;
-                };
-                let c = tmp.join(format!("t{:02}_{}.srt", i + 1, bezpecny_nazov(&t.kod, 20)));
-                match stiahni_titulky(&url, &pripona, &c).await {
-                    Ok(n) if n > 0 => titulky.push((t.clone(), c, auto)),
-                    Ok(_) => chyba.push(t.kod.to_uppercase()),
-                    Err(e) => {
-                        r.zapis(format!("ℹ titulky {}: {e}", t.nazov));
-                        chyba.push(t.kod.to_uppercase());
-                    }
-                }
-            }
-            if !titulky.is_empty() {
-                r.zapis(format!(
-                    "💬 Titulky: {}",
-                    titulky
-                        .iter()
-                        .map(|(t, _, a)| format!(
-                            "{}{}",
-                            t.kod.to_uppercase(),
-                            if *a { " (automatické)" } else { "" }
-                        ))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            }
-            if !chyba.is_empty() {
-                r.zapis(format!(
-                    "ℹ Titulky nie sú k dispozícii: {}{}",
-                    chyba.join(", "),
-                    if u.titulky_auto {
-                        ""
-                    } else {
-                        " (automatické sú vypnuté)"
-                    }
-                ));
-            }
+            titulky = stiahni_titulky(&u, &jazyky, &tmp, z, &r).await?;
             dalsi(&p);
         }
         krok(&r, &p, "Spájam stopy do jedného súboru…".into());
@@ -1534,6 +1674,7 @@ async fn prace(
                     jazyk: None,
                     nazov: None,
                     povodny: None,
+                    predvolena: false,
                 });
                 let kmen = e
                     .file_stem()
@@ -1551,6 +1692,7 @@ async fn prace(
                     jazyk: None,
                     nazov: None,
                     povodny: None,
+                    predvolena: false,
                 });
                 u.priecinok.join(format!(
                     "{}{} [{znacka}].{pripona}",
@@ -1582,6 +1724,7 @@ async fn prace(
                         if t.original { " – originál" } else { "" }
                     )),
                     povodny: u.original.is_some().then_some(t.original),
+                    predvolena: false,
                 });
             }
         }
@@ -1618,21 +1761,33 @@ async fn prace(
                         .unwrap_or_else(|| "Pôvodný zvuk".into())
                 }),
                 povodny: u.original.is_some().then_some(true),
+                predvolena: false,
             });
         }
         {
-            // titulky ako samostatné stopy – v MKV aj v MP4 (tx3g), predvolene vypnuté
-            for (t, cesta, auto) in &titulky {
+            // titulky ako samostatné stopy – v MKV aj v MP4 (tx3g) s jazykom a názvom; prvé sa
+            // zapnú len vtedy, keď predvolený (prvý) zvuk nie je v jazyku žiadnych titulkov
+            let zvuk = jazyky
+                .first()
+                .map(|(t, _)| zakladny(&t.kod))
+                .unwrap_or_default();
+            // (titulky originálu sa nerátajú – pri ruskom zvuku sa zapnú české, nie ruské)
+            let zapnut = titulky.first().is_some_and(|t| zakladny(&t.kod) != zvuk)
+                && !titulky
+                    .iter()
+                    .any(|t| !t.original && zakladny(&t.kod) == zvuk);
+            for (i, t) in titulky.iter().enumerate() {
                 vstupy.push(Vstup {
-                    cesta: cesta.clone(),
+                    cesta: t.cesta.clone(),
                     druh: "titulky".into(),
                     jazyk: Some(t.kod.clone()),
-                    nazov: Some(format!(
-                        "{}{}",
-                        t.nazov,
-                        if *auto { " (automatické)" } else { "" }
+                    nazov: Some(titulky::nazov_stopy(
+                        &nazov_jazyka(&t.kod, ""),
+                        t.zdroj,
+                        t.original,
                     )),
-                    povodny: u.original.is_some().then_some(t.original),
+                    povodny: t.original.then_some(true),
+                    predvolena: zapnut && i == 0,
                 });
             }
         }
@@ -1665,18 +1820,15 @@ async fn prace(
                 return Err(e);
             }
         };
-        // „aj samostatne“: titulky aj vedľa súboru ako .srt
-        if u.samostatne {
+        // „aj samostatne“ alebo „titulky aj ako .srt“: titulky aj vedľa súboru
+        if u.samostatne || u.titulky_srt {
             let kmen = out
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            for (t, cesta, _) in &titulky {
-                let c = jedinecna(u.priecinok.join(format!(
-                    "{kmen}.{}.srt",
-                    t.kod.split('-').next().unwrap_or(&t.kod)
-                )));
-                if tokio::fs::copy(cesta, &c).await.is_ok() {
+            for t in &titulky {
+                let c = jedinecna(u.priecinok.join(format!("{kmen}.{}.srt", zakladny(&t.kod))));
+                if tokio::fs::copy(&t.cesta, &c).await.is_ok() {
                     r.zapis(format!(
                         "   ↳ {}",
                         c.file_name().unwrap_or_default().to_string_lossy()
@@ -1702,6 +1854,7 @@ async fn prace(
                     jazyk: Some(t.kod.clone()).filter(|k| !k.is_empty()),
                     nazov: Some(t.nazov.clone()),
                     povodny: u.original.is_some().then_some(t.original),
+                    predvolena: false,
                 };
                 if let Ok(x) = spajanie::spoj_s(std::slice::from_ref(&vstup), &c, &doplnky).await {
                     r.zapis(format!(

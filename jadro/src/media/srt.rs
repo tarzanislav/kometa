@@ -119,6 +119,7 @@ fn bez_znaciek(r: &str) -> String {
 pub fn z_vtt(t: &str) -> Vec<Titulok> {
     let t = t.replace("\r\n", "\n").replace('\r', "\n");
     let mut out = vec![];
+    let mut predosly: Option<String> = None;
     for blok in t.split("\n\n") {
         let riadky: Vec<&str> = blok.lines().collect();
         let Some(i) = riadky.iter().position(|r| r.contains("-->")) else {
@@ -129,12 +130,25 @@ pub fn z_vtt(t: &str) -> Vec<Titulok> {
         let (Some(od), Some(do_)) = (cas_vtt(a), cas_vtt(b)) else {
             continue;
         };
-        let text = riadky[i + 1..]
+        let mut casti: Vec<String> = riadky[i + 1..]
             .iter()
-            .map(|r| bez_znaciek(r))
-            .collect::<Vec<_>>()
-            .join("\n");
-        out.push(Titulok { od, do_, text });
+            .map(|r| bez_znaciek(r).trim().to_string())
+            .filter(|r| !r.is_empty())
+            .collect();
+        // automatické titulky YouTube sa „rolujú“: titulok zopakuje posledný riadok predošlého
+        // a medzi nimi je 10 ms „zamrznutý“ titulok – zopakovaný riadok aj zamrznutý titulok preč
+        if do_ - od <= 20 {
+            continue;
+        }
+        if casti.len() > 1 && casti.first() == predosly.as_ref() {
+            casti.remove(0);
+        }
+        predosly = casti.last().cloned();
+        out.push(Titulok {
+            od,
+            do_,
+            text: casti.join("\n"),
+        });
     }
     uprac(out)
 }
@@ -259,5 +273,15 @@ mod testy {
         assert_eq!(t[1].text, "<b> & druhý");
         // SRT sa číta rovnako (značky v texte sa pri čítaní odstránia)
         assert_eq!(z_vtt(&na_srt(&t[..1])), t[..1]);
+    }
+
+    #[test]
+    fn vtt_rolovanie_bez_duplicit() {
+        let v = "WEBVTT\n\n00:00:00.100 --> 00:00:02.470 align:start position:0%\nprivet<00:00:00.600><c> vsem</c>\n\n\
+                 00:00:02.470 --> 00:00:02.480 align:start position:0%\nprivet vsem\n \n\n\
+                 00:00:02.480 --> 00:00:04.680 align:start position:0%\nprivet vsem\nvtoraja<00:00:03.000><c> stroka</c>\n";
+        let t = z_vtt(v);
+        let texty: Vec<&str> = t.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(texty, vec!["privet vsem", "vtoraja stroka"]);
     }
 }

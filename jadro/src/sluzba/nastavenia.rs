@@ -41,7 +41,7 @@ pub const ZVUK: [(&str, &str); 3] = [
 ];
 
 /// Kľúče, ktoré smie meniť okno.
-pub const KLUCE_OKNA: [&str; 42] = [
+pub const KLUCE_OKNA: [&str; 45] = [
     "outdir",
     "konverzia_priecinok",
     "dl_preset",
@@ -65,6 +65,9 @@ pub const KLUCE_OKNA: [&str; 42] = [
     "strazca_ukazat",
     "titulky",
     "titulky_auto",
+    "titulky_jazyky",
+    "titulky_original",
+    "titulky_srt",
     "vlozit_udaje",
     "vlozit_kapitoly",
     "vlozit_obal",
@@ -403,6 +406,22 @@ impl Nastavenia {
         }
     }
 
+    /// Jazyky titulkov (len CZ, SK, EN v tomto poradí; prázdne = žiadny preklad).
+    pub fn jazyky_titulkov(&self) -> Vec<String> {
+        match self.data.get("titulky_jazyky").and_then(Value::as_array) {
+            Some(a) => super::titulky::ocisti(
+                &a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>(),
+            ),
+            None => super::titulky::JAZYKY
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        }
+    }
+
     /// Kľúče, ktoré vidí okno.
     pub fn pre_okno(&self) -> Value {
         let mut m = Map::new();
@@ -453,6 +472,9 @@ fn predvolene() -> Map<String, Value> {
         "strazca_ukazat": true,
         "titulky": "vypnute",
         "titulky_auto": false,
+        "titulky_jazyky": super::titulky::JAZYKY,
+        "titulky_original": true,
+        "titulky_srt": false,
         "vlozit_udaje": true,
         "vlozit_kapitoly": true,
         "vlozit_obal": true,
@@ -529,12 +551,19 @@ pub fn over(k: &str, v: &Value) -> Option<Value> {
         "parallel" => json!(cele(v)?.clamp(1, 6)),
         "connections" => json!(cele(v)?.clamp(1, 16)),
         "autoresume" | "include_original" | "keep_separate" | "rozbalovat" | "strazca"
-        | "strazca_ukazat" | "titulky_auto" | "vlozit_udaje" | "vlozit_kapitoly"
-        | "vlozit_obal" | "aktualizacie" | "kurzy_setrne" | "linka_zapnute"
-        | "linka_merat_v_noci" => {
+        | "strazca_ukazat" | "titulky_auto" | "titulky_original" | "titulky_srt"
+        | "vlozit_udaje" | "vlozit_kapitoly" | "vlozit_obal" | "aktualizacie" | "kurzy_setrne"
+        | "linka_zapnute" | "linka_merat_v_noci" => {
             json!(v.as_bool()?)
         }
-        "titulky" => jedno_z(v, &["vypnute", "jazyky"], "vypnute"),
+        "titulky" => jedno_z(v, &["vypnute", "jazyky", "vybrane"], "vypnute"),
+        "titulky_jazyky" => json!(super::titulky::ocisti(
+            &v.as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        )),
         "po_rozbaleni" => jedno_z(v, &["nechat", "kos"], "nechat"),
         "strazca_rezim" => jedno_z(v, &["zachytit", "stiahnut"], "zachytit"),
         "strazca_format" => jedno_z(v, &formaty, "video"),

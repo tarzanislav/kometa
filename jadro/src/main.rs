@@ -337,6 +337,7 @@ async fn spusti(cli: Cli, zrusenie: CancellationToken) -> Vysledok<()> {
                         jazyk,
                         nazov,
                         povodny,
+                        predvolena: false,
                     }
                 })
                 .collect();

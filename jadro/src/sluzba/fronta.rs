@@ -53,6 +53,26 @@ pub struct VolbyJazykov {
     /// keď video nemá titulky od autora, použiť automatické (strojové) titulky YouTube
     #[serde(default)]
     pub titulky_auto: bool,
+    /// režim „vybrane“: jazyky titulkov (len cs, sk, en v tomto poradí)
+    #[serde(default = "titulky_predvolene")]
+    pub titulky_jazyky: Vec<String>,
+    /// režim „vybrane“: aj titulky v pôvodnom jazyku videa
+    #[serde(default = "ano")]
+    pub titulky_original: bool,
+    /// titulky aj ako .srt vedľa videa
+    #[serde(default)]
+    pub titulky_srt: bool,
+}
+
+fn titulky_predvolene() -> Vec<String> {
+    super::titulky::JAZYKY
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+fn ano() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -128,6 +148,9 @@ pub struct Polozka {
     /// číslo pred menom súboru podľa poradia zverejnenia v kanáli (napr. „01_“)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub predpona: String,
+    /// jazykové stopy: titulky, ktoré sa nepodarilo vložiť (napr. „CS, SK“)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub titulky_chybaju: String,
 }
 
 /// Stav rozbaľovania: „caka“ (na ďalšie časti), „bezi“, „hotovo“, „heslo“, „chyba“, „cast“
@@ -397,6 +420,7 @@ impl Fronta {
                 lekcia: n.lekcia,
                 nazvy: n.nazvy,
                 predpona: n.predpona,
+                titulky_chybaju: String::new(),
             });
             pridane.push(id);
         }

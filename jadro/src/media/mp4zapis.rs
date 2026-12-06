@@ -462,8 +462,9 @@ fn opis(
             }
             .into()
         }),
-        // titulky predvolene vypnuté – zapneš ich v prehrávači
-        zapnuta: uloha == Uloha::Obraz || (uloha == Uloha::Zvuk && s.predvolena),
+        // titulky predvolene vypnuté (zapneš ich v prehrávači), okrem predvolených
+        zapnuta: uloha == Uloha::Obraz
+            || (matches!(uloha, Uloha::Zvuk | Uloha::Titulky) && s.predvolena),
         sirka,
         vyska,
         roly,

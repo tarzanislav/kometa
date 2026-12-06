@@ -24,6 +24,8 @@ pub struct Vstup {
     pub nazov: Option<String>,
     /// stopa v pôvodnom jazyku videa (Some(true)) alebo preklad/dabing (Some(false))
     pub povodny: Option<bool>,
+    /// predvolená stopa titulkov (pri zvuku je predvolený vždy prvý)
+    pub predvolena: bool,
 }
 
 struct Vyber {
@@ -80,7 +82,9 @@ fn vyber(vstupy: &[Vstup]) -> Vysledok<Vyber> {
                     } else {
                         None
                     },
-                    predvolena: druh == Druh::Video || prvy_zvuk,
+                    predvolena: druh == Druh::Video
+                        || prvy_zvuk
+                        || (druh == Druh::Titulky && v.predvolena),
                     // titulky v inom jazyku nie sú „dabing“ – pri nich sa označí len pôvodný jazyk
                     povodna: match druh {
                         Druh::Video => None,
