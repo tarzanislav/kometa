@@ -4,6 +4,7 @@
   import type { MenoIkony } from '../lib/ikony'
   import Graf from './Graf.svelte'
   import Ikona from './Ikona.svelte'
+  import Linka from './Linka.svelte'
   import Logo from './Logo.svelte'
 
   const aktivne = $derived(app.stav?.polozky.filter((p) => p.stav === 'stahuje' || p.stav === 'caka').length ?? 0)
@@ -94,9 +95,11 @@
   <div class="dole">
     <section class="rychlost" aria-label="Celková rýchlosť sťahovania">
       <div class="cislo cisla"><strong>{r.cislo}</strong> <span>{r.jednotka}</span></div>
-      <Graf body={app.stav?.graf ?? []} />
+      <Graf body={app.stav?.graf ?? []} strop={app.stav?.linka?.strop ?? null} />
       <p class="male tlmene">{bezi ? `${bezi >= 2 && bezi <= 4 ? 'Sťahujú' : 'Sťahuje'} sa ${pocet(bezi, 'súbor', 'súbory', 'súborov')}` : 'Nič sa nesťahuje'}</p>
     </section>
+
+    <Linka />
 
     {#if ucty.length}
       <button class="ucty" onclick={() => (app.stranka = 'ucty')}>

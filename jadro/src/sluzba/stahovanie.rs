@@ -48,10 +48,12 @@ pub async fn prace(v: Arc<Vnutro>, id: String, zrusenie: CancellationToken) {
         return;
     };
     let h = hlasic_polozky(&v, &id);
-    // šetrné sťahovanie: strop rýchlosti platí pre všetky spojenia tejto položky
-    let brzda = p
-        .setrne
-        .then(|| crate::brzda::Brzda::new(setrna_rychlost(&v)));
+    // šetrné sťahovanie: strop rýchlosti platí pre všetky spojenia tejto položky (zmena
+    // v nastaveniach platí hneď); spoločný strop celej Komety (šetrenie linky) platí vždy
+    let brzda = p.setrne.then(|| {
+        crate::brzda::nastav_setrnu(setrna_rychlost(&v));
+        crate::brzda::Brzda::setrna()
+    });
     let mut vysledok = crate::brzda::s_brzdou(brzda, stiahni(&v, &p, &zrusenie, &h)).await;
     // bez prípony („.bin“): podľa obsahu súboru – MKV, MP4, RAR…
     if let Ok(Koniec::Subor(c)) = &vysledok {
@@ -765,7 +767,6 @@ async fn cez_ytdlp(
             super::doplnky::Volby::z_nastaveni(&n),
         )
     };
-    let limit = p.setrne.then(|| setrna_rychlost(v));
     let spolocne = Spolocne {
         prehliadac,
         referer: p.referer.clone(),
@@ -824,6 +825,22 @@ async fn cez_ytdlp(
                 });
             }
         };
+        // yt-dlp sťahuje cez miestny proxy Komety: spoločný strop aj šetrná brzda platia hneď,
+        // aj keď sa zmenia počas sťahovania; bez proxy (systémový proxy) aspoň pevný strop
+        let pristup = if super::proxy::pouzit_pre_ytdlp() {
+            super::proxy::globalny()
+                .await
+                .map(|x| x.pristup(crate::brzda::aktualna()))
+        } else {
+            None
+        };
+        let limit = match (
+            p.setrne.then(|| setrna_rychlost(v)),
+            crate::brzda::linka().strop(),
+        ) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let u = ytdlp::Uloha {
             exe,
             ffmpeg: ffmpeg.as_deref(),
@@ -833,6 +850,7 @@ async fn cez_ytdlp(
             zvuk: &zvuk,
             spojenia,
             limit,
+            proxy: pristup.as_ref().map(|x| x.adresa.clone()),
             spolocne,
             doplnky: super::doplnky::argumenty_ytdlp(volby, &p.format),
             nazov: prelozeny.as_ref().map(|x| x.0.clone()),

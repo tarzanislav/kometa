@@ -683,8 +683,9 @@ impl Useky {
             if vlakna.is_empty() {
                 break;
             }
-            // voľný limit a veľký zvyšok → pridaj spojenie (prevezme polovicu zvyšku)
-            let pridaj = {
+            // voľný limit a veľký zvyšok → pridaj spojenie (prevezme polovicu zvyšku);
+            // keď spoločný strop Komety práve brzdí, ďalšie spojenie by nepomohlo
+            let pridaj = !crate::brzda::linka().brzdi() && {
                 let sp = self.sp.lock().unwrap();
                 vlakna.len() < sp.limit
                     && sp

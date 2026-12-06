@@ -203,26 +203,48 @@ async fn stiahni_kusok(
             return Err(Chyba::Http(s));
         }
         let cely_subor = s == 200 && kus.rozsah.is_some(); // server ignoroval Range → vyrežeme si časť
-        let data = tokio::select! {
-            _ = z.cancelled() => return Err(Chyba::Pauza),
-            d = r.bytes() => match d { Ok(d) => d, Err(e) => { posledna = e.to_string(); continue; } },
-        };
-        let data = match (cely_subor, kus.rozsah) {
+                                                           // po častiach: brzda (šetrné sťahovanie, šetrenie linky) spomalí už prenos kúska,
+                                                           // nie až po ňom – kúsok tak nezaberie na chvíľu celú linku
+        let mut r = r;
+        let mut data: Vec<u8> =
+            Vec::with_capacity(r.content_length().unwrap_or(0).min(64 << 20) as usize);
+        let mut chyba_prenosu = None;
+        loop {
+            let cast = tokio::select! {
+                _ = z.cancelled() => return Err(Chyba::Pauza),
+                c = r.chunk() => c,
+            };
+            match cast {
+                Ok(Some(b)) => {
+                    data.extend_from_slice(&b);
+                    tokio::select! {
+                        _ = z.cancelled() => return Err(Chyba::Pauza),
+                        _ = crate::brzda::pockaj(b.len() as u64) => {}
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    chyba_prenosu = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        if let Some(e) = chyba_prenosu {
+            posledna = e;
+            continue;
+        }
+        let data: &[u8] = match (cely_subor, kus.rozsah) {
             (true, Some((pos, dlzka))) => {
                 let (a, b) = (pos as usize, (pos + dlzka) as usize);
                 if b > data.len() {
                     return Err(Chyba::Format("rozsah kúska je mimo súboru".into()));
                 }
-                data.slice(a..b)
+                &data[a..b]
             }
-            _ => data,
+            _ => &data,
         };
-        tokio::fs::write(&tmp, &data).await?;
+        tokio::fs::write(&tmp, data).await?;
         tokio::fs::rename(&tmp, cesta).await?;
-        tokio::select! {
-            _ = z.cancelled() => return Err(Chyba::Pauza),
-            _ = crate::brzda::pockaj(data.len() as u64) => {}
-        }
         return Ok(data.len() as u64);
     }
     Err(Chyba::Siet(format!(

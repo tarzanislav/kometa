@@ -84,6 +84,11 @@ BASE = ""
 # falošný YouTube pre názvy videí: id → {"orig": pôvodný názov, "hl": {jazyk: názov pre hl}, "bot": overenie}
 NAZVY_YT: dict = {}
 VELKY = bytes((i * 7 + (i >> 9)) & 0xFF for i in range(24 << 20))
+# šetrenie linky: súbor na plnej rýchlosti servera (strop určuje Kometa) a rýchlosť jedného
+# spojenia falošného testovacieho servera na meranie linky
+LINKA_SUBOR = VELKY + VELKY
+LINKA_TEST_RYCHLOST = 1 << 20
+MB = 1 << 20
 FALOSNY_YTDLP = b"#!/bin/sh\necho 2099.01.01\n" + b"#" * 4096
 FALOSNE_DENO = b"#!/bin/sh\necho deno 2.5.6\n"
 # vydania pomocníkov na „GitHube“: verzie a Deno v ZIP (súčet vo formáte PowerShellu)
@@ -213,6 +218,25 @@ class Server(http.server.SimpleHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def test_linky(self):
+        """Falošný testovací súbor na meranie linky: každé spojenie najviac LINKA_TEST_RYCHLOST."""
+        dlzka = 256 << 20
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(dlzka))
+        self.end_headers()
+        kus = b"\0" * (64 << 10)
+        zaciatok, poslane = time.time(), 0
+        try:
+            while poslane < dlzka:
+                self.wfile.write(kus)
+                poslane += len(kus)
+                cakaj = zaciatok + poslane / LINKA_TEST_RYCHLOST - time.time()
+                if cakaj > 0:
+                    time.sleep(cakaj)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def do_HEAD(self):  # noqa: N802
         self.do_GET()
 
@@ -223,6 +247,10 @@ class Server(http.server.SimpleHTTPRequestHandler):
             return self.rozsah(VELKY, pomaly=True)
         if u.path == "/ws/subor.bin":
             return self.rozsah(WS_SUBOR)
+        if u.path == "/linka/subor.bin":
+            return self.rozsah(LINKA_SUBOR)
+        if u.path == "/linka/test.bin":
+            return self.test_linky()
         if u.path == "/stranka-viac":
             return self.posli(200, f"""<html><head><title>Dve videá</title></head><body>
                 <video src="{BASE}/media/a.mp4"></video><video src="{BASE}/media/b.mp4"></video></body></html>""")
@@ -906,6 +934,169 @@ def ytdlp_plny(out: Path):
         p = polozka(s, u)
         skontroluj("yt-dlp: priebeh, názov a výsledný súbor", p["stav"] == "hotovo" and p["nazov"] == "b"
                    and p["subor"].startswith("b [b]") and (out / "yt2" / p["subor"]).exists(), p)
+    finally:
+        o.zatvor()
+
+
+def rychlost_z_bodov(body: list, od: float, do: float) -> float:
+    """Priemerná rýchlosť z bodov (čas, stiahnuté) v čase od – do."""
+    v = [(t, h) for t, h in body if od <= t <= do]
+    if len(v) < 2 or v[-1][0] - v[0][0] <= 0:
+        return 0.0
+    return (v[-1][1] - v[0][1]) / (v[-1][0] - v[0][0])
+
+
+def zaznamenaj(o: Okno, url: str, body: list, do: float, stavy: list | None = None):
+    """Do `body` pridáva (čas, stiahnuté) položky, kým nepríde čas `do`."""
+    while time.time() < do:
+        p = polozka(o.data("stav"), url) or {}
+        body.append((time.time(), p.get("hotovo", 0)))
+        if stavy is not None:
+            stavy.append(p.get("stav"))
+        time.sleep(0.15)
+
+
+def setrenie_linky(out: Path):
+    print("Šetrenie linky: strop pre všetky sťahovania, zmena hneď počas sťahovania, meranie linky")
+    o = Okno(D / "cfg-linka", KOMETA_LINKA_TEST_URL=BASE + "/linka/test.bin")
+    ciel = out / "linka"
+    try:
+        n = o.data("ulozit_nastavenia", {"outdir": str(ciel)})
+        l = o.data("stav")["linka"]
+        skontroluj("šetrenie linky: po aktualizácii vypnuté, bez stropu",
+                   n["linka_zapnute"] is False and n["linka_rezim"] == "podiel" and l["strop"] is None
+                   and l["zapnute"] is False, (n, l))
+        o.data("ulozit_nastavenia", {"linka_zapnute": True, "linka_rezim": "pevna", "linka_mbs": 2})
+        l = o.data("stav")["linka"]
+        skontroluj("pevná rýchlosť 2 MB/s: strop platí hneď po uložení", l["strop"] == 2 * MB, l)
+
+        u = BASE + "/linka/subor.bin"
+        o.data("pridat", u, "video")
+        o.cakaj(lambda s: (polozka(s, u) or {}).get("stav") == "stahuje", 20)
+        # rýchlosť položky (priebeh) aj celej Komety (meria jadro, posledných 5 s)
+        body, stavy = [], []
+        t0 = time.time()
+        zaznamenaj(o, u, body, t0 + 6.0, stavy)
+        r1 = rychlost_z_bodov(body, t0 + 1.0, t0 + 6.0)
+        rc1 = o.data("stav")["linka"]["rychlost"]
+        o.data("ulozit_nastavenia", {"linka_mbs": 4})
+        tz = time.time()
+        zaznamenaj(o, u, body, tz + 6.0, stavy)
+        r2 = rychlost_z_bodov(body, tz + 1.0, tz + 6.0)
+        rc2 = o.data("stav")["linka"]["rychlost"]
+        o.data("ulozit_nastavenia", {"linka_zapnute": False})
+        s = o.cakaj(lambda s: (polozka(s, u) or {}).get("stav") in ("hotovo", "chyba"), 30)
+        p = polozka(s, u)
+        skontroluj("strop 2 MB/s pre sťahovanie viacerými spojeniami (±10 %)",
+                   abs(r1 - 2 * MB) <= 0.10 * 2 * MB and abs(rc1 - 2 * MB) <= 0.10 * 2 * MB,
+                   f"položka {r1 / MB:.2f} MB/s, Kometa {rc1 / MB:.2f} MB/s")
+        skontroluj("zmena na 4 MB/s počas sťahovania platí hneď (±12 %)",
+                   abs(r2 - 4 * MB) <= 0.12 * 4 * MB and abs(rc2 - 4 * MB) <= 0.12 * 4 * MB,
+                   f"položka {r2 / MB:.2f} MB/s, Kometa {rc2 / MB:.2f} MB/s")
+        skontroluj("po vypnutí naplno: súbor celý, sťahovanie sa nezastavilo ani nezačalo znova",
+                   p["stav"] == "hotovo" and (ciel / p["subor"]).read_bytes() == LINKA_SUBOR
+                   and all(x == "stahuje" for x in stavy)
+                   and not any("Pokračujem" in z for z in s["zaznam"]), (p, set(stavy)))
+        skontroluj("záznam: zmena šetrenia linky", any("Šetrenie linky: najviac 4,0 MB/s" in z for z in s["zaznam"])
+                   and any("Šetrenie linky je vypnuté" in z for z in s["zaznam"]), s["zaznam"][-8:])
+
+        o.data("ulozit_nastavenia", {"linka_zapnute": True, "linka_rezim": "podiel", "linka_podiel": 25,
+                                     "linka_kapacita": 80})
+        l = o.data("stav")["linka"]
+        skontroluj("25 % z linky 80 Mbit/s (zadaná ručne) = 2,5 MB/s",
+                   l["strop"] == 2_500_000 and l["podiel"] == 25 and l["zdroj"] == "rucne"
+                   and l["kapacita"] == 10_000_000, l)
+        o.data("ulozit_nastavenia", {"linka_rezim": "rozvrh", "linka_den_od": "6:00", "linka_den_do": "06:00",
+                                     "linka_den": 50, "linka_noc": 100})
+        l = o.data("stav")["linka"]
+        skontroluj("podľa času (rovnaký začiatok a koniec = celý deň): cez deň 50 %",
+                   l["strop"] == 5_000_000 and l["pasmo"] == "den", l)
+
+        # meranie linky počas sťahovania: sťahovanie počká a potom pokračuje
+        o.data("ulozit_nastavenia", {"linka_kapacita": 0, "linka_rezim": "pevna", "linka_mbs": 1})
+        u2 = BASE + "/linka/subor.bin?druhy=1"
+        o.data("pridat", u2, "video")
+        o.cakaj(lambda s: (polozka(s, u2) or {}).get("hotovo", 0) > 500_000, 20)
+        skontroluj("meranie linky sa spustí", o.data("linka_zmerat") is True)
+        skontroluj("druhé meranie naraz nie", o.data("linka_zmerat") is False)
+        time.sleep(1.5)
+        h1 = polozka(o.data("stav"), u2)["hotovo"]
+        time.sleep(2.0)
+        h2 = polozka(o.data("stav"), u2)["hotovo"]
+        s = o.cakaj(lambda s: s["linka"]["meria"] is None, 30)
+        l = s["linka"]
+        cakane = 6 * LINKA_TEST_RYCHLOST
+        skontroluj("meranie: 6 spojení po 1 MB/s ≈ 6 MB/s (±15 %), kapacita zo zmerania",
+                   l["kapacita"] and abs(l["kapacita"] - cakane) <= 0.15 * cakane and l["zdroj"] == "meranie"
+                   and l["merania"] and l["merania"][0]["zdroj"] == "rucne" and "Mbit/s" in l["sprava"], l)
+        skontroluj("počas merania sťahovanie Komety stojí", h2 - h1 < 300_000, (h1, h2))
+        time.sleep(2.0)
+        p2 = polozka(o.data("stav"), u2)
+        skontroluj("po meraní sťahovanie pokračuje (bez reštartu)", p2["stav"] == "stahuje" and p2["hotovo"] > h2 + 500_000,
+                   (h2, p2["hotovo"], p2["stav"]))
+        skontroluj("rýchlosti po hodinách: meranie je v grafe", max(l["hodiny"]) >= l["kapacita"] * 0.99, l["hodiny"])
+        skontroluj("údaje linky uložené v priečinku nastavení",
+                   json.loads((o.priecinok / "linka.json").read_text(encoding="utf-8"))["merania"][0]["zdroj"] == "rucne")
+        o.data("odstranit", [p2["id"]])
+        o.data("linka_zabudnut")
+        o.data("ulozit_nastavenia", {"linka_rezim": "podiel"})
+        l = o.data("stav")["linka"]
+        skontroluj("zabudnúť namerané: kapacita neznáma, percentá čakajú na meranie",
+                   l["kapacita"] is None and not l["merania"] and l["chyba_kapacity"] and l["strop"] is None, l)
+        o.data("ulozit_nastavenia", {"linka_zapnute": False})
+    finally:
+        o.zatvor()
+
+
+def ytdlp_linka(out: Path):
+    print("Šetrenie linky pre yt-dlp (miestny proxy Komety, zmena hneď)")
+    m = D / "web" / "media" / "linka.mp4"
+    subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc2=size=1280x720:rate=25", "-f", "lavfi", "-i", "sine=frequency=500", "-t", "16",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                    "-movflags", "+faststart", str(m)], check=True)
+    # bez systémového proxy (s ním by yt-dlp dostal len pevný strop)
+    bez_proxy = {k: "" for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")}
+    o = Okno(D / "cfg-yt-linka", KOMETA_VZDY_YTDLP="1", KOMETA_YTDLP_PLNY="1", **bez_proxy)
+    try:
+        o.data("ulozit_nastavenia", {"outdir": str(out / "yt-linka"), "linka_zapnute": True, "linka_rezim": "pevna",
+                                     "linka_mbs": 1})
+        u = BASE + "/media/linka.mp4"
+        o.data("pridat", u, "video")
+        # začiatok sťahovania podľa dát, ktoré prešli cez proxy (priebeh hlási yt-dlp po veľkých blokoch)
+        t_start = time.time()
+        s0 = o.cakaj(lambda s: s["linka"]["rychlost"] > 300_000
+                     or (polozka(s, u) or {}).get("stav") in ("hotovo", "chyba"), 60)
+        pri_starte = dict(polozka(s0, u) or {}, rychlost_kometa=s0["linka"]["rychlost"])
+        proxy = []
+        for pid in procesy_s_argumentom("--proxy"):
+            try:
+                a = (Path("/proc") / str(pid) / "cmdline").read_bytes().split(b"\0")
+                proxy.append(a[a.index(b"--proxy") + 1].decode())
+            except (OSError, ValueError, IndexError):
+                pass
+        skontroluj("yt-dlp sťahuje cez miestny proxy Komety (127.0.0.1, s heslom), nie s pevným --limit-rate",
+                   proxy and all(re.match(r"^http://k[0-9a-f]+:[0-9a-f]{32}@127\.0\.0\.1:\d+$", x) for x in proxy)
+                   and not procesy_s_argumentom("--limit-rate"), proxy)
+        # yt-dlp hlási priebeh po veľkých blokoch – rýchlosť meria Kometa na proxy (posledných 5 s)
+        time.sleep(5.5)
+        r1 = o.data("stav")["linka"]["rychlost"]
+        pred = set(procesy_s_argumentom("--proxy"))
+        o.data("ulozit_nastavenia", {"linka_mbs": 3})
+        time.sleep(6.0)
+        r2 = o.data("stav")["linka"]["rychlost"]
+        po = set(procesy_s_argumentom("--proxy"))
+        o.data("ulozit_nastavenia", {"linka_zapnute": False})
+        s = o.cakaj(lambda s: (polozka(s, u) or {}).get("stav") in ("hotovo", "chyba"), 60)
+        p = polozka(s, u)
+        info = dict(ytdlp=s["nastroje"].get("ytdlp_verzia"), velkost=m.stat().st_size, hotovo_pri_starte=pri_starte.get("hotovo"),
+                    stav_pri_starte=pri_starte.get("stav"), kometa_pri_starte=pri_starte.get("rychlost_kometa"),
+                    trvanie=round(time.time() - t_start, 1))
+        skontroluj("yt-dlp: strop 1 MB/s (±15 %)", abs(r1 - MB) <= 0.15 * MB, (f"{r1 / MB:.2f} MB/s", info))
+        skontroluj("yt-dlp: zmena na 3 MB/s platí hneď, bez reštartu yt-dlp (±15 %)",
+                   abs(r2 - 3 * MB) <= 0.15 * 3 * MB and pred and pred == po, (f"{r2 / MB:.2f} MB/s", pred, po))
+        skontroluj("yt-dlp cez proxy: video stiahnuté celé", p["stav"] == "hotovo"
+                   and (out / "yt-linka" / p["subor"]).stat().st_size > m.stat().st_size * 0.9, p)
     finally:
         o.zatvor()
 
@@ -2770,6 +2961,23 @@ def rozhranie(o: Okno, out: Path):
         s.get_by_role("button", name="Nastavenia").first.click()
         s.get_by_role("heading", name="Pomocníci").wait_for(timeout=10000)
         skontroluj("rozhranie: Nastavenia ukazujú pomocníkov yt-dlp a FFmpeg", s.get_by_text("yt-dlp", exact=True).count() >= 1)
+        # šetrenie linky: sekcia v Nastaveniach a rýchly prepínač v bočnom paneli
+        skontroluj("rozhranie: Nastavenia → Šetrenie linky",
+                   s.get_by_role("heading", name="Šetrenie linky").count() == 1
+                   and s.get_by_role("button", name="Zmerať teraz").count() == 1)
+        s.locator(".linka .hlava").click()
+        s.get_by_role("radio", name="50 %").click()
+        s.wait_for_timeout(500)
+        n = o.data("ulozit_nastavenia", {})
+        st = o.data("stav")["linka"]
+        hodnota = s.locator(".linka .hodnota").inner_text()
+        skontroluj("rozhranie: bočný panel – 50 % linky platí hneď",
+                   n["linka_zapnute"] is True and n["linka_rezim"] == "podiel" and n["linka_podiel"] == 50
+                   and st["zapnute"] and ("50 %" in hodnota or "nezmeraná" in hodnota), (n.get("linka_podiel"), st, hodnota))
+        s.get_by_role("radio", name="Vyp").click()
+        s.wait_for_timeout(500)
+        skontroluj("rozhranie: bočný panel – vypnutie", o.data("ulozit_nastavenia", {})["linka_zapnute"] is False
+                   and s.locator(".linka .hodnota").inner_text() == "vypnuté")
         s.get_by_role("button", name="Jazykové stopy").first.click()
         s.get_by_role("heading", name="Jazykové stopy").first.wait_for(timeout=10000)
         skontroluj("rozhranie: Jazykové stopy sú dostupné aj v aplikácii",
@@ -3466,6 +3674,8 @@ def main() -> int:
         archivy_rar_prerusene()
         ytdlp_bez_ffmpeg(out)
         ytdlp_plny(out)
+        setrenie_linky(out)
+        ytdlp_linka(out)
         strazca(out)
         strazca_okno()
         kurzy(out)

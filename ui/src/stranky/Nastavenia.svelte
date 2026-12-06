@@ -7,6 +7,7 @@
   import Segment from '../components/Segment.svelte'
   import NahladTemy from './NahladTemy.svelte'
   import PoradieNazvov from '../components/PoradieNazvov.svelte'
+  import NastaveniaLinky from './NastaveniaLinky.svelte'
 
   const n = $derived(app.nastavenia!)
   let rezim = $state(app.nastavenia?.rezim ?? 'auto')
@@ -161,6 +162,8 @@
       />
     </div>
   </section>
+
+  <NastaveniaLinky />
 
   <section class="plocha blok" aria-labelledby="h-setrne">
     <h2 id="h-setrne">Šetrné sťahovanie kurzov</h2>

@@ -302,7 +302,9 @@ impl Nastroje {
         let mut s = r.bytes_stream();
         let zaciatok = std::time::Instant::now();
         while let Some(c) = s.next().await {
-            data.extend_from_slice(&c?);
+            let c = c?;
+            data.extend_from_slice(&c);
+            crate::brzda::pockaj(c.len() as u64).await;
             if data.len() as u64 > max {
                 return Err(Chyba::Format(format!("{cast}: súbor je nezvyčajne veľký")));
             }
@@ -406,6 +408,7 @@ impl Nastroje {
                 let c = c?;
                 hash.update(&c);
                 tokio::io::AsyncWriteExt::write_all(&mut subor, &c).await?;
+                crate::brzda::pockaj(c.len() as u64).await;
                 stiahnute += c.len() as u64;
                 hlasic(udalosti::Udalost::Priebeh {
                     stiahnute,
@@ -526,7 +529,9 @@ impl Nastroje {
         let mut s = r.bytes_stream();
         let zaciatok = std::time::Instant::now();
         while let Some(c) = s.next().await {
-            data.extend_from_slice(&c?);
+            let c = c?;
+            data.extend_from_slice(&c);
+            crate::brzda::pockaj(c.len() as u64).await;
             hlasic(udalosti::Udalost::Priebeh {
                 stiahnute: data.len() as u64,
                 celkom,
