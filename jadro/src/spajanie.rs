@@ -21,6 +21,9 @@ pub struct Vstup {
     /// pôvodný jazyk videa (Some(true)) alebo preklad/dabing (Some(false))
     #[serde(skip_serializing_if = "Option::is_none")]
     pub povodny: Option<bool>,
+    /// predvolená stopa titulkov (zapnutá v prehrávači); pri zvuku je predvolený prvý
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub predvolena: bool,
 }
 
 /// Jazyk ISO 639-1 (alebo s regiónom, napr. „en-US“) → ISO 639-2/B, ako ho čakajú prehrávače v MKV/MP4.
@@ -135,6 +138,7 @@ pub async fn spoj_s(vstupy: &[Vstup], ciel: &Path, doplnky: &Doplnky) -> Vysledo
                 jazyk: v.jazyk.clone(),
                 nazov: v.nazov.clone(),
                 povodny: v.povodny,
+                predvolena: v.predvolena,
             })
             .collect();
         let (c, d) = (ciel.to_path_buf(), doplnky.clone());
@@ -304,7 +308,10 @@ async fn spoj_ffmpeg(vstupy: &[Vstup], ciel: &Path, doplnky: &Doplnky) -> Vysled
         if let Some(n) = &v.nazov {
             meta.extend([format!("-metadata:s:s:{tit}"), format!("title={n}")]);
         }
-        meta.extend([format!("-disposition:s:{tit}"), "0".into()]);
+        meta.extend([
+            format!("-disposition:s:{tit}"),
+            if v.predvolena { "default" } else { "0" }.into(),
+        ]);
         tit += 1;
     }
     let video = vstupy.iter().any(|v| v.druh.contains("video"));

@@ -920,6 +920,7 @@ async fn cez_ytdlp(
             nazov: (formaty.iter().filter(|x| x.druh == "zvuk").count() > 1 && f.druh == "zvuk")
                 .then(|| if f.pripona == "webm" { "Opus" } else { "AAC" }.to_string()),
             povodny: None,
+            predvolena: false,
         });
     }
     let mut doplnky = super::doplnky::z_info(&info, volby).await;

@@ -53,6 +53,26 @@ pub struct VolbyJazykov {
     /// keď video nemá titulky od autora, použiť automatické (strojové) titulky YouTube
     #[serde(default)]
     pub titulky_auto: bool,
+    /// režim „vybrane“: jazyky titulkov (len cs, sk, en v tomto poradí)
+    #[serde(default = "titulky_predvolene")]
+    pub titulky_jazyky: Vec<String>,
+    /// režim „vybrane“: aj titulky v pôvodnom jazyku videa
+    #[serde(default = "ano")]
+    pub titulky_original: bool,
+    /// titulky aj ako .srt vedľa videa
+    #[serde(default)]
+    pub titulky_srt: bool,
+}
+
+fn titulky_predvolene() -> Vec<String> {
+    super::titulky::JAZYKY
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+fn ano() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
