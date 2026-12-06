@@ -994,8 +994,9 @@ def setrenie_linky(out: Path):
         # rýchlosť položky (priebeh) aj celej Komety (meria jadro, posledných 5 s)
         body, stavy = [], []
         t0 = time.time()
-        zaznamenaj(o, u, body, t0 + 6.0, stavy)
-        r1 = rychlost_z_bodov(body, t0 + 1.0, t0 + 6.0)
+        # Kometa meria posledných 5 s – začiatočný náraz vedra (pred stropom) do okna nepatrí
+        zaznamenaj(o, u, body, t0 + 7.5, stavy)
+        r1 = rychlost_z_bodov(body, t0 + 2.5, t0 + 7.5)
         rc1 = o.data("stav")["linka"]["rychlost"]
         o.data("ulozit_nastavenia", {"linka_mbs": 4})
         tz = time.time()
