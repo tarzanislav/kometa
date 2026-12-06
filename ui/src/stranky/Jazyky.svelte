@@ -10,6 +10,7 @@
   import Segment from '../components/Segment.svelte'
   import JazykyViac from './JazykyViac.svelte'
   import VolbaTitulkov from '../components/VolbaTitulkov.svelte'
+  import DavkyTitulkov from '../components/DavkyTitulkov.svelte'
 
   const n = app.nastavenia!
   let url = $state('')
@@ -298,6 +299,7 @@
         <button class="tl tiche" onclick={() => (app.stranka = 'stahovanie')}>Otvoriť Sťahovanie</button>
         <button class="tl tiche" onclick={() => vymazatFront()}><Ikona meno="vycistit" velkost={16} /> Vymazať frontu</button>
       {/if}
+      <div class="davky-titulkov"><DavkyTitulkov /></div>
     </section>
   {:else if uloha && !uloha.busy && uloha.rev !== skrytyVysledok && (uloha.file || uloha.error)}
     <div class="front-jazykov prazdny">
@@ -1033,5 +1035,11 @@
     .stranka {
       padding: var(--s5) var(--s4) var(--s8);
     }
+  }
+  .davky-titulkov {
+    flex-basis: 100%;
+  }
+  .davky-titulkov:empty {
+    display: none;
   }
 </style>

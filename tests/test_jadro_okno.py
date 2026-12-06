@@ -160,6 +160,7 @@ DT_MKV = bytes([0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x82, 0x88]) + b"matroska" +
 FF_ARCHIV: list[bytes] = []
 ARCHIVY: dict[str, bytes] = {}
 UNIKY: list[str] = []            # cookies kurzu, ktoré by odišli na cudziu doménu
+TIMEDTEXT = {"en": 429}          # falošný YouTube: odpoveď na preklad titulkov do EN (429, 500 alebo 200)
 CESTY: list[str] = []            # požiadavky GET na server (ktorá kvalita streamu sa stiahla)
 # materiály šetrného kurzu: dosť veľké, aby bolo vidieť strop rýchlosti a prestávku po nich
 SETRNE = {n: os.urandom(5_500_000) for n in ("cast-1.pdf", "cast-2.pdf")}
@@ -250,8 +251,8 @@ class Server(http.server.SimpleHTTPRequestHandler):
         if u.path == "/api/timedtext":
             # falošné titulky YouTube: rozpoznaná reč RU, preklad podľa tlang; preklad do EN odmietne
             tl = urllib.parse.parse_qs(u.query).get("tlang", ["ru"])[0]
-            if tl == "en":
-                return self.posli(429, "Too Many Requests", "text/plain", [("Retry-After", "1")])
+            if tl == "en" and TIMEDTEXT["en"] != 200:
+                return self.posli(TIMEDTEXT["en"], "Too Many Requests", "text/plain", [("Retry-After", "1")])
             return self.posli(200, json.dumps({"events": [
                 {"tStartMs": 300, "dDurationMs": 1200, "segs": [{"utf8": f"[{tl}] prvý titulok"}]},
                 {"tStartMs": 1600, "dDurationMs": 1000, "segs": [{"utf8": f"[{tl}] druhý"}]}]}), "application/json")
@@ -1863,8 +1864,13 @@ def konverzia_hlasitost(out: Path):
                    u1["stav"] == "hotovo" and u2["stav"] == "hotovo" and u3["stav"] == "preskocene"
                    and "Hlasitosť už sedí" in u3["text"] and abs(hotovy["i"] + 16) < 0.5,
                    [(u["nazov"], u["stav"], u["text"]) for u in (u1, u2, u3)] + [hotovy])
+        # kontrola výsledku býva krátka – keď ju sledovanie stavu nezachytí, dokáže ju nameraná
+        # hlasitosť výsledku („po“ sa zapisuje až z kontroly hotového súboru)
+        kontrola = "Kontrolujem hlasitosť výsledku…" in faza or all(
+            h.get("po") is not None for u in (u1, u2) for h in (u.get("hlasitost") or []) if not h.get("bez_zmeny"))
         skontroluj("hlasitosť: priebeh ukazuje meranie, doladenie aj kontrolu výsledku",
-                   {"Meriam hlasitosť…", "Konvertujem…", "Kontrolujem hlasitosť výsledku…"} <= faza, faza)
+                   {"Meriam hlasitosť…", "Konvertujem…"} <= faza and kontrola
+                   and all(u.get("hlasitost") for u in (u1, u2)), (faza, u1.get("hlasitost")))
         for n, u in (("E01", u1), ("E02", u2)):
             vysl = seria / f"{n} (konverzia).mkv"
             st, dl = ffprobe_stopy(vysl)
@@ -2552,7 +2558,7 @@ def priprav_jazyky() -> tuple[Path, str]:
                                 "de": [{"ext": "json3", "url": tt + "&fmt=json3&tlang=de"}]}
     (D / "info-ru.json").write_text(json.dumps(ru), encoding="utf-8")
     nastroj = D / "falosny-yt-dlp"
-    nastroj.write_text(f"#!/bin/sh\ncase \"$*\" in *ruvideo*) cat '{D / 'info-ru.json'}';; *) cat '{D / 'info.json'}';; esac\n",
+    nastroj.write_text(f"#!/bin/sh\ncase \"$*\" in *pomaly*) sleep 3; cat '{D / 'info.json'}';; *ruvideo*) cat '{D / 'info-ru.json'}';; *) cat '{D / 'info.json'}';; esac\n",
                        encoding="utf-8")
     nastroj.chmod(0o755)
     return nastroj, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
@@ -2812,6 +2818,7 @@ def jazyky(out: Path):
                    and [v["jazyky"] for v in z["videa"]] == [["en", "cs", "sk"]] * 3
                    and z["videa"][0]["nazov"] == "Jazyková skúška", z)
         jazyky_rozhranie(o, yt)
+        youtube_fronta(o)
         o.data("pridat", yt("e"), "jazyky")
         s = o.cakaj(lambda s: hotove(s, yt("e")), 60)
         e = polozka(s, yt("e"))
@@ -2819,6 +2826,7 @@ def jazyky(out: Path):
                    and len(prud(out / "jz" / e["subor"])) >= 2, e)
     finally:
         o.zatvor()
+    doplnenie_titulkov(nastroj, out)
     o = Okno(D / "cfg-jz2", KOMETA_YTDLP=str(nastroj), KOMETA_FFMPEG="nie")
     try:
         o.data("ulozit_nastavenia", {"outdir": str(out / "jz2")})
@@ -2845,6 +2853,69 @@ def jazyky(out: Path):
                    and [(x[0], x[1]) for x in pb] == [("video", "h264"), ("audio", "aac")], (b, pb))
     finally:
         o.zatvor()
+
+
+def youtube_fronta(o: Okno):
+    """YouTube má vlastnú frontu: pomalé YouTube videá neblokujú bežné sťahovanie (aj pri „súčasne 1“)."""
+    o.data("ulozit_nastavenia", {"parallel": 1, "parallel_yt": 1})
+    pomale = [f"https://www.youtube.com/watch?v=pomaly0000{i}" for i in (1, 2)]
+    volby = {"poradie": ["cs"], "original": False, "zvuk": "aac", "kontajner": "mkv", "kvalita": "Najlepšia",
+             "rezim": "video", "bez_jazykov": "povodny"}
+    o.data("pridat_vybrane", [{"url": u, "title": "Pomalé"} for u in pomale], "video", "Pomalé", volby)
+    http = BASE + "/media/a.mp4?popri-youtube"
+    o.data("pridat", http, "video")
+    s = o.cakaj(lambda s: (polozka(s, http) or {}).get("stav") == "hotovo", 30)
+    yt = [polozka(s, u) for u in pomale]
+    skontroluj("fronta YouTube: bežné HTTP sa dokončí, kým YouTube (súčasne 1) ešte sťahuje a čaká",
+               polozka(s, http)["stav"] == "hotovo" and not polozka(s, http)["youtube"]
+               and [x["stav"] for x in yt] == ["stahuje", "caka"] and all(x["youtube"] for x in yt), (yt, polozka(s, http)))
+    o.cakaj(lambda s: all((polozka(s, u) or {}).get("stav") == "hotovo" for u in pomale), 60)
+    o.data("ulozit_nastavenia", {"parallel": 2, "parallel_yt": 2})
+
+
+def doplnenie_titulkov(nastroj: Path, out: Path):
+    """Doplnenie chýbajúcich titulkov do hotových MKV aj MP4 bez nového sťahovania videa."""
+    TIMEDTEXT["en"] = 500   # preklad do EN zlyhá (bez pauzy) – video sa uloží bez neho
+    o = Okno(D / "cfg-jz3", KOMETA_YTDLP=str(nastroj))
+    try:
+        o.data("ulozit_nastavenia", {"outdir": str(out / "jz3")})
+        urls = {"mkv": "https://www.youtube.com/watch?v=ruvideo0001", "mp4": "https://www.youtube.com/watch?v=ruvideo0002"}
+        for k, u in urls.items():
+            o.data("pridat_vybrane", [{"url": u, "title": "Ruské"}], "video", "RU " + k, {
+                "poradie": ["cs"], "original": True, "zvuk": "aac", "kontajner": k, "kvalita": "Najlepšia",
+                "rezim": "video", "bez_jazykov": "povodny", "titulky": "vybrane", "titulky_auto": True,
+                "titulky_jazyky": ["cs", "sk", "en"], "titulky_original": True})
+        s = o.cakaj(lambda s: all((polozka(s, u) or {}).get("stav") in ("hotovo", "chyba") for u in urls.values()), 120)
+        p = {k: polozka(s, u) for k, u in urls.items()}
+        f = {k: out / "jz3" / f"RU {k}" / p[k]["subor"] for k in urls}
+        skontroluj("položky s chýbajúcimi titulkami: priebeh titulkov dávky vie, čo chýba",
+                   all(p[k]["stav"] == "hotovo" and p[k]["titulky"] and p[k]["titulky_chybaju"] == "EN"
+                       and p[k]["davka"].endswith(f"RU {k}") for k in urls), p)
+        pred = {k: prud(f[k]) for k in urls}
+        kap = doplnky(f["mkv"])[0]
+        CESTY.clear()
+        TIMEDTEXT["en"] = 200
+        n = o.data("titulky_doplnit", [p["mkv"]["id"], p["mp4"]["id"], "neexistuje"])
+        s = o.cakaj(lambda s: all(not polozka(s, u)["titulky_chybaju"] and not polozka(s, u)["krok"]
+                                  for u in urls.values()), 60)
+        po = {k: prud(f[k]) for k in urls}
+        en = {"mkv": ("subtitle", "subrip", "eng", "Angličtina – automatický preklad YouTube", 0),
+              "mp4": ("subtitle", "mov_text", "eng", "Angličtina – automatický preklad YouTube", 0)}
+        skontroluj("doplnenie titulkov: MKV aj MP4 – EN pridané za ostatné, ostatné stopy bez zmeny",
+                   n == 2 and all(po[k] == pred[k] + [en[k]] for k in urls)
+                   and [x[2] for x in po["mkv"] if x[0] == "subtitle"] == ["cze", "slo", "rus", "eng"]
+                   and [x[2] for x in po["mp4"] if x[0] == "subtitle"] == ["ces", "slk", "rus", "eng"]
+                   and bytes([0x22, 0xB5, 0x9D, 0x82]) + b"en" in f["mkv"].read_bytes(), (pred, po))
+        skontroluj("doplnenie titulkov: video ani zvuk sa nesťahujú znova (len obrázok súboru), kapitoly ostanú, meno súboru rovnaké",
+                   not any("/media/yt/" in c and "obal" not in c for c in CESTY) and any("tlang=en" in c for c in CESTY)
+                   and doplnky(f["mkv"])[0] == kap and f["mkv"].is_file() and f["mp4"].is_file()
+                   and not any(x.name.startswith(".") for x in f["mkv"].parent.iterdir()), CESTY)
+        skontroluj("doplnenie titulkov: súhrn v zázname",
+                   any("Doplnenie titulkov: Titulky sú doplnené pri všetkých videách (2)" in z for z in s["zaznam"]),
+                   s["zaznam"][-6:])
+    finally:
+        o.zatvor()
+        TIMEDTEXT["en"] = 429
 
 
 RU_N = "Самая Смертоносная Метель В Истории Человечества | ИРАН 1972"

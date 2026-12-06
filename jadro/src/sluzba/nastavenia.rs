@@ -41,11 +41,12 @@ pub const ZVUK: [(&str, &str); 3] = [
 ];
 
 /// Kľúče, ktoré smie meniť okno.
-pub const KLUCE_OKNA: [&str; 45] = [
+pub const KLUCE_OKNA: [&str; 46] = [
     "outdir",
     "konverzia_priecinok",
     "dl_preset",
     "parallel",
+    "parallel_yt",
     "connections",
     "autoresume",
     "cookies_browser",
@@ -455,6 +456,7 @@ fn predvolene() -> Map<String, Value> {
         "max_height": "Najlepšia",
         "dl_preset": "video",
         "parallel": 2,
+        "parallel_yt": 2,
         "connections": 4,
         "autoresume": true,
         "cookies_browser": "",
@@ -549,6 +551,7 @@ pub fn over(k: &str, v: &Value) -> Option<Value> {
         "konverzia_priecinok" => json!(v.as_str().unwrap_or("").trim()),
         "dl_preset" => jedno_z(v, &formaty, "video"),
         "parallel" => json!(cele(v)?.clamp(1, 6)),
+        "parallel_yt" => json!(cele(v)?.clamp(1, 4)),
         "connections" => json!(cele(v)?.clamp(1, 16)),
         "autoresume" | "include_original" | "keep_separate" | "rozbalovat" | "strazca"
         | "strazca_ukazat" | "titulky_auto" | "titulky_original" | "titulky_srt"

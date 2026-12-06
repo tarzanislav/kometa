@@ -26,6 +26,13 @@ export interface Polozka {
   krok?: string
   /** voľby jazykov, napr. „CZ, SK, EN · AAC + Opus · MKV“ */
   jazyky?: string | null
+  /** položka je vo fronte YouTube (vlastné sloty súbežnosti) */
+  youtube?: boolean
+  /** jazykové stopy s titulkami; ktoré titulky chýbajú (napr. „CS, SK“) */
+  titulky?: boolean
+  titulky_chybaju?: string
+  /** priečinok dávky (kanál, playlist) */
+  davka?: string
   /** „subor“ = úložisko chce heslo k súboru */
   treba_heslo?: string
   /** heslo je zadané vopred */
@@ -400,6 +407,7 @@ export interface Nastavenia {
   outdir: string
   dl_preset: string
   parallel: number
+  parallel_yt?: number
   connections: number
   autoresume: boolean
   cookies_browser: string

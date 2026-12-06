@@ -9,6 +9,7 @@
   import Segment from '../components/Segment.svelte'
   import PolozkaFronty from './PolozkaFronty.svelte'
   import BalikFronty from './BalikFronty.svelte'
+  import DavkyTitulkov from '../components/DavkyTitulkov.svelte'
 
   type Filter = 'vsetko' | 'aktivne' | 'hotove' | 'chyby'
 
@@ -134,6 +135,10 @@
     await obnovovat()
   }
 
+  const frontaYt = $derived({
+    stahuje: (app.stav?.polozky ?? []).filter((p) => p.youtube && p.stav === 'stahuje').length,
+    caka: (app.stav?.polozky ?? []).filter((p) => p.youtube && p.stav === 'caka').length,
+  })
   const aktivnych = $derived(skupiny.stahuje.length + skupiny.caka.length)
   const pozastavenych = $derived(skupiny.caka.filter((p) => p.stav === 'pauza').length)
 
@@ -204,6 +209,17 @@
           YouTube, Facebook, Instagram, TikTok, Vimeo, Webshare, Fastshare, Datoid a stránky s videom
         {/if}
       </p>
+      {#if frontaYt.stahuje + frontaYt.caka}
+        <p class="male tlmene fronta-yt">
+          Fronta YouTube (súčasne {app.nastavenia?.parallel_yt ?? 2}): {[
+            frontaYt.stahuje && `sťahuje sa ${frontaYt.stahuje}`,
+            frontaYt.caka && `čaká ${frontaYt.caka}`,
+          ]
+            .filter(Boolean)
+            .join(', ')} – ostatné sťahovania majú vlastnú frontu.
+        </p>
+      {/if}
+      <DavkyTitulkov />
     </div>
   </header>
 

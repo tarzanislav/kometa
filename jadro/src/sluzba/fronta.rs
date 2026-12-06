@@ -153,6 +153,13 @@ pub struct Polozka {
     pub titulky_chybaju: String,
 }
 
+impl Polozka {
+    /// Položka patrí do fronty YouTube (vlastné sloty súbežnosti).
+    pub fn je_youtube(&self) -> bool {
+        self.zdroj == "YouTube"
+    }
+}
+
 /// Stav rozbaľovania: „caka“ (na ďalšie časti), „bezi“, „hotovo“, „heslo“, „chyba“, „cast“
 /// (časť rozdeleného archívu – rozbaľuje sa pri prvej časti), „vypnute“ (dá sa spustiť ručne),
 /// „prerusene“ (Kometa sa zavrela počas rozbaľovania – po štarte sa rozbalí znova).
@@ -575,15 +582,23 @@ impl Fronta {
     }
 
     /// Čakajúce položky, ktoré sa zmestia do limitu súbežných sťahovaní – označí ich „stahuje“.
-    pub fn na_spustenie(&mut self, limit: usize) -> Vec<(String, CancellationToken)> {
+    /// YouTube má vlastnú frontu (`limit_yt`), aby veľký kanál neblokoval ostatné sťahovania
+    /// (Webshare, Fastshare, súbory, kurzy) a ostatné neblokovali YouTube.
+    pub fn na_spustenie(
+        &mut self,
+        limit: usize,
+        limit_yt: usize,
+    ) -> Vec<(String, CancellationToken)> {
         if self.zatvara {
             return vec![];
         }
-        let mut bezi = self
-            .polozky
-            .iter()
-            .filter(|p| p.stav == Stav::Stahuje)
-            .count();
+        let bezi_v = |yt: bool| {
+            self.polozky
+                .iter()
+                .filter(|p| p.stav == Stav::Stahuje && p.je_youtube() == yt)
+                .count()
+        };
+        let (mut bezi, mut bezi_yt) = (bezi_v(false), bezi_v(true));
         // šetrné položky (kurzy) idú po jednej a medzi nimi je prestávka; ostatné sa nezdržia
         let mut setrna_bezi = self
             .polozky
@@ -592,8 +607,12 @@ impl Fronta {
         let prestavka = self.setrne_od.is_some_and(|t| Instant::now() < t);
         let mut out = vec![];
         for p in self.polozky.iter_mut() {
-            if bezi >= limit {
+            if bezi >= limit && bezi_yt >= limit_yt {
                 break;
+            }
+            let yt = p.je_youtube();
+            if (yt && bezi_yt >= limit_yt) || (!yt && bezi >= limit) {
+                continue;
             }
             if p.stav != Stav::Caka || (p.setrne && (setrna_bezi || prestavka)) {
                 continue;
@@ -611,7 +630,11 @@ impl Fronta {
                 },
             );
             out.push((p.id.clone(), z));
-            bezi += 1;
+            if yt {
+                bezi_yt += 1;
+            } else {
+                bezi += 1;
+            }
         }
         out
     }
@@ -720,6 +743,24 @@ mod testy {
     }
 
     #[test]
+    fn youtube_ma_vlastnu_frontu() {
+        let d = std::env::temp_dir().join(format!("kometa_fronta_yt_{}", std::process::id()));
+        let mut f = Fronta::nacitaj(&d, true);
+        let yt = f.pridaj(
+            (1..=4)
+                .map(|i| nova(&format!("https://www.youtube.com/watch?v=video{i:06}")))
+                .collect(),
+        );
+        let ine = f.pridaj(vec![nova("https://a.sk/1.mp4"), nova("https://a.sk/2.mp4")]);
+        assert!(f.najdi(&yt[0]).unwrap().je_youtube() && !f.najdi(&ine[0]).unwrap().je_youtube());
+        // YouTube je vo fronte prvý, ale bežné sťahovanie nečaká, kým sa celý kanál stiahne
+        let s: Vec<String> = f.na_spustenie(1, 2).into_iter().map(|x| x.0).collect();
+        assert_eq!(s, vec![yt[0].clone(), yt[1].clone(), ine[0].clone()]);
+        assert!(f.na_spustenie(1, 2).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn pridanie_planovanie_pauza() {
         let d = std::env::temp_dir().join(format!("kometa_fronta_{}", std::process::id()));
         let mut f = Fronta::nacitaj(&d, true);
@@ -730,7 +771,7 @@ mod testy {
         ]);
         assert_eq!(ids.len(), 2);
         assert_eq!(f.pridaj(vec![nova("https://a.sk/2.mp4")]).len(), 0);
-        let s = f.na_spustenie(1);
+        let s = f.na_spustenie(1, 1);
         assert_eq!(s.len(), 1);
         assert_eq!(f.najdi(&ids[0]).unwrap().stav, Stav::Stahuje);
         f.pozastav(&ids);

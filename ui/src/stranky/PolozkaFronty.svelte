@@ -95,7 +95,10 @@
   <div class="hlavne">
     <h3 title={p.nazov || p.url}>{p.nazov || p.url}</h3>
     <div class="meta">
-      <span class="stitok">{p.zdroj}</span>
+      <span class="stitok" title={p.youtube ? 'Fronta YouTube – vlastné súbežné sťahovania' : undefined}>{p.zdroj}</span>
+      {#if p.youtube && (p.stav === 'caka' || p.stav === 'stahuje')}
+        <span class="fronta-yt" title="YouTube má vlastnú frontu – neblokuje ostatné sťahovania">fronta YouTube</span>
+      {/if}
       {#if p.stav === 'hotovo' && p.subor && p.subor !== p.nazov}
         <span class="subor vyber-text" title={p.subor}>{p.subor}</span>
       {:else if p.jazyky && p.stav !== 'hotovo'}
@@ -183,6 +186,15 @@
           <button class="tl male-tl" onclick={() => skus('rozbalit', p.id)}>Skúsiť znova</button>
         {:else}
           <span>{rozb.text}</span>
+        {/if}
+      </div>
+    {:else if p.stav === 'hotovo' && p.titulky_chybaju}
+      <div class="titulky-chybaju male">
+        {#if p.krok}
+          <span class="tlmene">{p.krok}…</span>
+        {:else}
+          <span>Chýbajú titulky: {p.titulky_chybaju}</span>
+          <button class="tl male-tl" onclick={() => skus('titulky_doplnit', [p.id])}>Doplniť titulky</button>
         {/if}
       </div>
     {:else if p.stav === 'rozbalene'}
@@ -305,9 +317,17 @@
     height: 28px;
     padding: 0 var(--s3);
   }
-  .setrne {
+  .setrne,
+  .fronta-yt {
     color: var(--accent-ink);
     font-weight: 600;
+  }
+  .titulky-chybaju {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    flex-wrap: wrap;
+    margin-top: var(--s1);
   }
   .s-heslom {
     display: inline-flex;
