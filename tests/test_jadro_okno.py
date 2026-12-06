@@ -869,8 +869,9 @@ def archivy_rar_prerusene():
         o.data("ulozit_nastavenia", {"outdir": str(out), "rozbalovat": True})
         # časti v inom poradí a v dvoch vloženiach, heslo pri oboch
         o.data("pridat", f"{u[3]}\n{u[2]}", "video", "kometa")
-        s = o.cakaj(lambda s: ((polozka(s, u[2]) or {}).get("rozbalenie") or {}).get("stav") == "caka"
-                    and (polozka(s, u[3]) or {}).get("rozbalenie"), 30)
+        # obe časti sa sťahujú súbežne: kým sa druhá dosťahuje, prvá hotová ukazuje „chýba 1“ (nestiahnutá)
+        s = o.cakaj(lambda s: all("Chýba časť 1" in (((polozka(s, u[i]) or {}).get("rozbalenie") or {}).get("text") or "")
+                                  for i in (2, 3)), 30)
         skontroluj("RAR: bez prvej časti sa čaká („Chýba časť 1“)", all(polozka(s, u[i])["rozbalenie"]["stav"] == "caka"
                    and "Chýba časť 1" in polozka(s, u[i])["rozbalenie"]["text"] for i in (2, 3)),
                    [polozka(s, u[i]) for i in (2, 3)])
