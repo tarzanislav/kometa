@@ -15,7 +15,7 @@
     rezim = app.nastavenia?.rezim ?? 'auto'
   })
 
-  function cislo(kluc: 'parallel' | 'connections', v: number, min: number, max: number) {
+  function cislo(kluc: 'parallel' | 'parallel_yt' | 'connections', v: number, min: number, max: number) {
     nastav({ [kluc]: Math.max(min, Math.min(max, v)) })
   }
 
@@ -102,6 +102,21 @@
           </button>
           <span class="cisla">{n.parallel}</span>
           <button class="tl ikona" aria-label="Viac" onclick={() => cislo('parallel', n.parallel + 1, 1, 6)} disabled={n.parallel >= 6}>
+            <Ikona meno="plus" velkost={16} />
+          </button>
+        </div>
+      </div>
+      <div class="nastavenie">
+        <div>
+          <span class="nazov">Súčasne z YouTube</span>
+          <span class="male tlmene">YouTube má vlastnú frontu – veľký kanál neblokuje Webshare, Fastshare ani iné sťahovania.</span>
+        </div>
+        <div class="krokovac" role="group" aria-label="Súčasne z YouTube">
+          <button class="tl ikona" aria-label="Menej z YouTube" onclick={() => cislo('parallel_yt', (n.parallel_yt ?? 2) - 1, 1, 4)} disabled={(n.parallel_yt ?? 2) <= 1}>
+            <Ikona meno="minus" velkost={16} />
+          </button>
+          <span class="cisla">{n.parallel_yt ?? 2}</span>
+          <button class="tl ikona" aria-label="Viac z YouTube" onclick={() => cislo('parallel_yt', (n.parallel_yt ?? 2) + 1, 1, 4)} disabled={(n.parallel_yt ?? 2) >= 4}>
             <Ikona meno="plus" velkost={16} />
           </button>
         </div>

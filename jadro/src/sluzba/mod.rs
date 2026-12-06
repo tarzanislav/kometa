@@ -7,6 +7,7 @@ pub mod aktualizacie;
 pub mod archivy;
 pub mod baliky;
 pub mod cd;
+pub mod doplnenie;
 pub mod doplnky;
 pub mod fronta;
 pub mod hlasitost;
@@ -73,6 +74,7 @@ pub const METODY: &[&str] = &[
     "zadat_heslo",
     "nastavit_heslo",
     "rozbalit",
+    "titulky_doplnit",
     "schranka_stiahnut",
     "schranka_zahodit",
     "schranka_heslo",
@@ -229,14 +231,15 @@ impl Vnutro {
 
     /// Spustí čakajúce položky do limitu súbežných sťahovaní.
     pub fn naplanuj(self: &Arc<Self>) {
-        let limit = self
-            .nastavenia
-            .lock()
-            .unwrap()
-            .cislo("parallel", 2)
-            .clamp(1, 6) as usize;
+        let (limit, limit_yt) = {
+            let n = self.nastavenia.lock().unwrap();
+            (
+                n.cislo("parallel", 2).clamp(1, 6) as usize,
+                n.cislo("parallel_yt", 2).clamp(1, 4) as usize,
+            )
+        };
         let mut f = self.fronta.lock().unwrap();
-        for (id, z) in f.na_spustenie(limit) {
+        for (id, z) in f.na_spustenie(limit, limit_yt) {
             let uloha = self
                 .rt
                 .spawn(stahovanie::prace(self.clone(), id.clone(), z));
@@ -564,6 +567,7 @@ impl Sluzba {
                 let (ids, heslo) = (arg::<Vec<String>>(a, 0)?, arg::<String>(a, 1)?);
                 json!(self.nastavit_heslo(&ids, heslo.trim()))
             }
+            "titulky_doplnit" => json!(doplnenie::doplnit(v, &arg::<Vec<String>>(a, 0)?)),
             "rozbalit" => {
                 stahovanie::skus_rozbalit(v, &arg::<String>(a, 0)?, None, true);
                 Value::Null
@@ -1746,6 +1750,10 @@ fn polozka_pre_okno(p: &Polozka) -> Value {
         "autor": p.autor, "pridane": p.pridane,
         "podiel": p.podiel, "krok": p.krok,
         "jazyky": p.jazyky.as_ref().map(jazyky::popis_volieb),
+        "youtube": p.je_youtube(),
+        "titulky": p.jazyky.as_ref().is_some_and(|j| matches!(j.titulky.as_str(), "jazyky" | "vybrane")),
+        "titulky_chybaju": p.titulky_chybaju,
+        "davka": p.priecinok,
         "treba_heslo": p.treba_heslo,
         "s_heslom": !p.heslo.is_empty(),
         "setrne": p.setrne,

@@ -291,8 +291,20 @@ fn ciel(v: &Vnutro, p: &Polozka, meno: &str, pripona: &str) -> PathBuf {
         .strip_suffix(&format!(".{pripona}"))
         .unwrap_or(&kmen)
         .to_string();
+    // výber mena a jeho zápis pod jedným zámkom frontu: dve súbežné položky s rovnakým menom
+    // (napr. dva odkazy na „Archiv.rar“) si nevyberú ten istý cieľ
+    let mut f = v.fronta.lock().unwrap();
+    let cudzie: Vec<PathBuf> = f
+        .polozky
+        .iter()
+        .filter(|x| x.id != p.id && !x.ciel.is_empty())
+        .map(|x| PathBuf::from(&x.ciel))
+        .collect();
     let obsadene = |c: &Path| {
-        c.exists() || s_priponou(c, ".part").exists() || s_priponou(c, ".kometa").exists()
+        c.exists()
+            || s_priponou(c, ".part").exists()
+            || s_priponou(c, ".kometa").exists()
+            || cudzie.iter().any(|x| x == c)
     };
     let mut c = priecinok.join(format!("{kmen}.{pripona}"));
     // časť rozdeleného archívu nesmie dostať „(2)“ v mene (UnRAR by nenašiel ďalšie časti
@@ -315,7 +327,7 @@ fn ciel(v: &Vnutro, p: &Polozka, meno: &str, pripona: &str) -> PathBuf {
         n += 1;
     }
     let s = c.to_string_lossy().into_owned();
-    uprav(v, &p.id, |x| x.ciel = s);
+    f.uprav(&p.id, |x| x.ciel = s);
     c
 }
 
@@ -927,6 +939,7 @@ async fn cez_ytdlp(
                 .then(|| if f.pripona == "webm" { "Opus" } else { "AAC" }.to_string()),
             povodny: None,
             predvolena: false,
+            prepis: vec![],
         });
     }
     let mut doplnky = super::doplnky::z_info(&info, volby).await;

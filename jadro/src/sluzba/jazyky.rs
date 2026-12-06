@@ -1675,6 +1675,7 @@ async fn prace(
                     nazov: None,
                     povodny: None,
                     predvolena: false,
+                    prepis: vec![],
                 });
                 let kmen = e
                     .file_stem()
@@ -1693,6 +1694,7 @@ async fn prace(
                     nazov: None,
                     povodny: None,
                     predvolena: false,
+                    prepis: vec![],
                 });
                 u.priecinok.join(format!(
                     "{}{} [{znacka}].{pripona}",
@@ -1725,6 +1727,7 @@ async fn prace(
                     )),
                     povodny: u.original.is_some().then_some(t.original),
                     predvolena: false,
+                    prepis: vec![],
                 });
             }
         }
@@ -1762,6 +1765,7 @@ async fn prace(
                 }),
                 povodny: u.original.is_some().then_some(true),
                 predvolena: false,
+                prepis: vec![],
             });
         }
         {
@@ -1788,6 +1792,7 @@ async fn prace(
                     )),
                     povodny: t.original.then_some(true),
                     predvolena: zapnut && i == 0,
+                    prepis: vec![],
                 });
             }
         }
@@ -1855,6 +1860,7 @@ async fn prace(
                     nazov: Some(t.nazov.clone()),
                     povodny: u.original.is_some().then_some(t.original),
                     predvolena: false,
+                    prepis: vec![],
                 };
                 if let Ok(x) = spajanie::spoj_s(std::slice::from_ref(&vstup), &c, &doplnky).await {
                     r.zapis(format!(

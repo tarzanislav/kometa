@@ -26,6 +26,21 @@ pub struct Vstup {
     pub povodny: Option<bool>,
     /// predvolená stopa titulkov (pri zvuku je predvolený vždy prvý)
     pub predvolena: bool,
+    /// len tieto stopy vstupu, každá s vlastným jazykom, názvom a rolou (prázdne = všetky stopy
+    /// druhu podľa `druh` s údajmi vstupu) – pri doplnení titulkov do hotového súboru
+    pub prepis: Vec<PrepisStopy>,
+}
+
+/// Údaje jednej stopy vstupu (pozri [`Vstup::prepis`]).
+#[derive(Clone, Debug, Default)]
+pub struct PrepisStopy {
+    /// poradie stopy v čítači vstupu
+    pub stopa: usize,
+    pub jazyk: Option<String>,
+    pub nazov: Option<String>,
+    pub povodny: Option<bool>,
+    /// predvolená (pri titulkoch; pri zvuku je predvolený vždy prvý)
+    pub predvolena: bool,
 }
 
 struct Vyber {
@@ -58,6 +73,14 @@ fn vyber(vstupy: &[Vstup]) -> Vysledok<Vyber> {
                 if info.druh() != druh {
                     continue;
                 }
+                let prepis = if v.prepis.is_empty() {
+                    None
+                } else {
+                    match v.prepis.iter().find(|p| p.stopa == k) {
+                        Some(p) => Some(p),
+                        None => continue,
+                    }
+                };
                 if druh == Druh::Video
                     && stopy
                         .iter()
@@ -73,23 +96,27 @@ fn vyber(vstupy: &[Vstup]) -> Vysledok<Vyber> {
                 stopy.push(StopaVystupu {
                     info: info.clone(),
                     jazyk: if druh != Druh::Video {
-                        v.jazyk.clone().or_else(|| info.jazyk.clone())
+                        prepis
+                            .map_or_else(|| v.jazyk.clone(), |p| p.jazyk.clone())
+                            .or_else(|| info.jazyk.clone())
                     } else {
                         None
                     },
                     nazov: if druh != Druh::Video {
-                        v.nazov.clone().or_else(|| info.nazov.clone())
+                        prepis
+                            .map_or_else(|| v.nazov.clone(), |p| p.nazov.clone())
+                            .or_else(|| info.nazov.clone())
                     } else {
                         None
                     },
                     predvolena: druh == Druh::Video
                         || prvy_zvuk
-                        || (druh == Druh::Titulky && v.predvolena),
+                        || (druh == Druh::Titulky && prepis.map_or(v.predvolena, |p| p.predvolena)),
                     // titulky v inom jazyku nie sú „dabing“ – pri nich sa označí len pôvodný jazyk
                     povodna: match druh {
                         Druh::Video => None,
-                        Druh::Zvuk => v.povodny,
-                        Druh::Titulky => v.povodny.filter(|&p| p),
+                        Druh::Zvuk => prepis.map_or(v.povodny, |p| p.povodny),
+                        Druh::Titulky => prepis.map_or(v.povodny, |p| p.povodny).filter(|&p| p),
                     },
                 });
             }
