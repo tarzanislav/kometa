@@ -7,9 +7,12 @@
 //! Rozdelený archív sa rozbalí vždy do priečinka s menom archívu (jediný priečinok v archíve
 //! sa použije priamo).
 //!
-//! Bezpečnosť: nič sa nezapíše mimo cieľového priečinka – cesty s `..`, absolútne cesty
-//! a symbolické odkazy z archívu sa preskočia. Rozbaľuje sa najprv do dočasného priečinka,
-//! ktorý sa po úspechu premenuje; pri chybe sa zmaže (stiahnutý archív ostane).
+//! Bezpečnosť: nič sa nezapíše mimo cieľového priečinka – cesty s `..` a absolútne cesty sa
+//! preskočia, odkazy z archívu sa nevytvoria: ZIP preskočí symbolické odkazy, RAR všetky
+//! položky-odkazy (symlink, junction, hardlink, kópia súboru – zapíše sa to do denníka) a 7z
+//! zapíše odkaz ako obyčajný súbor. RAR sa navyše nezapíše cez odkaz na disku a vo Windows
+//! odmietne mená s `:` (dátové prúdy NTFS, jednotky). Rozbaľuje sa najprv do dočasného
+//! priečinka, ktorý sa po úspechu premenuje; pri chybe sa zmaže (stiahnutý archív ostane).
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -218,6 +221,85 @@ pub fn bezpecna(cesta: &Path) -> Option<PathBuf> {
     (!out.as_os_str().is_empty()).then_some(out)
 }
 
+/// Bezpečná relatívna cesta položky RAR. Prísnejšia ako [`bezpecna`], lebo UnRARu sa dáva
+/// hotová cieľová cesta (jeho vlastná kontrola mien sa tým vypína). `windows` – pravidlá
+/// Windows: oddeľovač aj `\`, žiadna `:` (jednotka `C:`, dátový prúd NTFS `a:b`, `\\?\`)
+/// a žiadna časť len z bodiek a medzier (Windows koncové bodky a medzery odstráni).
+fn bezpecna_rar_pre(meno: &str, windows: bool) -> Option<PathBuf> {
+    let oddelovac = |c: char| c == '/' || (windows && c == '\\');
+    if meno.starts_with(oddelovac) || meno.contains('\0') {
+        return None; // absolútna cesta, `\\server`, `\\?\`
+    }
+    let mut out = PathBuf::new();
+    for cast in meno.split(oddelovac) {
+        if cast.is_empty() || cast == "." {
+            continue;
+        }
+        if cast == ".." {
+            return None;
+        }
+        if windows && (cast.contains(':') || cast.trim_end_matches(['.', ' ']).is_empty()) {
+            return None;
+        }
+        out.push(cast);
+    }
+    // kontrola aj podľa systému: len bežné časti (žiadny koreň, jednotka ani `..`)
+    if !out.components().all(|c| matches!(c, Component::Normal(_))) {
+        return None;
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
+}
+
+fn bezpecna_rar(meno: &Path) -> Option<PathBuf> {
+    bezpecna_rar_pre(&meno.to_string_lossy(), cfg!(windows))
+}
+
+/// Je to na disku odkaz (symlink, vo Windows aj junction a iný bod opätovného spracovania)?
+fn je_odkaz(m: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    m.file_type().is_symlink()
+}
+
+/// Cieľ súboru `rel` v `koren`, do ktorého sa dá bezpečne zapisovať, a vytvorí jeho rodiča.
+/// `None`, ak by sa zapisovalo cez odkaz na disku, na existujúci odkaz alebo priečinok, či ak
+/// skutočný (kanonický) rodič nie je priečinok vnútri `koren`.
+fn bezpecny_ciel(koren: &Path, rel: &Path) -> io::Result<Option<PathBuf>> {
+    let ciel = koren.join(rel);
+    // ešte pred vytvorením priečinkov: žiadna existujúca časť cesty nesmie byť odkaz
+    // (create_dir_all by odkaz nasledoval a vytvoril priečinky mimo cieľa)
+    let mut c = koren.to_path_buf();
+    let casti: Vec<_> = rel.components().collect();
+    for (i, x) in casti.iter().enumerate() {
+        c.push(x);
+        match std::fs::symlink_metadata(&c) {
+            Ok(m) if je_odkaz(&m) => return Ok(None),
+            Ok(m) if i + 1 == casti.len() && m.is_dir() => return Ok(None),
+            Ok(m) if i + 1 < casti.len() && !m.is_dir() => return Ok(None),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e),
+        }
+    }
+    let Some(rodic) = ciel.parent() else {
+        return Ok(None);
+    };
+    std::fs::create_dir_all(rodic)?;
+    let koren_k = std::fs::canonicalize(koren)?;
+    let rodic_k = std::fs::canonicalize(rodic)?;
+    let skutocny_priecinok = std::fs::symlink_metadata(&rodic_k).is_ok_and(|m| m.is_dir());
+    if !skutocny_priecinok || !rodic_k.starts_with(&koren_k) {
+        return Ok(None);
+    }
+    Ok(Some(ciel))
+}
+
 /// Viac súborov čítaných ako jeden (časti `.7z.001`, `.7z.002` …).
 pub struct Spojene {
     subory: Vec<(File, u64)>,
@@ -418,11 +500,15 @@ fn sedem_z(
     Ok(suborov)
 }
 
+/// Koľko preskočených položiek RAR sa zapíše do denníka jednotlivo (zvyšok súhrnne).
+const HLASENI_NAJVIAC: usize = 10;
+
 fn rar(
     prva: &Path,
     koren: &Path,
     heslo: &str,
     priebeh: &dyn Fn(u64),
+    hlas: &dyn Fn(String),
 ) -> Result<usize, ChybaRozbalenia> {
     use unrar::error::Code;
     let rar5 = je_rar5(prva);
@@ -445,28 +531,59 @@ fn rar(
     let mut a = a.as_first_part().open_for_processing().map_err(mapuj)?;
     let mut hotovo = 0u64;
     let mut suborov = 0;
+    let mut preskocene = 0usize;
+    let mut preskoc = |dovod: &str, meno: &Path| {
+        preskocene += 1;
+        if preskocene <= HLASENI_NAJVIAC {
+            hlas(format!("{dovod}: {}", meno.display()));
+        }
+    };
     while let Some(h) = a.read_header().map_err(mapuj)? {
         let e = h.entry();
-        let rel = bezpecna(&e.filename);
         let velkost = e.unpacked_size;
-        a = match rel {
-            Some(rel) if e.is_directory() => {
-                std::fs::create_dir_all(koren.join(&rel))?;
-                h.skip().map_err(mapuj)?
-            }
-            Some(rel) if e.is_file() => {
-                let c = koren.join(&rel);
-                if let Some(r) = c.parent() {
-                    std::fs::create_dir_all(r)?;
-                }
-                let a = h.extract_to(&c).map_err(mapuj)?;
-                hotovo += velkost;
-                priebeh(hotovo);
-                suborov += 1;
-                a
-            }
-            _ => h.skip().map_err(mapuj)?,
+        // odkazy (symlink, junction, hardlink, kópia súboru) sa nevytvárajú – ďalšia položka
+        // by cez ne mohla zapisovať mimo cieľového priečinka
+        if e.is_redirect() {
+            preskoc("preskočený odkaz v archíve", &e.filename);
+            a = h.skip().map_err(mapuj)?;
+            continue;
+        }
+        let Some(rel) = bezpecna_rar(&e.filename) else {
+            preskoc("preskočené nebezpečné meno v archíve", &e.filename);
+            a = h.skip().map_err(mapuj)?;
+            continue;
         };
+        a = if e.is_directory() {
+            let c = koren.join(&rel);
+            match bezpecny_ciel(koren, &rel)? {
+                Some(_) => std::fs::create_dir_all(&c)?,
+                // existujúci priečinok (napr. z predošlej položky) je v poriadku, odkaz nie
+                None if std::fs::symlink_metadata(&c)
+                    .is_ok_and(|m| m.is_dir() && !je_odkaz(&m)) => {}
+                None => preskoc("preskočený zápis cez odkaz", &e.filename),
+            }
+            h.skip().map_err(mapuj)?
+        } else {
+            match bezpecny_ciel(koren, &rel)? {
+                Some(c) => {
+                    let a = h.extract_to(&c).map_err(mapuj)?;
+                    hotovo += velkost;
+                    priebeh(hotovo);
+                    suborov += 1;
+                    a
+                }
+                None => {
+                    preskoc("preskočený zápis cez odkaz", &e.filename);
+                    h.skip().map_err(mapuj)?
+                }
+            }
+        };
+    }
+    if preskocene > HLASENI_NAJVIAC {
+        hlas(format!(
+            "preskočených ďalších {} položiek archívu",
+            preskocene - HLASENI_NAJVIAC
+        ));
     }
     Ok(suborov)
 }
@@ -505,7 +622,7 @@ pub fn velkost_obsahu(druh: Druh, casti: &[PathBuf], heslo: &str) -> u64 {
                 .open_for_listing()
                 .map(|l| {
                     l.flatten()
-                        .filter(|e| e.is_file())
+                        .filter(|e| e.is_file() && !e.is_redirect())
                         .map(|e| e.unpacked_size)
                         .sum()
                 })
@@ -556,6 +673,17 @@ pub fn rozbal_s(
     priebeh: &dyn Fn(u64, u64),
     docasny: &dyn Fn(&Path),
 ) -> Result<(PathBuf, usize), ChybaRozbalenia> {
+    rozbal_sh(archiv, heslo, priebeh, docasny, &|_| {})
+}
+
+/// Ako [`rozbal_s`]; `hlas` dostane hlásenia do denníka (napr. preskočený odkaz v archíve).
+pub fn rozbal_sh(
+    archiv: &Path,
+    heslo: &str,
+    priebeh: &dyn Fn(u64, u64),
+    docasny: &dyn Fn(&Path),
+    hlas: &dyn Fn(String),
+) -> Result<(PathBuf, usize), ChybaRozbalenia> {
     let c = rozpoznaj(archiv).ok_or_else(|| ChybaRozbalenia::Ina("Toto nie je archív.".into()))?;
     let casti = casti(archiv);
     if casti.is_empty() {
@@ -585,7 +713,7 @@ pub fn rozbal_s(
     let r = match c.druh {
         Druh::Zip => zip(&casti, &docasny, heslo, &p),
         Druh::SedemZ => sedem_z(&casti, &docasny, heslo, &p),
-        Druh::Rar => rar(&casti[0], &docasny, heslo, &p),
+        Druh::Rar => rar(&casti[0], &docasny, heslo, &p, hlas),
     };
     // rozdelený ZIP/7z, ktorý sa nedá otvoriť: zvyčajne ešte chýba posledná časť
     let r = match r {
@@ -669,6 +797,104 @@ mod testy {
         assert_eq!(bezpecna(Path::new("a/../../b")), None);
         assert_eq!(bezpecna(Path::new("/etc/passwd")), None);
         assert_eq!(bezpecna(Path::new("")), None);
+    }
+
+    #[test]
+    fn bezpecne_cesty_rar() {
+        let p = |m: &str, w: bool| bezpecna_rar_pre(m, w);
+        for w in [false, true] {
+            assert_eq!(p("a/b.txt", w), Some(PathBuf::from("a").join("b.txt")));
+            assert_eq!(p("./a//b", w), Some(PathBuf::from("a").join("b")));
+            assert_eq!(p("../a", w), None);
+            assert_eq!(p("a/../../b", w), None);
+            assert_eq!(p("/etc/passwd", w), None);
+            assert_eq!(p("", w), None);
+            assert_eq!(p("a\0b", w), None);
+        }
+        // pravidlá Windows: `\`, jednotka, `\\?\`, UNC, dátový prúd NTFS, bodky na konci
+        assert_eq!(p(r"a\b.txt", true), Some(PathBuf::from("a").join("b.txt")));
+        assert_eq!(p(r"..\a", true), None);
+        assert_eq!(p(r"a\..\..\b", true), None);
+        assert_eq!(p(r"C:\Windows\x.exe", true), None);
+        assert_eq!(p("C:x.exe", true), None);
+        assert_eq!(p(r"\\?\C:\x", true), None);
+        assert_eq!(p(r"\\server\share\x", true), None);
+        assert_eq!(p(r"\x", true), None);
+        assert_eq!(p("a:b", true), None);
+        assert_eq!(p("subor.txt:Zone.Identifier", true), None);
+        assert_eq!(p("a/...", true), None);
+        assert_eq!(p(".. /x", true), None);
+        // mimo Windows sú `:` a `\` bežné znaky mena (a ostanú v jednej časti)
+        assert_eq!(
+            p("Film: diel 2.mkv", false),
+            Some(PathBuf::from("Film: diel 2.mkv"))
+        );
+        assert_eq!(p(r"..\a", false), Some(PathBuf::from(r"..\a")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nezapise_cez_odkaz_na_disku() {
+        let d = docasny("odkaz-disk");
+        let koren = d.join("ciel");
+        let von = d.join("von");
+        std::fs::create_dir_all(&koren).unwrap();
+        std::fs::create_dir_all(&von).unwrap();
+        std::os::unix::fs::symlink(&von, koren.join("odkaz")).unwrap();
+        std::os::unix::fs::symlink(von.join("subor"), koren.join("subor")).unwrap();
+        let b = |r: &str| bezpecny_ciel(&koren, Path::new(r)).unwrap();
+        assert_eq!(b("a/b.txt"), Some(koren.join("a/b.txt")));
+        assert_eq!(b("odkaz/x.txt"), None);
+        assert_eq!(b("odkaz/nove/x.txt"), None);
+        assert_eq!(b("odkaz"), None);
+        assert_eq!(b("subor"), None);
+        assert_eq!(b("a"), None, "existujúci priečinok nie je cieľ súboru");
+        // cez odkaz sa nevytvoril ani priečinok
+        assert!(!von.join("nove").exists() && !von.join("subor").exists());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn rar_odkazy_a_nebezpecne_mena() {
+        let d = docasny("rar-odkaz");
+        let vnutri = d.join("vnutri");
+        std::fs::create_dir_all(&vnutri).unwrap();
+        let a = vnutri.join("Odkaz.rar");
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/odkaz.rar"),
+            &a,
+        )
+        .unwrap();
+        let hlasenia = std::cell::RefCell::new(vec![]);
+        let (c, n) = rozbal_sh(&a, "", &|_, _| {}, &|_| {}, &|t| {
+            hlasenia.borrow_mut().push(t)
+        })
+        .unwrap();
+        assert_eq!(c, vnutri.join("Odkaz"));
+        assert_eq!(std::fs::read(c.join("ok.txt")).unwrap(), b"ok");
+        // odkaz sa nevytvoril – „odkaz“ je obyčajný priečinok vnútri cieľa
+        let m = std::fs::symlink_metadata(c.join("odkaz")).unwrap();
+        assert!(m.is_dir() && !m.file_type().is_symlink());
+        assert_eq!(std::fs::read(c.join("odkaz/zlo.txt")).unwrap(), b"zlo");
+        // nič mimo cieľa
+        assert!(!vnutri.join("zlo.txt").exists() && !d.join("zlo.txt").exists());
+        assert!(!vnutri.join("von.txt").exists() && !d.join("von.txt").exists());
+        let h = hlasenia.into_inner();
+        assert!(
+            h.iter().any(|t| t == "preskočený odkaz v archíve: odkaz"),
+            "{h:?}"
+        );
+        assert!(h.iter().any(|t| t.contains("von.txt")), "{h:?}");
+        assert_eq!(n, 3);
+        if cfg!(windows) {
+            // UnRAR vo Windows mení `:` v mene na `_` – dátový prúd NTFS súboru „a“ nevznikne
+            // (a meno s `:` by odmietla aj Kometa – pozri bezpecne_cesty_rar)
+            assert!(!c.join("a").exists());
+            assert_eq!(std::fs::read(c.join("a_b.txt")).unwrap(), b"prud");
+        } else {
+            assert_eq!(std::fs::read(c.join("a:b.txt")).unwrap(), b"prud");
+        }
+        let _ = std::fs::remove_dir_all(d);
     }
 
     fn docasny(meno: &str) -> PathBuf {
