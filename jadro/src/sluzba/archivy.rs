@@ -829,7 +829,9 @@ mod testy {
             p("Film: diel 2.mkv", false),
             Some(PathBuf::from("Film: diel 2.mkv"))
         );
-        assert_eq!(p(r"..\a", false), Some(PathBuf::from(r"..\a")));
+        // na hostiteľovi Windows `\` aj tak zachytí kontrola podľa systému
+        let ocakavane = (!cfg!(windows)).then(|| PathBuf::from(r"..\a"));
+        assert_eq!(p(r"..\a", false), ocakavane);
     }
 
     #[cfg(unix)]
