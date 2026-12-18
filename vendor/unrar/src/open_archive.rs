@@ -601,6 +601,9 @@ pub struct FileHeader {
     pub file_time: u32,
     pub method: u32,
     pub file_attr: u32,
+    /// Kometa: typ odkazu (RedirType z UnRARu) – 0 = bežný súbor/priečinok,
+    /// 1 symlink Unix, 2 symlink Windows, 3 junction, 4 hardlink, 5 kópia súboru
+    pub redir_type: u32,
 }
 
 impl FileHeader {
@@ -639,6 +642,11 @@ impl FileHeader {
         self.flags.contains(EntryFlags::ENCRYPTED)
     }
 
+    /// Kometa: je položka odkaz (symlink, junction, hardlink, kópia súboru)?
+    pub fn is_redirect(&self) -> bool {
+        self.redir_type != 0
+    }
+
     /// is this entry a file
     pub fn is_file(&self) -> bool {
         !self.is_directory()
@@ -660,18 +668,22 @@ impl fmt::Display for FileHeader {
 
 impl From<native::HeaderDataEx> for FileHeader {
     fn from(header: native::HeaderDataEx) -> Self {
+        // Kometa: unrar-ng-sys má štruktúry `packed(1)` (zhodné s C) – pole najprv skopírovať,
+        // odkaz na pole zbalenej štruktúry by nebol zarovnaný
+        let meno_w = header.filename_w;
         let filename = unsafe {
-            widestring::WideCString::from_ptr_truncate(header.filename_w.as_ptr() as *const _, 1024)
+            widestring::WideCString::from_ptr_truncate(meno_w.as_ptr() as *const _, 1024)
         };
 
         FileHeader {
             filename: PathBuf::from(filename.to_os_string()),
-            flags: EntryFlags::from_bits(header.flags).unwrap(),
+            flags: EntryFlags::from_bits_truncate(header.flags),
             unpacked_size: unpack_unp_size(header.unp_size, header.unp_size_high),
             file_crc: header.file_crc,
             file_time: header.file_time,
             method: header.method,
             file_attr: header.file_attr,
+            redir_type: header.redir_type,
         }
     }
 }

@@ -1229,13 +1229,20 @@ pub fn skus_rozbalit(v: &Arc<Vnutro>, id: &str, heslo: Option<String>, rucne: bo
                 });
                 f.uloz(true);
             };
-            let mut r = archivy::rozbal_s(&archiv, &heslo, &priebeh, &docasny);
+            // preskočené položky (odkazy, nebezpečné mená) do denníka
+            let meno = archiv
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let hlas = |t: String| v.zapis(format!("📦 {meno}: {t}"));
+            let mut r = archivy::rozbal_sh(&archiv, &heslo, &priebeh, &docasny, &hlas);
             // archív chce iné heslo: skúsiť tie, ktoré si zadal pri iných súboroch (často je
             // jedno heslo pre celú skupinu) – až potom sa opýtať
             let mut sedi = None;
             if matches!(r, Err(ChybaRozbalenia::Heslo(_))) {
                 for h in &zname {
-                    match archivy::rozbal_s(&archiv, h, &priebeh, &docasny) {
+                    match archivy::rozbal_sh(&archiv, h, &priebeh, &docasny, &hlas) {
                         Err(ChybaRozbalenia::Heslo(_)) => continue,
                         x => {
                             if x.is_ok() {
