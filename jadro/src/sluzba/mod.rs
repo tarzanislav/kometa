@@ -1753,6 +1753,7 @@ fn polozka_pre_okno(p: &Polozka) -> Value {
         "youtube": p.je_youtube(),
         "titulky": p.jazyky.as_ref().is_some_and(|j| matches!(j.titulky.as_str(), "jazyky" | "vybrane")),
         "titulky_chybaju": p.titulky_chybaju,
+        "titulky_dovod": p.titulky_dovod,
         "davka": p.priecinok,
         "treba_heslo": p.treba_heslo,
         "s_heslom": !p.heslo.is_empty(),

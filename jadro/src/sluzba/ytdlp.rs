@@ -233,7 +233,26 @@ pub async fn json_a_varovania(
     Ok((v, String::from_utf8_lossy(&vystup.stderr).into_owned()))
 }
 
-/// Údaje o jednom videe (bez sťahovania).
+/// Varovanie yt-dlp, že YouTube niektoré titulky bez PO tokenu nedá (riadok bez „WARNING: “).
+fn varovanie_titulkov(stderr: &str) -> Option<String> {
+    stderr
+        .lines()
+        .find(|r| {
+            let l = r.to_lowercase();
+            l.contains("subtitle") && l.contains("po token")
+        })
+        .map(|r| {
+            r.trim()
+                .trim_start_matches("WARNING:")
+                .trim()
+                .chars()
+                .take(300)
+                .collect()
+        })
+}
+
+/// Údaje o jednom videe (bez sťahovania). Varovanie o titulkoch bez PO tokenu sa uloží do
+/// údajov pod [`super::titulky::VAROVANIE_YTDLP`] (na dôvod chýbajúcich titulkov).
 pub async fn info(
     exe: &Path,
     url: &str,
@@ -248,7 +267,11 @@ pub async fn info(
             "--".into(),
             url.to_string(),
         ]);
-        json(exe, &a, zrusenie).await
+        let (mut v, varovania) = json_a_varovania(exe, &a, zrusenie).await?;
+        if let (Some(r), Some(o)) = (varovanie_titulkov(&varovania), v.as_object_mut()) {
+            o.insert(super::titulky::VAROVANIE_YTDLP.into(), Value::String(r));
+        }
+        Ok(v)
     })
     .await
 }
@@ -1129,5 +1152,16 @@ mod testy {
         assert_eq!(v, "Video je súkromné.");
         assert!(p.contains("Private video"));
         assert_eq!(zrozumitelne("ERROR: niečo iné").0, "niečo iné");
+    }
+
+    #[test]
+    fn varovanie_o_titulkoch_bez_po_tokenu() {
+        let stderr = "WARNING: [youtube] abc: Some formats are missing\n\
+                      WARNING: [youtube] abc: There are missing subtitles languages because a PO token was not provided.\n";
+        assert_eq!(
+            varovanie_titulkov(stderr).as_deref(),
+            Some("[youtube] abc: There are missing subtitles languages because a PO token was not provided.")
+        );
+        assert_eq!(varovanie_titulkov("WARNING: iné\n"), None);
     }
 }

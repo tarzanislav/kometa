@@ -63,6 +63,13 @@
     return velkost(p.hotovo)
   })
 
+  /** Dôvod chýbajúcich titulkov; pri jednom dôvode pre všetky jazyky bez opakovania kódov. */
+  function dovodTitulkov(x: Polozka): string {
+    const d = x.titulky_dovod ?? ''
+    const predpona = `${x.titulky_chybaju} – `
+    return !d.includes('; ') && d.startsWith(predpona) ? d.slice(predpona.length) : d
+  }
+
   async function kopirovat() {
     try {
       await navigator.clipboard.writeText(p.url)
@@ -195,6 +202,9 @@
         {:else}
           <span>Chýbajú titulky: {p.titulky_chybaju}</span>
           <button class="tl male-tl" onclick={() => skus('titulky_doplnit', [p.id])}>Doplniť titulky</button>
+          {#if p.titulky_dovod}
+            <span class="dovod tlmene">Prečo: {dovodTitulkov(p)}</span>
+          {/if}
         {/if}
       </div>
     {:else if p.stav === 'rozbalene'}
@@ -328,6 +338,9 @@
     gap: var(--s2);
     flex-wrap: wrap;
     margin-top: var(--s1);
+  }
+  .titulky-chybaju .dovod {
+    flex-basis: 100%;
   }
   .s-heslom {
     display: inline-flex;

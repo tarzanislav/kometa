@@ -31,6 +31,8 @@ export interface Polozka {
   /** jazykové stopy s titulkami; ktoré titulky chýbajú (napr. „CS, SK“) */
   titulky?: boolean
   titulky_chybaju?: string
+  /** prečo titulky chýbajú, napr. „CS, SK – YouTube odmietol preklad (HTTP 429)…“ */
+  titulky_dovod?: string
   /** priečinok dávky (kanál, playlist) */
   davka?: string
   /** „subor“ = úložisko chce heslo k súboru */

@@ -892,6 +892,7 @@ pub async fn z_frontu(
         x.dlzka = meta.dlzka.or(x.dlzka);
         x.autor = meta.autor.clone();
         x.titulky_chybaju.clear();
+        x.titulky_dovod.clear();
     });
     if vsetky.is_empty() {
         return Err(Chyba::Nepodporovane(
@@ -1121,8 +1122,8 @@ pub fn po_polozke(v: &Vnutro, p: &super::fronta::Polozka) {
 pub trait Hlasenie: Send + Sync {
     fn priebeh(&self, podiel: f64, text: &str, rychlost: f64);
     fn zapis(&self, t: String);
-    /// titulky, ktoré chýbajú (prázdne = všetky sú)
-    fn titulky_chybaju(&self, _kody: &[String]) {}
+    /// titulky, ktoré chýbajú (prázdne = všetky sú), a prečo (napr. „CS – YouTube odmietol…“)
+    fn titulky_chybaju(&self, _kody: &[String], _dovod: &str) {}
 }
 
 /// Karta Jazykové stopy.
@@ -1163,12 +1164,12 @@ impl Hlasenie for DoPolozky {
             f.uloz(false);
         }
     }
-    fn titulky_chybaju(&self, kody: &[String]) {
+    fn titulky_chybaju(&self, kody: &[String], dovod: &str) {
         if let Some(v) = self.v.upgrade() {
-            v.fronta
-                .lock()
-                .unwrap()
-                .uprav(&self.id, |x| x.titulky_chybaju = kody.join(", "));
+            v.fronta.lock().unwrap().uprav(&self.id, |x| {
+                x.titulky_chybaju = kody.join(", ");
+                x.titulky_dovod = dovod.to_string();
+            });
         }
     }
     fn zapis(&self, t: String) {
@@ -1290,7 +1291,8 @@ struct Titulky {
     original: bool,
 }
 
-/// Stiahne titulky podľa voľby. Čo chýba, zapíše do záznamu – video sa uloží aj bez nich.
+/// Stiahne titulky podľa voľby. Čo chýba, zapíše s dôvodom do záznamu aj k položke – video sa
+/// uloží aj bez nich.
 async fn stiahni_titulky(
     u: &Uloha,
     jazyky: &[(Stopa, Vec<(PathBuf, &'static str)>)],
@@ -1298,7 +1300,8 @@ async fn stiahni_titulky(
     z: &CancellationToken,
     r: &Arc<dyn Hlasenie>,
 ) -> Vysledok<Vec<Titulky>> {
-    let mut chyba: Vec<String> = vec![];
+    // chýbajúce titulky: (kód, dôvod)
+    let mut chyba: Vec<(String, String)> = vec![];
     let ciele: Vec<titulky::Ciel> = if u.titulky == "vybrane" {
         let (c, ch) = titulky::vyber(
             &u.info,
@@ -1307,7 +1310,7 @@ async fn stiahni_titulky(
             u.original.as_ref().map(|o| o.kod.as_str()),
             u.titulky_auto,
         );
-        chyba.extend(ch.iter().map(|k| k.to_uppercase()));
+        chyba.extend(ch);
         c
     } else {
         let mut c = vec![];
@@ -1315,37 +1318,45 @@ async fn stiahni_titulky(
             if t.kod.is_empty() {
                 continue;
             }
-            match titulky::k_zvuku(&u.info, &t.kod, t.original, u.titulky_auto) {
-                Some(x) => c.push(x),
-                None => chyba.push(t.kod.to_uppercase()),
+            match titulky::k_zvuku(
+                &u.info,
+                &t.kod,
+                t.original,
+                u.original.as_ref().map(|o| o.kod.as_str()),
+                u.titulky_auto,
+            ) {
+                Some(Ok(x)) => c.push(x),
+                Some(Err(d)) => chyba.push((t.kod.clone(), d)),
+                // k tomuto jazyku sa titulky nevkladajú (len CZ, SK, EN a originál)
+                None => {}
             }
         }
         c
     };
-    let (mut out, mut odmietnute) = (vec![], vec![]);
+    let mut out = vec![];
     for (i, c) in ciele.iter().enumerate() {
         if z.is_cancelled() {
             return Err(Chyba::Pauza);
         }
         let cesta = tmp.join(format!("t{:02}_{}.srt", i + 1, bezpecny_nazov(&c.kod, 20)));
         let mut vysledok = None;
-        let mut odmietnute_teraz = false;
+        let mut posledny: Option<Pokus> = None;
         for m in &c.moznosti {
             let pokus = tokio::select! {
                 _ = z.cancelled() => return Err(Chyba::Pauza),
                 p = titulky::stiahni(m, &cesta, u.nacitane) => p,
             };
             match pokus {
-                Pokus::Ok(n) if n > 0 => {
+                Pokus::Ok(_) => {
                     vysledok = Some(m.zdroj);
                     break;
                 }
-                Pokus::Ok(_) => {}
-                Pokus::Odmietnute => {
-                    odmietnute_teraz = true;
+                // odmietnutý preklad: ďalší zdroj (tiež preklad) sa nepýta
+                p @ (Pokus::Odmietnute(_) | Pokus::Pozastavene) => {
+                    posledny = Some(p);
                     break;
                 }
-                Pokus::Chyba(e) => r.zapis(format!("ℹ titulky {}: {e}", nazov_jazyka(&c.kod, ""))),
+                p => posledny = Some(p),
             }
         }
         match vysledok {
@@ -1355,8 +1366,10 @@ async fn stiahni_titulky(
                 zdroj,
                 original: c.original,
             }),
-            None if odmietnute_teraz => odmietnute.push(c.kod.to_uppercase()),
-            None => chyba.push(c.kod.to_uppercase()),
+            None => chyba.push((
+                c.kod.clone(),
+                posledny.map(|p| p.dovod()).unwrap_or_default(),
+            )),
         }
     }
     if !out.is_empty() {
@@ -1366,33 +1379,28 @@ async fn stiahni_titulky(
                 .map(|t| format!(
                     "{}{}",
                     t.kod.to_uppercase(),
-                    match t.zdroj {
-                        Zdroj::Autor => "",
-                        Zdroj::Rozpoznane => " (automatické, originál)",
-                        Zdroj::Preklad => " (preklad YouTube)",
+                    match (t.zdroj, t.original) {
+                        (Zdroj::Autor, _) => "",
+                        (Zdroj::Rozpoznane, true) => " (automatické, originál)",
+                        (Zdroj::Rozpoznane, false) => " (automatické)",
+                        (Zdroj::Preklad, _) => " (preklad YouTube)",
                     }
                 ))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
     }
-    if !odmietnute.is_empty() {
-        r.zapis(format!(
-            "ℹ Bez titulkov {} – YouTube teraz odmieta preklad titulkov, skús neskôr (video je uložené)",
-            odmietnute.join(", ")
-        ));
+    titulky::zorad(&mut chyba);
+    let dovod = titulky::zhrn(&chyba);
+    let mut kody: Vec<String> = vec![];
+    for k in chyba.iter().map(|x| x.0.to_uppercase()) {
+        if !kody.contains(&k) {
+            kody.push(k);
+        }
     }
-    r.titulky_chybaju(&[odmietnute.clone(), chyba.clone()].concat());
+    r.titulky_chybaju(&kody, &dovod);
     if !chyba.is_empty() {
-        r.zapis(format!(
-            "ℹ Titulky nie sú k dispozícii: {}{}",
-            chyba.join(", "),
-            if u.titulky_auto {
-                ""
-            } else {
-                " (automatické sú vypnuté)"
-            }
-        ));
+        r.zapis(format!("ℹ Bez titulkov {dovod} (video sa uloží bez nich)"));
     }
     Ok(out)
 }

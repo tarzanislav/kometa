@@ -160,7 +160,7 @@ DT_MKV = bytes([0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x82, 0x88]) + b"matroska" +
 FF_ARCHIV: list[bytes] = []
 ARCHIVY: dict[str, bytes] = {}
 UNIKY: list[str] = []            # cookies kurzu, ktoré by odišli na cudziu doménu
-TIMEDTEXT = {"en": 429}          # falošný YouTube: odpoveď na preklad titulkov do EN (429, 500 alebo 200)
+TIMEDTEXT = {"en": 429}          # falošný YouTube: odpoveď na preklad do EN (429, 500, 200 alebo „prazdne“)
 CESTY: list[str] = []            # požiadavky GET na server (ktorá kvalita streamu sa stiahla)
 # materiály šetrného kurzu: dosť veľké, aby bolo vidieť strop rýchlosti a prestávku po nich
 SETRNE = {n: os.urandom(5_500_000) for n in ("cast-1.pdf", "cast-2.pdf")}
@@ -251,6 +251,9 @@ class Server(http.server.SimpleHTTPRequestHandler):
         if u.path == "/api/timedtext":
             # falošné titulky YouTube: rozpoznaná reč RU, preklad podľa tlang; preklad do EN odmietne
             tl = urllib.parse.parse_qs(u.query).get("tlang", ["ru"])[0]
+            if tl == "en" and TIMEDTEXT["en"] == "prazdne":
+                # ako YouTube bez PO tokenu: HTTP 200 bez obsahu (2.7.0 to brala ako „chýba“ bez dôvodu)
+                return self.posli(200, "", "application/json")
             if tl == "en" and TIMEDTEXT["en"] != 200:
                 return self.posli(TIMEDTEXT["en"], "Too Many Requests", "text/plain", [("Retry-After", "1")])
             return self.posli(200, json.dumps({"events": [
@@ -2559,8 +2562,14 @@ def priprav_jazyky() -> tuple[Path, str]:
                                 "cs": [{"ext": "json3", "url": tt + "&fmt=json3&tlang=cs"}],
                                 "de": [{"ext": "json3", "url": tt + "&fmt=json3&tlang=de"}]}
     (D / "info-ru.json").write_text(json.dumps(ru), encoding="utf-8")
+    # video, pri ktorom yt-dlp varuje, že titulky bez PO tokenu YouTube nedá (a žiadne nevypíše)
+    bez = dict(ru, id="bezpot00001", subtitles={}, automatic_captions={})
+    (D / "info-bezpot.json").write_text(json.dumps(bez), encoding="utf-8")
+    varovanie = ("WARNING: [youtube] bezpot00001: There are missing subtitles languages because a PO token "
+                 "was not provided. Subtitles for these languages are missing: ru.")
     nastroj = D / "falosny-yt-dlp"
-    nastroj.write_text(f"#!/bin/sh\ncase \"$*\" in *pomaly*) sleep 3; cat '{D / 'info.json'}';; *ruvideo*) cat '{D / 'info-ru.json'}';; *) cat '{D / 'info.json'}';; esac\n",
+    nastroj.write_text(f"#!/bin/sh\ncase \"$*\" in *pomaly*) sleep 3; cat '{D / 'info.json'}';; *ruvideo*) cat '{D / 'info-ru.json'}';; "
+                       f"*bezpot*) echo '{varovanie}' >&2; cat '{D / 'info-bezpot.json'}';; *) cat '{D / 'info.json'}';; esac\n",
                        encoding="utf-8")
     nastroj.chmod(0o755)
     return nastroj, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
@@ -2669,13 +2678,21 @@ def jazyky_titulky(o: Okno, out: Path):
                    ("subtitle", "subrip", "rus", "Ruština – automaticky rozpoznané (originál)", 0)]
                and bcp(f, "cs") and bcp(f, "sk") and bcp(f, "ru")
                and any("tlang=sk" in c for c in CESTY) and any("tlang=en" in c for c in CESTY)
-               and any("Bez titulkov EN – YouTube teraz odmieta preklad" in x for x in s["log"])
+               and any("Bez titulkov EN – YouTube automatický preklad odmietol (HTTP 429)" in x
+                       for x in s["log"])
                and srt == [f"{f.stem}.cs.srt", f"{f.stem}.ru.srt", f"{f.stem}.sk.srt"], (s, tit, srt))
     CESTY.clear()
     s, f = uloha_url(ru, dict(zaklad, poradie=[], original=True, kontajner="mkv", titulky_jazyky=["en"]))
-    skontroluj("po odmietnutí sa preklad chvíľu nepýta (šetrnosť), originál áno",
+    skontroluj("po odmietnutí sa preklad chvíľu nepýta (šetrnosť), originál áno – v zázname dôvod",
                s["text"] == "Hotovo" and not any("tlang" in c for c in CESTY)
-               and [x[2] for x in prud(f) if x[0] == "subtitle"] == ["rus"], (s, CESTY))
+               and [x[2] for x in prud(f) if x[0] == "subtitle"] == ["rus"]
+               and any("Bez titulkov EN – YouTube automatický preklad nedávno odmietol" in x for x in s["log"]),
+               (s, CESTY))
+    s, f = uloha_url("https://www.youtube.com/watch?v=bezpot00001", dict(zaklad, poradie=[], original=True))
+    skontroluj("titulky bez PO tokenu: yt-dlp ich nevypísal – dôvod v zázname, video uložené",
+               s["text"] == "Hotovo" and f is not None and not [x for x in prud(f) if x[0] == "subtitle"]
+               and any("Bez titulkov CS, SK, EN, RU – YouTube titulky bez PO tokenu nevypísal" in x for x in s["log"]),
+               s["log"][-4:])
 
 
 def jazyky(out: Path):
@@ -2723,7 +2740,8 @@ def jazyky(out: Path):
         skontroluj("titulky ku každému jazyku zvuku, vložené do MKV (bez automatických len od autora)",
                    s["text"] == "Hotovo" and tit == [("subtitle", "subrip", "cze", "Čeština", 0),
                                                      ("subtitle", "subrip", "slo", "Slovenčina", 0)]
-                   and any("Titulky nie sú k dispozícii: EN (automatické sú vypnuté)" in r for r in s["log"]), (s, p))
+                   and any("Bez titulkov EN – autor dal titulky len v iných jazykoch (automatické sú vypnuté)" in r
+                           for r in s["log"]), (s, p))
         r = subprocess.run([FF, "-v", "error", "-i", str(f), "-map", "0:s:1", "-f", "srt", "-"], capture_output=True, text=True)
         # časy sa posunú spolu s obrazom (spoločný začiatok všetkých stôp – Opus začína o pár ms skôr)
         skontroluj("obsah titulkov (WebVTT → SRT, bez značiek a s časmi)",
@@ -2876,8 +2894,9 @@ def youtube_fronta(o: Okno):
 
 
 def doplnenie_titulkov(nastroj: Path, out: Path):
-    """Doplnenie chýbajúcich titulkov do hotových MKV aj MP4 bez nového sťahovania videa."""
-    TIMEDTEXT["en"] = 500   # preklad do EN zlyhá (bez pauzy) – video sa uloží bez neho
+    """Doplnenie chýbajúcich titulkov do hotových MKV aj MP4 bez nového sťahovania videa; dôvod chýbania."""
+    # chyba z 2.7.0: YouTube (bez PO tokenu) pošle na preklad HTTP 200 bez obsahu – titulky „chýbali“ bez dôvodu
+    TIMEDTEXT["en"] = "prazdne"
     o = Okno(D / "cfg-jz3", KOMETA_YTDLP=str(nastroj))
     try:
         o.data("ulozit_nastavenia", {"outdir": str(out / "jz3")})
@@ -2890,9 +2909,22 @@ def doplnenie_titulkov(nastroj: Path, out: Path):
         s = o.cakaj(lambda s: all((polozka(s, u) or {}).get("stav") in ("hotovo", "chyba") for u in urls.values()), 120)
         p = {k: polozka(s, u) for k, u in urls.items()}
         f = {k: out / "jz3" / f"RU {k}" / p[k]["subor"] for k in urls}
+        prazdna = "EN – YouTube poslal prázdnu odpoveď (HTTP 200 bez titulkov)"
         skontroluj("položky s chýbajúcimi titulkami: priebeh titulkov dávky vie, čo chýba",
                    all(p[k]["stav"] == "hotovo" and p[k]["titulky"] and p[k]["titulky_chybaju"] == "EN"
                        and p[k]["davka"].endswith(f"RU {k}") for k in urls), p)
+        skontroluj("prázdna odpoveď YouTube na preklad: dôvod pri položke aj v zázname (nie tiché „chýba“)",
+                   all(p[k]["titulky_dovod"] == prazdna for k in urls)
+                   and sum(f"Bez titulkov {prazdna}" in z for z in s["zaznam"]) == 2,
+                   ([p[k].get("titulky_dovod") for k in urls], s["zaznam"][-6:]))
+        dovod_v_okne(o, "YouTube poslal prázdnu odpoveď (HTTP 200 bez titulkov)")
+        # doplnenie, keď YouTube stále posiela prázdne titulky: nič sa nepridá, dôvod ostane a je v zázname
+        o.data("titulky_doplnit", [p["mkv"]["id"]])
+        s = o.cakaj(lambda s: any("titulky sa nepodarilo doplniť" in z for z in s["zaznam"])
+                    and not polozka(s, urls["mkv"])["krok"], 60)
+        skontroluj("doplnenie bez úspechu: položka ostane s dôvodom, záznam povie prečo",
+                   polozka(s, urls["mkv"])["titulky_chybaju"] == "EN" and polozka(s, urls["mkv"])["titulky_dovod"] == prazdna
+                   and any(f"titulky sa nepodarilo doplniť: {prazdna}" in z for z in s["zaznam"]), s["zaznam"][-4:])
         pred = {k: prud(f[k]) for k in urls}
         kap = doplnky(f["mkv"])[0]
         CESTY.clear()
@@ -2903,10 +2935,11 @@ def doplnenie_titulkov(nastroj: Path, out: Path):
         po = {k: prud(f[k]) for k in urls}
         en = {"mkv": ("subtitle", "subrip", "eng", "Angličtina – automatický preklad YouTube", 0),
               "mp4": ("subtitle", "mov_text", "eng", "Angličtina – automatický preklad YouTube", 0)}
-        skontroluj("doplnenie titulkov: MKV aj MP4 – EN pridané za ostatné, ostatné stopy bez zmeny",
+        skontroluj("doplnenie titulkov: MKV aj MP4 – EN pridané za ostatné, ostatné stopy bez zmeny, dôvod zmizne",
                    n == 2 and all(po[k] == pred[k] + [en[k]] for k in urls)
                    and [x[2] for x in po["mkv"] if x[0] == "subtitle"] == ["cze", "slo", "rus", "eng"]
                    and [x[2] for x in po["mp4"] if x[0] == "subtitle"] == ["ces", "slk", "rus", "eng"]
+                   and not any(polozka(s, u).get("titulky_dovod") for u in urls.values())
                    and bytes([0x22, 0xB5, 0x9D, 0x82]) + b"en" in f["mkv"].read_bytes(), (pred, po))
         skontroluj("doplnenie titulkov: video ani zvuk sa nesťahujú znova (len obrázok súboru), kapitoly ostanú, meno súboru rovnaké",
                    not any("/media/yt/" in c and "obal" not in c for c in CESTY) and any("tlang=en" in c for c in CESTY)
@@ -2918,6 +2951,29 @@ def doplnenie_titulkov(nastroj: Path, out: Path):
     finally:
         o.zatvor()
         TIMEDTEXT["en"] = 429
+
+
+def dovod_v_okne(o: Okno, dovod: str):
+    """Sťahovanie v Chromiu: pri hotovej položke „Chýbajú titulky: EN“, Doplniť titulky a dôvod."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        print("  (Playwright nie je – dôvod v okne preskakujem)")
+        return
+    with sync_playwright() as pw:
+        b = pw.chromium.launch()
+        try:
+            s = b.new_page(viewport={"width": 1280, "height": 1000})
+            s.route("**/i.ytimg.com/**", lambda r: r.fulfill(status=204, body=""))
+            s.goto(o.url)
+            s.get_by_role("heading", name="Sťahovanie").wait_for(timeout=15000)
+            s.get_by_text(f"Prečo: {dovod}").first.wait_for(timeout=15000)
+            skontroluj("okno: pri položke „Chýbajú titulky: EN“, tlačidlo Doplniť titulky a dôvod (bez opakovania EN)",
+                       s.get_by_text("Chýbajú titulky: EN").count() >= 2
+                       and s.get_by_role("button", name="Doplniť titulky").count() >= 2
+                       and s.get_by_text(f"Prečo: {dovod}", exact=True).count() >= 2)
+        finally:
+            b.close()
 
 
 RU_N = "Самая Смертоносная Метель В Истории Человечества | ИРАН 1972"

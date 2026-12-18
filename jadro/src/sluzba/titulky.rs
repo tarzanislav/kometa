@@ -11,6 +11,9 @@
 //! Šetrne: požiadavky na YouTube idú po jednej a s odstupom, preklad najskôr minútu po načítaní
 //! videa. Keď YouTube preklad odmietne (429/403), Kometa preklady na chvíľu pozastaví a video
 //! dokončí bez nich – nič neobchádza (žiadne cookies, tokeny ani napodobňovanie prehliadača).
+//!
+//! Pri každom chýbajúcom jazyku sa zistí **dôvod** (napr. „YouTube odmietol preklad (HTTP 429)“,
+//! „YouTube poslal prázdnu odpoveď“, „video nemá titulky“) – ukáže sa pri položke a v zázname.
 
 use serde_json::Value;
 use std::path::Path;
@@ -71,12 +74,37 @@ fn s<'a>(f: &'a Value, k: &str) -> &'a str {
 
 /// Najlepší formát zo zoznamu yt-dlp (json3, inak WebVTT).
 fn format(zoznam: &Value) -> Option<(String, String)> {
-    let z = zoznam.as_array()?;
-    ["json3", "vtt"].iter().find_map(|p| {
-        z.iter()
-            .find(|f| s(f, "ext") == *p && !s(f, "url").is_empty())
-            .map(|f| (s(f, "url").to_string(), p.to_string()))
-    })
+    formaty(zoznam).into_iter().next()
+}
+
+/// Položka je manifest HLS (.m3u8), nie súbor titulkov – yt-dlp ju dáva medzi titulky ako „vtt“.
+fn je_hls(f: &Value) -> bool {
+    s(f, "protocol").starts_with("m3u8") || s(f, "url").contains(".m3u8")
+}
+
+/// Použiteľné formáty v poradí json3, WebVTT (bez manifestov HLS).
+fn formaty(zoznam: &Value) -> Vec<(String, String)> {
+    let z = zoznam.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    ["json3", "vtt"]
+        .iter()
+        .filter_map(|p| {
+            z.iter()
+                .find(|f| s(f, "ext") == *p && !s(f, "url").is_empty() && !je_hls(f))
+                .map(|f| (s(f, "url").to_string(), p.to_string()))
+        })
+        .collect()
+}
+
+/// Všetky formáty ako možnosti (keď prvý nedá titulky, skúsi sa ďalší) – nie pri preklade.
+fn vsetky(zoznam: &Value, zdroj: Zdroj) -> Vec<Moznost> {
+    formaty(zoznam)
+        .into_iter()
+        .map(|(url, pripona)| Moznost {
+            url,
+            pripona,
+            zdroj,
+        })
+        .collect()
 }
 
 /// Kľúče mapy pre jazyk: presný základný kód, potom varianty („en-US“), bez „-orig“ a prekladov
@@ -99,16 +127,27 @@ fn kluce_jazyka<'a>(m: &'a serde_json::Map<String, Value>, j: &str) -> Vec<&'a S
     presne
 }
 
-/// Titulky autora v jazyku `j` (základný kód).
-fn od_autora(info: &Value, j: &str) -> Option<Moznost> {
-    let m = info.get("subtitles")?.as_object()?;
-    kluce_jazyka(m, j).into_iter().find_map(|k| {
-        format(&m[k]).map(|(url, pripona)| Moznost {
-            url,
-            pripona,
-            zdroj: Zdroj::Autor,
-        })
-    })
+/// Titulky autora v jazyku `j` (základný kód), všetky použiteľné formáty.
+fn od_autora(info: &Value, j: &str) -> Vec<Moznost> {
+    let Some(m) = info.get("subtitles").and_then(Value::as_object) else {
+        return vec![];
+    };
+    kluce_jazyka(m, j)
+        .into_iter()
+        .map(|k| vsetky(&m[k], Zdroj::Autor))
+        .find(|v| !v.is_empty())
+        .unwrap_or_default()
+}
+
+/// Rozpoznaná reč v jazyku `j` („cs-orig“), všetky použiteľné formáty.
+fn rec_v_jazyku(auto_m: Option<&serde_json::Map<String, Value>>, j: &str) -> Vec<Moznost> {
+    auto_m
+        .into_iter()
+        .flat_map(|m| m.iter())
+        .filter(|(k, _)| k.strip_suffix("-orig").is_some_and(|z| zaklad(z) == j))
+        .map(|(_, z)| vsetky(z, Zdroj::Rozpoznane))
+        .find(|v| !v.is_empty())
+        .unwrap_or_default()
 }
 
 /// Adresa s prekladom YouTube do jazyka `j` (parameter `tlang`, ako v prehrávači).
@@ -131,56 +170,57 @@ pub fn s_prekladom(url: &str, j: &str) -> Option<String> {
 }
 
 /// Pôvodný jazyk videa (základný kód): pôvodná zvuková stopa, inak rozpoznaná reč „xx-orig“.
+/// Pri automatickom dabingu je „-orig“ stôp veľa (ar-orig, cs-orig…) – vtedy sa originál
+/// z nich nehádže (len keď je jediná).
 pub fn jazyk_originalu(info: &Value, zvuk_originalu: Option<&str>) -> Option<String> {
     zvuk_originalu
         .map(zaklad)
         .filter(|k| !k.is_empty())
         .or_else(|| {
-            info.get("automatic_captions")?
+            let mut orig = info
+                .get("automatic_captions")?
                 .as_object()?
                 .keys()
-                .find_map(|k| k.strip_suffix("-orig").map(zaklad))
+                .filter_map(|k| k.strip_suffix("-orig").map(zaklad));
+            let prvy = orig.next()?;
+            orig.all(|k| k == prvy).then_some(prvy)
         })
 }
 
-/// Možnosti pre jazyk `j`. `original` = jazyk videa (vtedy sa nič neprekladá).
-fn moznosti(info: &Value, j: &str, original: bool, auto: bool) -> Vec<Moznost> {
-    let mut out = vec![];
-    if let Some(a) = od_autora(info, j) {
+/// Možnosti pre jazyk `j`. `original` = jazyk videa (vtedy sa nič neprekladá), `orig` = kód
+/// pôvodného jazyka videa (ak je známy).
+fn moznosti(info: &Value, j: &str, original: bool, orig: Option<&str>, auto: bool) -> Vec<Moznost> {
+    let autor = od_autora(info, j);
+    if !autor.is_empty() {
         // titulky autora sú – preklad sa nepýta
-        return vec![a];
+        return autor;
     }
     if !auto {
-        return out;
+        return vec![];
     }
     let auto_m = info.get("automatic_captions").and_then(Value::as_object);
-    let rozpoznane = auto_m.and_then(|m| {
-        m.iter()
-            .find(|(k, _)| k.ends_with("-orig"))
-            .and_then(|(_, z)| format(z))
-    });
+    // rozpoznaná reč v tomto jazyku: pri origináli jeho reč (nikdy „prvé -orig“ – pri dabingu by
+    // to mohol byť cudzí jazyk), inak napr. český dabing – bez prekladu, preklad je záloha
+    let mut out = rec_v_jazyku(auto_m, j);
     if original {
-        if let Some((url, pripona)) = rozpoznane {
-            out.push(Moznost {
-                url,
-                pripona,
-                zdroj: Zdroj::Rozpoznane,
-            });
-        }
         return out;
     }
+    let ma_v_jazyku = !out.is_empty();
     // preklad titulkov autora: z pôvodného jazyka, inak z angličtiny, inak z prvých
     if let Some(m) = info.get("subtitles").and_then(Value::as_object) {
         let mut zdroje: Vec<(&String, &Value)> = m
             .iter()
             .filter(|(k, _)| !k.starts_with("live_chat"))
             .collect();
-        let orig = jazyk_originalu(info, None).unwrap_or_default();
+        let o = orig
+            .map(zaklad)
+            .or_else(|| jazyk_originalu(info, None))
+            .unwrap_or_default();
         zdroje.sort_by_key(|(k, _)| {
             let z = zaklad(k);
-            (z != orig, z != "en", (*k).clone())
+            (z != o, z != "en", (*k).clone())
         });
-        if let Some((url, pripona)) = zdroje.first().and_then(|(_, z)| format(z)) {
+        if let Some((url, pripona)) = zdroje.iter().find_map(|(_, z)| format(z)) {
             if let Some(u) = s_prekladom(&url, j) {
                 out.push(Moznost {
                     url: u,
@@ -190,11 +230,16 @@ fn moznosti(info: &Value, j: &str, original: bool, auto: bool) -> Vec<Moznost> {
             }
         }
     }
-    // preklad rozpoznanej reči: yt-dlp ho vypíše pod kódom jazyka; ak nie, odvodí sa z originálu
+    // preklad rozpoznanej reči: yt-dlp ho vypíše pod kódom jazyka; ak nie, odvodí sa z reči
+    // pôvodného jazyka (nie z reči v tom istom jazyku – YouTube by vrátil poškodené titulky)
     let vypisany = auto_m.and_then(|m| kluce_jazyka(m, j).into_iter().find_map(|k| format(&m[k])));
     let preklad = vypisany.or_else(|| {
-        let (url, p) = rozpoznane?;
-        Some((s_prekladom(&url, j)?, p))
+        if ma_v_jazyku {
+            return None;
+        }
+        let o = orig.map(zaklad).or_else(|| jazyk_originalu(info, None))?;
+        let m = rec_v_jazyku(auto_m, &o).into_iter().next()?;
+        Some((s_prekladom(&m.url, j)?, m.pripona))
     });
     if let Some((url, pripona)) = preklad {
         if !out.iter().any(|m| m.url == url) {
@@ -208,15 +253,46 @@ fn moznosti(info: &Value, j: &str, original: bool, auto: bool) -> Vec<Moznost> {
     out
 }
 
+/// Kľúč, pod ktorý [`super::ytdlp::info`] uloží varovanie yt-dlp o titulkoch, ktoré YouTube
+/// bez PO tokenu nedá (Kometa PO tokeny nepoužíva).
+pub const VAROVANIE_YTDLP: &str = "_kometa_titulky_varovanie";
+
+/// Prečo pre jazyk nie je odkiaľ titulky stiahnuť (YouTube ich nevypísal).
+fn bez_zdroja(info: &Value, original: bool, auto: bool) -> String {
+    let od_autora = !jazyky_autora(info).is_empty();
+    let automaticke = info
+        .get("automatic_captions")
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty());
+    let po_token = info.get(VAROVANIE_YTDLP).is_some();
+    if !auto {
+        return if od_autora {
+            "autor dal titulky len v iných jazykoch (automatické sú vypnuté)".into()
+        } else {
+            "autor titulky nedal (automatické sú vypnuté)".into()
+        };
+    }
+    if po_token {
+        "YouTube titulky bez PO tokenu nevypísal (Kometa PO tokeny nepoužíva)".into()
+    } else if !(od_autora || automaticke) {
+        "video nemá titulky (ani automatické)".into()
+    } else if original {
+        "video nemá titulky v pôvodnom jazyku".into()
+    } else {
+        "YouTube k videu preklad do tohto jazyka neponúka".into()
+    }
+}
+
 /// Titulky pre režim „Vybrané jazyky“: CZ, SK, EN (podľa `chcene`) a originál na konci.
-/// Jazyk originálu sa ako preklad nepýta – je raz, ako originál. Vráti (ciele, chýbajúce kódy).
+/// Jazyk originálu sa ako preklad nepýta – je raz, ako originál. Vráti (ciele, chýbajúce:
+/// kód a dôvod).
 pub fn vyber(
     info: &Value,
     chcene: &[String],
     s_originalom: bool,
     zvuk_originalu: Option<&str>,
     auto: bool,
-) -> (Vec<Ciel>, Vec<String>) {
+) -> (Vec<Ciel>, Vec<(String, String)>) {
     let orig = jazyk_originalu(info, zvuk_originalu);
     let mut ciele: Vec<(String, bool)> = ocisti(chcene)
         .into_iter()
@@ -232,9 +308,10 @@ pub fn vyber(
     }
     let (mut out, mut chyba) = (vec![], vec![]);
     for (j, o) in ciele {
-        let m = moznosti(info, &j, o, auto);
+        let m = moznosti(info, &j, o, orig.as_deref(), auto);
         if m.is_empty() {
-            chyba.push(j);
+            let d = bez_zdroja(info, o, auto);
+            chyba.push((j, d));
         } else {
             out.push(Ciel {
                 kod: j,
@@ -247,17 +324,69 @@ pub fn vyber(
 }
 
 /// Režim „K jazykom zvuku“: titulky k jazyku zvukovej stopy (len CZ, SK, EN a originál).
-pub fn k_zvuku(info: &Value, kod: &str, original: bool, auto: bool) -> Option<Ciel> {
+/// `None` = k tomuto jazyku sa titulky nevkladajú (napr. poľština), `Err` = dôvod, prečo chýbajú.
+/// `orig` = kód pôvodného jazyka videa (zvuková stopa „original“), ak je známy.
+pub fn k_zvuku(
+    info: &Value,
+    kod: &str,
+    original: bool,
+    orig: Option<&str>,
+    auto: bool,
+) -> Option<Result<Ciel, String>> {
     let j = zaklad(kod);
     if j.is_empty() || !(original || JAZYKY.contains(&j.as_str())) {
         return None;
     }
-    let m = moznosti(info, &j, original, auto);
-    (!m.is_empty()).then(|| Ciel {
-        kod: kod.to_string(),
-        original,
-        moznosti: m,
+    let m = moznosti(info, &j, original, orig, auto);
+    Some(if m.is_empty() {
+        Err(bez_zdroja(info, original, auto))
+    } else {
+        Ok(Ciel {
+            kod: kod.to_string(),
+            original,
+            moznosti: m,
+        })
     })
+}
+
+/// Chýbajúce titulky v poradí CZ, SK, EN, ostatné (originál) za nimi.
+pub fn zorad(chybajuce: &mut [(String, String)]) {
+    chybajuce.sort_by_key(|(k, _)| {
+        JAZYKY
+            .iter()
+            .position(|j| zaklad(k) == *j)
+            .unwrap_or(JAZYKY.len())
+    });
+}
+
+/// Zhrnutie chýbajúcich titulkov: „CS, SK – dôvod A; RU – dôvod B“ (rovnaké dôvody spolu,
+/// jazyky v poradí CZ, SK, EN, ostatné za nimi). Kódy sa píšu veľkými písmenami.
+pub fn zhrn(chybajuce: &[(String, String)]) -> String {
+    let mut chybajuce = chybajuce.to_vec();
+    zorad(&mut chybajuce);
+    let mut skupiny: Vec<(Vec<String>, &str)> = vec![];
+    for (k, d) in &chybajuce {
+        let k = k.to_uppercase();
+        match skupiny.iter_mut().find(|(_, x)| *x == d.as_str()) {
+            Some((kody, _)) => {
+                if !kody.contains(&k) {
+                    kody.push(k)
+                }
+            }
+            None => skupiny.push((vec![k], d.as_str())),
+        }
+    }
+    skupiny
+        .iter()
+        .map(|(kody, d)| {
+            if d.is_empty() {
+                kody.join(", ")
+            } else {
+                format!("{} – {d}", kody.join(", "))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Názov stopy titulkov, napr. „Čeština – automatický preklad YouTube“.
@@ -265,7 +394,8 @@ pub fn nazov_stopy(nazov_jazyka: &str, zdroj: Zdroj, original: bool) -> String {
     match (zdroj, original) {
         (Zdroj::Autor, true) => format!("{nazov_jazyka} – originál"),
         (Zdroj::Autor, false) => nazov_jazyka.to_string(),
-        (Zdroj::Rozpoznane, _) => format!("{nazov_jazyka} – automaticky rozpoznané (originál)"),
+        (Zdroj::Rozpoznane, true) => format!("{nazov_jazyka} – automaticky rozpoznané (originál)"),
+        (Zdroj::Rozpoznane, false) => format!("{nazov_jazyka} – automaticky rozpoznané"),
         (Zdroj::Preklad, _) => format!("{nazov_jazyka} – automatický preklad YouTube"),
     }
 }
@@ -333,20 +463,53 @@ fn je_youtube(url: &str) -> bool {
 }
 
 /// Výsledok jedného pokusu.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Pokus {
-    /// počet titulkov (0 = nič použiteľné)
+    /// počet uložených titulkov (vždy aspoň jeden)
     Ok(usize),
-    /// YouTube odmietol (429/403) – preklady pozastavené
-    Odmietnute,
+    /// YouTube preklad odmietol (stav HTTP) – preklady sa na chvíľu pozastavili
+    Odmietnute(u16),
+    /// preklady sú pozastavené po nedávnom odmietnutí – YouTube sa nič nepýtalo
+    Pozastavene,
+    /// titulky sa nepodarilo získať – dôvod pre človeka
     Chyba(String),
+}
+
+impl Pokus {
+    /// Dôvod neúspechu pre človeka (pri úspechu prázdny).
+    pub fn dovod(&self) -> String {
+        match self {
+            Pokus::Ok(_) => String::new(),
+            Pokus::Odmietnute(stav) => {
+                format!("YouTube automatický preklad odmietol (HTTP {stav})")
+            }
+            Pokus::Pozastavene => {
+                "YouTube automatický preklad nedávno odmietol – Kometa sa ho chvíľu nepýta".into()
+            }
+            Pokus::Chyba(e) => e.clone(),
+        }
+    }
+}
+
+/// Prečo z odpovede (HTTP 200) nie sú titulky: prázdna odpoveď, stránka namiesto titulkov…
+fn prazdna_odpoved(t: &str, presmerovane: Option<&str>) -> String {
+    let t = t.trim_start_matches('\u{feff}').trim();
+    if let Some(h) = presmerovane {
+        format!("YouTube presmeroval na {h} namiesto titulkov")
+    } else if t.is_empty() {
+        "YouTube poslal prázdnu odpoveď (HTTP 200 bez titulkov)".into()
+    } else if t.starts_with('<') && !t.starts_with("<?xml") && !t.starts_with("<transcript") {
+        "YouTube poslal stránku namiesto titulkov".into()
+    } else {
+        "titulky od YouTube sú prázdne alebo v neznámom formáte".into()
+    }
 }
 
 /// Stiahne titulky a uloží ich ako SRT. `nacitane` = kedy sa načítali údaje o videu.
 pub async fn stiahni(m: &Moznost, ciel: &Path, nacitane: Instant) -> Pokus {
     let preklad = m.zdroj == Zdroj::Preklad;
     if preklad && preklady_pozastavene() {
-        return Pokus::Odmietnute;
+        return Pokus::Pozastavene;
     }
     let yt = je_youtube(&m.url);
     let mut rad = RAD.lock().await;
@@ -368,7 +531,7 @@ pub async fn stiahni(m: &Moznost, ciel: &Path, nacitane: Instant) -> Pokus {
     *rad = Some(Instant::now());
     drop(rad);
     match r {
-        Ok(t) => {
+        Ok((t, presmerovane)) => {
             if preklad {
                 ODMIETNUTI.store(0, Ordering::Relaxed);
             }
@@ -378,36 +541,50 @@ pub async fn stiahni(m: &Moznost, ciel: &Path, nacitane: Instant) -> Pokus {
                 crate::media::srt::z_vtt(&t)
             };
             if titulky.is_empty() {
-                return Pokus::Ok(0);
+                return Pokus::Chyba(prazdna_odpoved(&t, presmerovane.as_deref()));
             }
             match tokio::fs::write(ciel, crate::media::srt::na_srt(&titulky)).await {
                 Ok(()) => Pokus::Ok(titulky.len()),
-                Err(e) => Pokus::Chyba(e.to_string()),
+                Err(e) => Pokus::Chyba(format!("titulky sa nepodarilo uložiť: {e}")),
             }
         }
-        Err((Some(stav @ (429 | 403)), retry)) => {
-            if preklad {
-                odmietnute(retry);
-                Pokus::Odmietnute
-            } else {
-                Pokus::Chyba(format!("YouTube odmietol (chyba {stav})"))
-            }
+        Err(Odpoved::Stav(stav @ (429 | 403), retry)) if preklad => {
+            odmietnute(retry);
+            Pokus::Odmietnute(stav)
         }
-        Err((Some(stav), _)) => Pokus::Chyba(format!("chyba {stav}")),
-        Err((None, _)) => Pokus::Chyba("bez odpovede".into()),
+        Err(Odpoved::Stav(stav, _)) => {
+            Pokus::Chyba(format!("YouTube titulky nevrátil (HTTP {stav})"))
+        }
+        Err(Odpoved::Siet(e)) => Pokus::Chyba(e),
     }
 }
 
-/// GET bez cookies; chyba = (stav HTTP, Retry-After v sekundách).
-async fn poziadavka(url: &str) -> Result<String, (Option<u16>, Option<u64>)> {
-    let k =
-        crate::klient::klient(&crate::klient::Nastavenia::default()).map_err(|_| (None, None))?;
+/// Neúspešná požiadavka: stav HTTP s Retry-After (sekundy), alebo chyba siete (dôvod).
+enum Odpoved {
+    Stav(u16, Option<u64>),
+    Siet(String),
+}
+
+fn chyba_siete(e: &reqwest::Error) -> Odpoved {
+    Odpoved::Siet(if e.is_timeout() {
+        "YouTube neodpovedal včas".into()
+    } else if e.is_connect() {
+        "spojenie s YouTube zlyhalo (internet?)".into()
+    } else {
+        format!("titulky sa nepodarilo stiahnuť ({e})")
+    })
+}
+
+/// GET bez cookies → (text, cudzia doména po presmerovaní).
+async fn poziadavka(url: &str) -> Result<(String, Option<String>), Odpoved> {
+    let k = crate::klient::klient(&crate::klient::Nastavenia::default())
+        .map_err(|e| Odpoved::Siet(e.to_string()))?;
     let r = k
         .get(url)
         .timeout(Duration::from_secs(30))
         .send()
         .await
-        .map_err(|_| (None, None))?;
+        .map_err(|e| chyba_siete(&e))?;
     let stav = r.status();
     if !stav.is_success() {
         let retry = r
@@ -415,9 +592,19 @@ async fn poziadavka(url: &str) -> Result<String, (Option<u16>, Option<u64>)> {
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|h| h.to_str().ok())
             .and_then(|h| h.trim().parse().ok());
-        return Err((Some(stav.as_u16()), retry));
+        return Err(Odpoved::Stav(stav.as_u16(), retry));
     }
-    r.text().await.map_err(|_| (None, None))
+    // presmerovanie mimo adresy titulkov (napr. súhlas s cookies) – na dôvod
+    let povodny = url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string));
+    let presmerovane = r
+        .url()
+        .host_str()
+        .filter(|h| Some(*h) != povodny.as_deref())
+        .map(str::to_string);
+    let t = r.text().await.map_err(|e| chyba_siete(&e))?;
+    Ok((t, presmerovane))
 }
 
 #[cfg(test)]
@@ -466,9 +653,11 @@ mod testy {
         assert!(c[1].moznosti[0].url.ends_with("fmt=json3&tlang=sk"));
         assert_eq!(c[3].moznosti[0].zdroj, Zdroj::Rozpoznane);
         assert!(!c[3].moznosti[0].url.contains("tlang"));
-        // bez automatických nič
+        // bez automatických nič – s dôvodom
         let (c, chyba) = vyber(&info, &chcene, true, None, false);
-        assert!(c.is_empty() && chyba == vec!["cs", "sk", "en", "ru"]);
+        let kody: Vec<&str> = chyba.iter().map(|x| x.0.as_str()).collect();
+        assert!(c.is_empty() && kody == vec!["cs", "sk", "en", "ru"]);
+        assert_eq!(chyba[0].1, "autor titulky nedal (automatické sú vypnuté)");
     }
 
     #[test]
@@ -486,8 +675,15 @@ mod testy {
             vec![("cs", false), ("sk", false), ("en", true)],
             "EN len raz – ako originál"
         );
-        assert_eq!(c[1].moznosti.len(), 1, "titulky autora – preklad sa nepýta");
-        assert_eq!(c[1].moznosti[0].zdroj, Zdroj::Autor);
+        // titulky autora – preklad sa nepýta; json3, záloha WebVTT
+        assert!(c[1].moznosti.iter().all(|m| m.zdroj == Zdroj::Autor));
+        assert_eq!(
+            c[1].moznosti
+                .iter()
+                .map(|m| m.pripona.as_str())
+                .collect::<Vec<_>>(),
+            vec!["json3", "vtt"]
+        );
         assert_eq!(c[2].moznosti[0].zdroj, Zdroj::Rozpoznane);
         // CZ: preklad titulkov autora (nemecké – nie pôvodné ani anglické, ale jediné okrem SK) a rozpoznanej reči
         assert_eq!(c[0].moznosti.len(), 2);
@@ -498,12 +694,131 @@ mod testy {
         // bez originálu a bez EN: originál sa nepridá
         let (c, _) = vyber(&info, &["cs".to_string()], false, Some("en"), true);
         assert_eq!(c.len(), 1);
-        // k jazyku zvuku: poľština sa nevkladá
-        assert!(k_zvuku(&info, "pl", false, true).is_none());
+        // k jazyku zvuku: poľština sa nevkladá (a nechýba)
+        assert!(k_zvuku(&info, "pl", false, Some("en"), true).is_none());
         assert!(
-            k_zvuku(&info, "de", true, true).is_some(),
+            k_zvuku(&info, "de", true, Some("de"), true).is_some_and(|x| x.is_ok()),
             "originál v hocijakom jazyku"
         );
+    }
+
+    #[test]
+    fn viac_zvukovych_stop_rozpoznana_rec_v_jazyku() {
+        // ruský originál s českým dabingom: YouTube rozpoznal reč RU aj CS
+        let info = json!({"automatic_captions": {
+            "cs-orig": f("https://www.youtube.com/api/timedtext?v=x&lang=cs"),
+            "ru-orig": f("https://www.youtube.com/api/timedtext?v=x&lang=ru"),
+            "sk": f("https://www.youtube.com/api/timedtext?v=x&lang=ru&tlang=sk"),
+        }});
+        let chcene: Vec<String> = JAZYKY.iter().map(|s| s.to_string()).collect();
+        let (c, chyba) = vyber(&info, &chcene, true, Some("ru"), true);
+        assert!(chyba.is_empty(), "{chyba:?}");
+        // CZ: rozpoznaná česká reč, nie preklad (a nie preklad českej reči do češtiny)
+        assert_eq!(c[0].kod, "cs");
+        assert!(c[0].moznosti.iter().all(|m| m.zdroj == Zdroj::Rozpoznane));
+        assert!(
+            c[0].moznosti[0].url.contains("lang=cs") && !c[0].moznosti[0].url.contains("tlang")
+        );
+        // originál RU: ruská rozpoznaná reč, aj keď „cs-orig“ je v abecede prvé
+        let ru = c.iter().find(|x| x.kod == "ru").unwrap();
+        assert!(ru.original && ru.moznosti[0].url.contains("lang=ru"));
+        assert_eq!(
+            nazov_stopy("Čeština", Zdroj::Rozpoznane, false),
+            "Čeština – automaticky rozpoznané"
+        );
+    }
+
+    #[test]
+    fn hls_nie_su_titulky_a_original_sa_nehada() {
+        // automatický dabing: veľa „-orig“; prvé položky sú manifesty HLS (.m3u8) označené „vtt“
+        let hls = json!([{"ext": "vtt", "protocol": "m3u8_native", "url": "https://manifest.googlevideo.com/x.m3u8"}]);
+        let info = json!({"automatic_captions": {
+            "ar-orig": f("https://www.youtube.com/api/timedtext?v=x&lang=ar"),
+            "cs": hls,
+            "ru-orig": f("https://www.youtube.com/api/timedtext?v=x&lang=ru"),
+        }});
+        assert_eq!(
+            jazyk_originalu(&info, None),
+            None,
+            "viac -orig: originál sa nehádže"
+        );
+        let (c, ch) = vyber(&info, &["cs".to_string()], true, None, true);
+        assert!(
+            c.is_empty(),
+            "HLS nie sú titulky a originál nie je známy: {c:?}"
+        );
+        assert_eq!(ch.len(), 1);
+        // so známym originálom (zvuk RU): preklad z ruskej reči, nie z arabskej
+        let (c, _) = vyber(&info, &["cs".to_string()], true, Some("ru"), true);
+        assert!(
+            c[0].moznosti[0].url.contains("lang=ru") && c[0].moznosti[0].url.contains("tlang=cs")
+        );
+        assert!(c[1].original && c[1].moznosti[0].url.contains("lang=ru"));
+    }
+
+    #[test]
+    fn dovody_chybajucich_titulkov() {
+        let chcene: Vec<String> = JAZYKY.iter().map(|s| s.to_string()).collect();
+        // video bez titulkov
+        let (c, ch) = vyber(&json!({}), &chcene, true, Some("ru"), true);
+        assert!(c.is_empty());
+        assert_eq!(
+            zhrn(&ch),
+            "CS, SK, EN, RU – video nemá titulky (ani automatické)"
+        );
+        // yt-dlp varoval, že titulky bez PO tokenu YouTube nedá
+        let info = json!({ VAROVANIE_YTDLP: "There are missing subtitles languages because a PO token was not provided." });
+        let (_, ch) = vyber(&info, &chcene, false, Some("ru"), true);
+        assert_eq!(
+            zhrn(&ch),
+            "CS, SK, EN – YouTube titulky bez PO tokenu nevypísal (Kometa PO tokeny nepoužíva)"
+        );
+        // len titulky autora v nemčine: originál chýba
+        let info =
+            json!({"subtitles": {"de": f("https://www.youtube.com/api/timedtext?v=x&lang=de")}});
+        let (c, ch) = vyber(&info, &["cs".to_string()], true, Some("ru"), true);
+        assert_eq!(c.len(), 1, "CZ = preklad titulkov autora");
+        assert_eq!(zhrn(&ch), "RU – video nemá titulky v pôvodnom jazyku");
+        // k jazyku zvuku: dôvod
+        assert_eq!(
+            k_zvuku(&json!({}), "cs", false, None, false),
+            Some(Err("autor titulky nedal (automatické sú vypnuté)".into()))
+        );
+        // zhrnutie: rovnaké dôvody spolu
+        let z = zhrn(&[
+            ("cs".into(), "A".into()),
+            ("sk".into(), "B".into()),
+            ("en".into(), "A".into()),
+        ]);
+        assert_eq!(z, "CS, EN – A; SK – B");
+    }
+
+    #[test]
+    fn dovod_prazdnej_odpovede() {
+        assert_eq!(
+            prazdna_odpoved("", None),
+            "YouTube poslal prázdnu odpoveď (HTTP 200 bez titulkov)"
+        );
+        assert_eq!(
+            prazdna_odpoved("<!DOCTYPE html><html>", None),
+            "YouTube poslal stránku namiesto titulkov"
+        );
+        assert_eq!(
+            prazdna_odpoved("<html>", Some("consent.youtube.com")),
+            "YouTube presmeroval na consent.youtube.com namiesto titulkov"
+        );
+        assert_eq!(
+            prazdna_odpoved("{\"events\": []}", None),
+            "titulky od YouTube sú prázdne alebo v neznámom formáte"
+        );
+        assert_eq!(
+            Pokus::Chyba("x".into()).dovod(),
+            "x",
+            "dôvod chyby sa nemení"
+        );
+        assert!(Pokus::Odmietnute(429)
+            .dovod()
+            .starts_with("YouTube automatický preklad odmietol (HTTP 429)"));
     }
 
     #[test]

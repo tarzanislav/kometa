@@ -151,6 +151,9 @@ pub struct Polozka {
     /// jazykové stopy: titulky, ktoré sa nepodarilo vložiť (napr. „CS, SK“)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub titulky_chybaju: String,
+    /// prečo titulky chýbajú (napr. „CS, SK – YouTube odmietol preklad (HTTP 429)…“)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub titulky_dovod: String,
 }
 
 impl Polozka {
@@ -428,6 +431,7 @@ impl Fronta {
                 nazvy: n.nazvy,
                 predpona: n.predpona,
                 titulky_chybaju: String::new(),
+                titulky_dovod: String::new(),
             });
             pridane.push(id);
         }
