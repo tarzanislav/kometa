@@ -101,27 +101,38 @@ async fn pracovnik(v: Arc<Vnutro>) {
             let mut f = v.fronta.lock().unwrap();
             f.uprav(&id, |x| {
                 x.krok.clear();
-                if let Ok((chybaju, _)) = &r {
-                    x.titulky_chybaju = chybaju.clone();
+                match &r {
+                    Ok(d) => {
+                        x.titulky_chybaju = d.chybaju.clone();
+                        x.titulky_dovod = d.dovod.clone();
+                    }
+                    // titulky ostali, ako boli – dôvod je chyba doplnenia
+                    Err(e) => {
+                        x.titulky_dovod = format!(
+                            "doplnenie zlyhalo: {}",
+                            e.to_string().lines().next().unwrap_or("")
+                        )
+                    }
                 }
             });
             f.uloz(true);
         }
         match r {
-            Ok((chybaju, pridane)) => {
-                if chybaju.is_empty() {
+            Ok(d) => {
+                if d.chybaju.is_empty() {
                     uspech += 1;
                 }
-                v.zapis(match (pridane.is_empty(), chybaju.is_empty()) {
-                    (false, true) => format!("💬 {nazov} – doplnené titulky: {}", pridane.join(", ")),
+                let pridane = d.pridane.join(", ");
+                v.zapis(match (d.pridane.is_empty(), d.chybaju.is_empty()) {
+                    (false, true) => format!("💬 {nazov} – doplnené titulky: {pridane}"),
                     (false, false) => format!(
-                        "💬 {nazov} – doplnené titulky: {}, stále chýbajú: {chybaju}",
-                        pridane.join(", ")
+                        "💬 {nazov} – doplnené titulky: {pridane}; stále chýbajú {}",
+                        d.dovod
                     ),
                     (true, true) => format!("💬 {nazov} – titulky sú úplné"),
-                    (true, false) => format!(
-                        "ℹ {nazov} – titulky {chybaju} sa nepodarilo doplniť (YouTube ich teraz nedáva)"
-                    ),
+                    (true, false) => {
+                        format!("ℹ {nazov} – titulky sa nepodarilo doplniť: {}", d.dovod)
+                    }
                 });
             }
             Err(e) => v.zapis(format!(
@@ -174,8 +185,18 @@ pub fn dvojpismenovy(kod: &str) -> String {
         .unwrap_or(k)
 }
 
-/// Doplní titulky jednej položke. Vráti (stále chýbajúce, napr. „SK“; pridané kódy).
-async fn jedna(v: &Arc<Vnutro>, id: &str) -> Vysledok<(String, Vec<String>)> {
+/// Výsledok doplnenia jednej položky.
+struct Doplnene {
+    /// stále chýbajúce, napr. „SK, EN“
+    chybaju: String,
+    /// prečo chýbajú, napr. „SK, EN – YouTube odmietol preklad (HTTP 429)…“
+    dovod: String,
+    /// pridané kódy (veľkými písmenami)
+    pridane: Vec<String>,
+}
+
+/// Doplní titulky jednej položke.
+async fn jedna(v: &Arc<Vnutro>, id: &str) -> Vysledok<Doplnene> {
     let p = v
         .fronta
         .lock()
@@ -219,8 +240,9 @@ async fn jedna(v: &Arc<Vnutro>, id: &str) -> Vysledok<(String, Vec<String>)> {
         .filter(|s| s.druh() == Druh::Titulky)
         .map(jazyk_stopy)
         .collect();
-    // čo do súboru patrí podľa volieb položky
-    let ciele: Vec<titulky::Ciel> = if o.titulky == "vybrane" {
+    // čo do súboru patrí podľa volieb položky; bez zdroja: (kód, dôvod)
+    let (ciele, bez_zdroja): (Vec<titulky::Ciel>, Vec<(String, String)>) = if o.titulky == "vybrane"
+    {
         titulky::vyber(
             &info,
             &o.titulky_jazyky,
@@ -228,7 +250,6 @@ async fn jedna(v: &Arc<Vnutro>, id: &str) -> Vysledok<(String, Vec<String>)> {
             orig_kod.as_deref(),
             o.titulky_auto,
         )
-        .0
     } else {
         let mut zvuky: Vec<String> = vec![];
         for s in povodne.iter().filter(|s| s.druh() == Druh::Zvuk) {
@@ -237,22 +258,28 @@ async fn jedna(v: &Arc<Vnutro>, id: &str) -> Vysledok<(String, Vec<String>)> {
                 zvuky.push(j);
             }
         }
-        zvuky
-            .iter()
-            .filter_map(|j| titulky::k_zvuku(&info, j, orig.as_deref() == Some(j), o.titulky_auto))
-            .collect()
-    };
-    // jazyky, ktoré sa mali vložiť (aj bez dostupného zdroja) – na zistenie, čo ešte chýba
-    let mut chcene: Vec<String> = if o.titulky == "vybrane" {
-        titulky::ocisti(&o.titulky_jazyky)
-    } else {
-        ciele.iter().map(|c| dvojpismenovy(&c.kod)).collect()
-    };
-    if let (true, Some(j)) = (o.titulky == "vybrane" && o.titulky_original, &orig) {
-        if !chcene.contains(j) {
-            chcene.push(j.clone());
+        let (mut c, mut ch) = (vec![], vec![]);
+        for j in &zvuky {
+            match titulky::k_zvuku(
+                &info,
+                j,
+                orig.as_deref() == Some(j),
+                orig.as_deref(),
+                o.titulky_auto,
+            ) {
+                Some(Ok(x)) => c.push(x),
+                Some(Err(d)) => ch.push((j.clone(), d)),
+                None => {}
+            }
         }
-    }
+        (c, ch)
+    };
+    // dôvody chýbajúcich (kód dvojpísmenovo, dôvod)
+    let mut dovody: Vec<(String, String)> = bez_zdroja
+        .into_iter()
+        .map(|(k, d)| (dvojpismenovy(&k), d))
+        .filter(|(k, _)| !mame.contains(k))
+        .collect();
     let ciele: Vec<titulky::Ciel> = ciele
         .into_iter()
         .filter(|c| !mame.contains(&dvojpismenovy(&c.kod)))
@@ -266,25 +293,39 @@ async fn jedna(v: &Arc<Vnutro>, id: &str) -> Vysledok<(String, Vec<String>)> {
         let mut nove: Vec<(String, PathBuf, titulky::Zdroj, bool)> = vec![];
         for (i, c) in ciele.iter().enumerate() {
             let subor = tmp.join(format!("t{:02}_{}.srt", i + 1, bezpecny_nazov(&c.kod, 20)));
+            let mut posledny: Option<Pokus> = None;
             for m in &c.moznosti {
                 match titulky::stiahni(m, &subor, nacitane).await {
-                    Pokus::Ok(n) if n > 0 => {
+                    Pokus::Ok(_) => {
                         nove.push((dvojpismenovy(&c.kod), subor.clone(), m.zdroj, c.original));
+                        posledny = None;
                         break;
                     }
-                    Pokus::Ok(_) | Pokus::Chyba(_) => {}
-                    Pokus::Odmietnute => break,
+                    p @ (Pokus::Odmietnute(_) | Pokus::Pozastavene) => {
+                        posledny = Some(p);
+                        break;
+                    }
+                    p => posledny = Some(p),
                 }
             }
+            if let Some(p) = posledny {
+                dovody.push((dvojpismenovy(&c.kod), p.dovod()));
+            }
         }
-        let chybaju: Vec<String> = chcene
-            .iter()
-            .filter(|j| !mame.contains(j) && !nove.iter().any(|n| &n.0 == *j))
-            .map(|j| j.to_uppercase())
-            .collect();
-        let pridane: Vec<String> = nove.iter().map(|n| n.0.to_uppercase()).collect();
+        titulky::zorad(&mut dovody);
+        let mut chybaju: Vec<String> = vec![];
+        for (k, _) in &dovody {
+            if !chybaju.contains(&k.to_uppercase()) {
+                chybaju.push(k.to_uppercase());
+            }
+        }
+        let vysledok = Doplnene {
+            chybaju: chybaju.join(", "),
+            dovod: titulky::zhrn(&dovody),
+            pridane: nove.iter().map(|n| n.0.to_uppercase()).collect(),
+        };
         if nove.is_empty() {
-            return Ok((chybaju.join(", "), pridane));
+            return Ok(vysledok);
         }
         prebal(v, &p.nazov, &info, &cesta, &povodne, &nove, orig.as_deref()).await?;
         if o.titulky_srt {
@@ -299,7 +340,7 @@ async fn jedna(v: &Arc<Vnutro>, id: &str) -> Vysledok<(String, Vec<String>)> {
                 }
             }
         }
-        Ok((chybaju.join(", "), pridane))
+        Ok(vysledok)
     }
     .await;
     let _ = tokio::fs::remove_dir_all(&tmp).await;
