@@ -46,6 +46,11 @@
     return a.kontrola ? `Máš najnovšiu verziu ${a.verzia}.` : `Verzia ${a.verzia}.`
   })
 
+  // zoznam licencií k tejto verzii (značka vydania), pri vývojovej verzii z hlavnej vetvy
+  const licencieOdkaz = $derived(
+    `https://github.com/tarzanislav/kometa/blob/${/^\d+\.\d+\.\d+$/.test(app.init?.verzia ?? '') ? `v${app.init?.verzia}` : 'main'}/THIRD-PARTY-LICENSES.md`,
+  )
+
   async function skontrolovat() {
     await skus<StavAktualizacie>('aktualizacia_skontroluj')
   }
@@ -276,10 +281,18 @@
   {#if jadroRust}
     <section class="plocha blok" aria-labelledby="h-pomocnici">
       <h2 id="h-pomocnici">Pomocníci</h2>
+      <p class="male tlmene">
+        Kometa stiahne pomocníkov yt-dlp (GPLv3+) a Deno (MIT) z ich oficiálnych vydaní. Sú to samostatné programy,
+        nie súčasť Komety, a majú vlastné licencie.
+      </p>
       <div class="pomocnik">
         <div>
           <p class="pomocnik-nazov">yt-dlp</p>
           <p class="male tlmene">YouTube, Instagram, TikTok, Facebook, playlisty a stovky ďalších stránok. Kometa ho doinštaluje a aktualizuje sama{nastroje?.ytdlp_verzia ? ` (verzia ${nastroje.ytdlp_verzia})` : ''}.</p>
+          <p class="male tlmene licencia">
+            Licencia: oficiálny program GPLv3+ (vlastný kód Unlicense) ·
+            <a href="https://github.com/yt-dlp/yt-dlp" target="_blank" rel="noreferrer">zdrojový kód</a>
+          </p>
           {#if nastroje?.instaluje && nastroje.co === 'yt-dlp'}
             <div class="lista" role="progressbar" aria-label="Sťahovanie yt-dlp" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round((nastroje.podiel ?? 0) * 100)}>
               <span style:width="{Math.round((nastroje.podiel ?? 0) * 100)}%"></span>
@@ -300,6 +313,9 @@
         <div>
           <p class="pomocnik-nazov">Deno</p>
           <p class="male tlmene">JavaScript, ktorý yt-dlp potrebuje na YouTube. Kometa ho doinštaluje a aktualizuje sama.</p>
+          <p class="male tlmene licencia">
+            Licencia: MIT · <a href="https://github.com/denoland/deno" target="_blank" rel="noreferrer">zdrojový kód</a>
+          </p>
           {#if nastroje?.instaluje && nastroje.co === 'Deno'}
             <div class="lista" role="progressbar" aria-label="Sťahovanie Deno" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round((nastroje.podiel ?? 0) * 100)}>
               <span style:width="{Math.round((nastroje.podiel ?? 0) * 100)}%"></span>
@@ -320,6 +336,10 @@
         <div>
           <p class="pomocnik-nazov">FFmpeg</p>
           <p class="male tlmene">Kometa sťahuje a spája obraz, zvuk aj titulky sama – aj zvuk Opus. FFmpeg treba už len na prevod do MP3 a na prevod Opus do AAC pri jazykových stopách.</p>
+          <p class="male tlmene licencia">
+            Licencia: GPL-3.0-or-later (zostavenie BtbN/FFmpeg-Builds) ·
+            <a href="https://ffmpeg.org/download.html" target="_blank" rel="noreferrer">zdrojový kód</a>
+          </p>
           {#if nastroje?.instaluje && instalujeFfmpeg}
             <div class="lista" role="progressbar" aria-label="Sťahovanie FFmpeg" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round((nastroje.podiel ?? 0) * 100)}>
               <span style:width="{Math.round((nastroje.podiel ?? 0) * 100)}%"></span>
@@ -365,6 +385,10 @@
     <p class="male tlmene">
       Kometa {app.init?.verzia} – otvorený zdrojový kód pod licenciou MIT.
       <a href="https://github.com/tarzanislav/kometa" target="_blank" rel="noreferrer">github.com/tarzanislav/kometa</a>
+    </p>
+    <p class="male tlmene">
+      Obsahuje aj cudzie súčasti s vlastnými licenciami (napr. UnRAR – len na rozbaľovanie, písma pod SIL OFL).
+      <a href={licencieOdkaz} target="_blank" rel="noreferrer">Licencie cudzích súčastí</a>
     </p>
   </section>
 </div>

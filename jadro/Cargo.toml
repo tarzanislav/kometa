@@ -6,6 +6,7 @@ description = "Kometa – vlastné jadro na sťahovanie: HTTP po úsekoch s pokr
 license = "MIT"
 repository = "https://github.com/tarzanislav/kometa"
 rust-version = "1.89"
+publish = false
 
 [lib]
 name = "kometa_jadro"

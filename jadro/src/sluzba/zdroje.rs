@@ -304,7 +304,7 @@ mod testy {
 
     #[test]
     fn zdroje_a_kolekcie() {
-        assert_eq!(nazov_zdroja("https://youtu.be/dQw4w9WgXcQ"), "YouTube");
+        assert_eq!(nazov_zdroja("https://youtu.be/skuska00001"), "YouTube");
         assert_eq!(
             nazov_zdroja("https://m.facebook.com/watch/?v=1"),
             "Facebook"
@@ -316,7 +316,7 @@ mod testy {
         assert!(je_kolekcia("https://www.youtube.com/@ucitel"));
         assert!(je_kolekcia("https://www.youtube.com/@ucitel/shorts"));
         assert!(!je_kolekcia(
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123"
+            "https://www.youtube.com/watch?v=skuska00001&list=PL123"
         ));
         assert!(je_kolekcia("https://vimeo.com/showcase/123456"));
         assert!(!je_kolekcia("https://vimeo.com/123456"));
@@ -333,12 +333,12 @@ mod testy {
     #[test]
     fn youtube_id_a_odkazy() {
         assert_eq!(
-            id_youtube("https://www.youtube.com/watch?feature=x&v=dQw4w9WgXcQ").as_deref(),
-            Some("dQw4w9WgXcQ")
+            id_youtube("https://www.youtube.com/watch?feature=x&v=skuska00001").as_deref(),
+            Some("skuska00001")
         );
         assert_eq!(
-            id_youtube("https://youtube.com/shorts/dQw4w9WgXcQ?si=1").as_deref(),
-            Some("dQw4w9WgXcQ")
+            id_youtube("https://youtube.com/shorts/skuska00001?si=1").as_deref(),
+            Some("skuska00001")
         );
         assert_eq!(id_youtube("https://vimeo.com/1"), None);
         let t = "pozri (https://a.sk/x.mp4), a tiež https://b.cz/y; a znova https://a.sk/x.mp4.";

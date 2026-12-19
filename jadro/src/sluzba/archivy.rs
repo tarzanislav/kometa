@@ -1133,8 +1133,8 @@ mod testy {
         assert!(!je_docasny(Path::new("/x/Film.rozbaluje (x)")));
         assert!(!je_docasny(Path::new("/x/Film.rozbaluje.mkv")));
         assert_eq!(
-            docasny_pri(Path::new("/x/strk7aPt.part1.rar")),
-            Some(PathBuf::from("/x/strk7aPt.rozbaluje"))
+            docasny_pri(Path::new("/x/zaloHa77.part1.rar")),
+            Some(PathBuf::from("/x/zaloHa77.rozbaluje"))
         );
         let d = docasny("uprac");
         let zly = d.join("Moje fotky");

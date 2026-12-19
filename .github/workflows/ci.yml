@@ -48,6 +48,18 @@ jobs:
       - name: Kontrola kódu skúšok
         run: python -m pip install -q pyflakes && python -m pyflakes tests
 
+  licencie:
+    name: Licencie knižníc (licencie/rust-crates.html zodpovedá Cargo.lock)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: cargo-about (pevná verzia)
+        run: cargo install cargo-about --locked --version 0.9.3 --features cli
+      - name: Kontrola zoznamu licencií
+        run: tools/licencie.sh --kontrola
+
   jadro:
     name: Jadro v Ruste (${{ matrix.os }})
     strategy:

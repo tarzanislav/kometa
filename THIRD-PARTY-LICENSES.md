@@ -1,0 +1,83 @@
+# Licencie cudzích súčastí (Third-party licenses)
+
+**Kód Komety je pod licenciou [MIT](LICENSE).** Inštalačné balíky a program `kometa` obsahujú aj
+cudzie súčasti s inými licenciami. Plné znenia licencií sú v priečinku [`licencie/`](licencie),
+ktorý je pribalený aj v inštalátoroch (priečinok `licencie` v nainštalovanej Komete, v macOS
+`Kometa.app/Contents/Resources/licencie`). Program `kometa` ich vypíše príkazom `kometa licencie`.
+
+*Kometa's own code is MIT-licensed. Release packages also contain third-party components under
+their own licenses, listed below; full texts are in [`licencie/`](licencie).*
+
+## Zabudované v programe
+
+| súčasť | autor | licencia | plné znenie |
+|---|---|---|---|
+| **UnRAR 7.21** (beta 1) – knižnica na rozbaľovanie RAR, cez balík [unrar-ng-sys](https://crates.io/crates/unrar-ng-sys) 0.7.7 | © Alexander Roshal (RARLAB) | **licencia UnRAR – nie je open-source:** voľne použiteľná a šíriteľná, ale len na rozbaľovanie; nesmie sa použiť na vývoj archivátora kompatibilného s RAR ani na obnovu kompresného algoritmu RAR | [`licencie/UnRAR.txt`](licencie/UnRAR.txt) |
+| [unrar](https://github.com/muja/unrar.rs) 0.5.8 – obal v Ruste, upravená kópia v [`vendor/unrar`](vendor/unrar) (zmeny v [ZMENY.md](vendor/unrar/ZMENY.md)) | Danyel Bayraktar, vjoki | MIT alebo Apache-2.0 | [`vendor/unrar/LICENSE-MIT`](vendor/unrar/LICENSE-MIT), [`LICENSE-APACHE`](vendor/unrar/LICENSE-APACHE) |
+
+Zdrojový kód UnRAR Kometa nemení (prichádza nezmenený v balíku unrar-ng-sys). Z licencie UnRAR,
+bod 2: *„UnRAR source code may be used in any software to handle RAR archives without limitations
+free of charge, but cannot be used to develop RAR (WinRAR) compatible archiver and to re-create
+RAR compression algorithm, which is proprietary. Distribution of modified UnRAR source code in
+separate form or as a part of other software is permitted, provided that full text of this
+paragraph, starting from "UnRAR source code" words, is included in license, or in documentation
+if license is not available, and in source code comments of resulting package."*
+
+### Knižnice v Ruste
+
+Jadro a aplikácia používajú knižnice z [crates.io](https://crates.io) – napr. tokio, reqwest,
+rustls, serde, clap, zip, sevenz-rust2, lzma-rust2, lofty, cd-da-reader, trash, keyring a
+[Tauri](https://tauri.app) 2. Ich licencie: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC,
+Zlib, Unicode-3.0, BSL-1.0, CC0-1.0 a ďalšie uvedené nižšie. **Úplný zoznam knižníc s textami
+licencií: [`licencie/rust-crates.html`](licencie/rust-crates.html)** (generuje
+[`tools/licencie.sh`](tools/licencie.sh) z `Cargo.lock`).
+
+Osobitne:
+
+| knižnica | licencia | poznámka |
+|---|---|---|
+| cssparser, cssparser-macros, selectors, dtoa-short, option-ext | MPL-2.0 | nezmenené; zdrojový kód je na crates.io (napr. <https://crates.io/crates/cssparser>) |
+| ring | Apache-2.0 a ISC | kryptografia pre TLS |
+| webpki-roots | CDLA-Permissive-2.0 | zoznam koreňových certifikátov |
+| libbz2-rs-sys | bzip2-1.0.6 | rozbaľovanie bzip2 |
+| brotli | BSD-3-Clause a MIT | |
+| encoding_rs | (Apache-2.0 alebo MIT) a BSD-3-Clause | |
+| ICU4X (icu_*) | Unicode-3.0 | |
+
+### Rozhranie
+
+| súčasť | licencia | plné znenie |
+|---|---|---|
+| [Svelte](https://svelte.dev) 5 | MIT | preložené do `jadro/webui` |
+| písmo [Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next) (© 2020–2024 The Atkinson Hyperlegible Next Project Authors) | SIL OFL 1.1 | [`licencie/OFL-AtkinsonHyperlegibleNext.txt`](licencie/OFL-AtkinsonHyperlegibleNext.txt) |
+| písmo [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) (© 2022 The Bricolage Grotesque Project Authors) | SIL OFL 1.1 | [`licencie/OFL-BricolageGrotesque.txt`](licencie/OFL-BricolageGrotesque.txt) |
+
+Linux AppImage obsahuje aj systémové knižnice (WebKitGTK, GTK 3, GLib, libsoup a ďalšie –
+prevažne LGPL), nezmenené, tak ako ich dodáva Ubuntu; zdrojový kód je v balíkoch Ubuntu
+(<https://packages.ubuntu.com>).
+
+## Samostatné programy, ktoré si Kometa stiahne (nie sú jej súčasťou)
+
+Tieto programy nie sú v repozitári ani v inštalátoroch. Kometa ich na požiadanie (yt-dlp a Deno aj
+sama po prvom spustení) stiahne z ich oficiálnych vydaní do `~/.kometa/nastroje`, overí súčtom
+SHA-256 a spúšťa ako samostatné programy.
+
+| program | odkiaľ | licencia |
+|---|---|---|
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | oficiálne vydania `github.com/yt-dlp/yt-dlp/releases` (`yt-dlp.exe`, `yt-dlp_macos`, `yt-dlp_linux`) | vlastný kód Unlicense; oficiálne spustiteľné súbory ako celok **GPLv3+** (pozri `THIRD_PARTY_LICENSES.txt` v yt-dlp) |
+| [Deno](https://deno.com) | oficiálne vydania `github.com/denoland/deno/releases` | MIT |
+| [FFmpeg](https://ffmpeg.org) | zostavenia [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) („gpl“, Windows a Linux); v macOS cez Homebrew | **GPL-3.0-or-later**; zdrojový kód na <https://ffmpeg.org> a v BtbN/FFmpeg-Builds |
+
+## Systémové nástroje a služby
+
+- **Nepribalené systémové nástroje:** cdrskin / libburn (GPL, Linux – napaľovanie), `drutil`
+  (macOS), IMAPI2 a WebView2 (Windows), WebKit (macOS). Kometa ich len spúšťa alebo používa.
+- **[MusicBrainz](https://musicbrainz.org)** (údaje o hudobných CD): základné údaje sú CC0. Kometa
+  sa predstaví menom (User-Agent) a pýta sa najviac raz za sekundu.
+- **[Cover Art Archive](https://coverartarchive.org)** (obaly CD): obrázky patria ich vlastníkom;
+  Kometa ich ukladá len k CD používateľa.
+
+## Nová súčasť
+
+Každú novú cudziu súčasť (knižnicu, písmo, model, pomocníka) treba zapísať sem; pri knižnici
+v Ruste stačí spustiť `tools/licencie.sh`. Pravidlá sú v [docs/pravidla.md](docs/pravidla.md).

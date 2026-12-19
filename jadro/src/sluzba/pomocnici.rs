@@ -65,9 +65,16 @@ pub async fn instaluj(v: &Arc<Vnutro>, co: &'static str) -> bool {
     if co == "Deno" {
         super::ytdlp::nastav_deno(v.nastroje.deno());
     }
+    if co == "FFmpeg" {
+        crate::spajanie::nastav_ffmpeg(v.nastroje.ffmpeg());
+    }
     v.zapis(text);
     ok
 }
+
+/// Veta pri prvom sťahovaní pomocníkov: nie sú súčasťou Komety a majú vlastné licencie.
+pub const PRVE_STIAHNUTIE: &str =
+    "Kometa stiahne pomocníkov yt-dlp (GPLv3+) a Deno (MIT) z ich oficiálnych vydaní.";
 
 /// Hlavná verzia (číslo pred prvou bodkou).
 fn hlavna(v: &str) -> &str {
@@ -80,6 +87,12 @@ pub async fn udrzuj(v: &Arc<Vnutro>) {
     let Ok(k) = crate::klient::klient(&crate::klient::Nastavenia::default()) else {
         return;
     };
+    // pri prvom sťahovaní pomocníkov jedna veta o tom, čo a odkiaľ sa sťahuje (aj s licenciou)
+    let chyba_ytdlp = std::env::var_os("KOMETA_YTDLP").is_none() && !v.nastroje.ma_vlastny_ytdlp();
+    let chyba_deno = std::env::var_os("KOMETA_DENO").is_none() && !v.nastroje.ma_vlastne_deno();
+    if chyba_ytdlp || chyba_deno {
+        v.zapis(PRVE_STIAHNUTIE);
+    }
     // yt-dlp: vlastná kópia a vždy posledná verzia
     if std::env::var_os("KOMETA_YTDLP").is_none() {
         if !v.nastroje.ma_vlastny_ytdlp() {
@@ -114,6 +127,8 @@ pub async fn udrzuj(v: &Arc<Vnutro>) {
 /// `KOMETA_POMOCNICI=nie` ju vypne (skúšky), `KOMETA_POMOCNICI=hned` spustí prvé kolo hneď.
 pub fn spusti(v: &Arc<Vnutro>) {
     super::ytdlp::nastav_deno(v.nastroje.deno());
+    // záložné spájanie (spajanie.rs) nájde aj FFmpeg doinštalovaný Kometou
+    crate::spajanie::nastav_ffmpeg(v.nastroje.ffmpeg());
     let rezim = std::env::var("KOMETA_POMOCNICI").unwrap_or_default();
     if rezim == "nie" {
         return;

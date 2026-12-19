@@ -1,7 +1,7 @@
 //! Vimeo: nastavenia prehrávača (`playerConfig`) → stream HLS alebo súbor MP4.
 //!
 //! Postup ako pri prehrávaní v prehliadači: stránka prehrávača `player.vimeo.com/video/ID`
-//! (pri neverejnom videu s kľúčom `?h=`), pri obmedzení na doménu s Refererom stránky, kde je
+//! (pri videu s kľúčom v odkaze `?h=`), pri vloženom videu s adresou stránky (Referer), kde je
 //! video vložené. Ak stránka nastavenia nemá, skúsi sa `…/video/ID/config`. Šifrované video
 //! (DRM) jadro nesťahuje.
 
@@ -234,7 +234,7 @@ fn chyba_pristupu(kod: u16, telo: &str, referer: Option<&str>) -> Chyba {
     }
     if t.contains("privacy") || t.contains("cannot be played here") || kod == 403 {
         return Chyba::Ine(match referer {
-            None => "Vimeo dovoľuje toto video prehrať len na stránke, kde je vložené. Zadaj adresu tej stránky (--referer) alebo stiahni rovno celú stránku – skener Referer doplní sám.".into(),
+            None => "Toto video sa dá prehrať len na stránke, kde je vložené – vlož odkaz na tú stránku (alebo ju zadaj cez --referer).".into(),
             Some(r) => format!("Vimeo nedovolilo prehrať video ani so stránkou {r} – video môže byť súkromné alebo viazané na prihlásenie."),
         });
     }
@@ -265,7 +265,7 @@ pub async fn zisti(k: &Client, adresa: &str, referer: Option<&str>) -> Vysledok<
                 return Err(chyba_pristupu(401, &telo, referer));
             }
         }
-        // neexistuje, súkromné alebo obmedzené na doménu – iná adresa na tom nič nezmení
+        // neexistuje, súkromné alebo len na stránke, kde je vložené – iná adresa nič nezmení
         401 | 403 | 404 => return Err(chyba_pristupu(kod, &telo, referer)),
         _ => {}
     }
@@ -295,7 +295,7 @@ mod testy {
         "fastly_skyfire":{"url":"https://skyfire.vimeocdn.com/y/playlist.m3u8","avc_url":"https://skyfire.vimeocdn.com/y/avc.m3u8"}}},
         "progressive":[{"url":"https://v.sk/360.mp4","quality":"360p"},{"url":"https://v.sk/1080.mp4","height":1080}]},
         "text_tracks":[{"lang":"sk","label":"Slovenčina","url":"/texttrack/1.vtt?token=a"}]},
-        "video":{"id":76979871,"title":"Sunrise &amp; mountains","duration":62.5,"owner":{"name":"Autor"}}}"#;
+        "video":{"id":123456789,"title":"Sunrise &amp; mountains","duration":62.5,"owner":{"name":"Autor"}}}"#;
 
     #[test]
     fn nastavenia_prehravaca() {
@@ -303,7 +303,7 @@ mod testy {
             "<html><script>window.playerConfig = {NASTAVENIA}; var x = {{}};</script></html>"
         );
         let v = nastavenia_zo_stranky(&stranka).unwrap();
-        let r = rozober(&v, "76979871").unwrap();
+        let r = rozober(&v, "123456789").unwrap();
         assert_eq!(r.nazov, "Sunrise & mountains");
         assert_eq!(r.autor, "Autor");
         assert_eq!(r.trvanie, 62.5);
@@ -339,15 +339,15 @@ mod testy {
     #[test]
     fn adresy() {
         assert_eq!(
-            id_a_kluc("https://vimeo.com/76979871/8272103f6e"),
-            Some(("76979871".into(), Some("8272103f6e".into())))
+            id_a_kluc("https://vimeo.com/123456789/abcdef1234"),
+            Some(("123456789".into(), Some("abcdef1234".into())))
         );
         assert_eq!(
             id_a_kluc("https://player.vimeo.com/video/123456"),
             Some(("123456".into(), None))
         );
         assert_eq!(
-            id_a_kluc("https://www.youtube.com/watch?v=uL9-e9OlLfw"),
+            id_a_kluc("https://www.youtube.com/watch?v=skuska00002"),
             None
         );
     }

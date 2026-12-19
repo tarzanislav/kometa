@@ -439,18 +439,18 @@ mod skusky {
     /// Simulovaná stránka: lekcie sa prepínajú kliknutím, adresa sa nemení.
     fn stranka() -> (Vec<Value>, Vec<Value>) {
         let riadky = vec![
-            serde_json::json!({"nazov": "Ako používať AI nástroje", "kapitola": "I. Prehľad", "dlzka": "26:40", "aktivna": true}),
-            serde_json::json!({"nazov": "Ktoré chatovacie nástroje", "kapitola": "I. Prehľad", "dlzka": "20 minút"}),
-            serde_json::json!({"nazov": "Ako začať s Gemini", "kapitola": "II. Gemini", "dlzka": "44:11"}),
-            serde_json::json!({"nazov": "Priebežný test", "kapitola": "II. Gemini", "dlzka": "20 minút"}),
-            serde_json::json!({"nazov": "Zamknutá lekcia", "kapitola": "II. Gemini", "dlzka": "10:00"}),
+            serde_json::json!({"nazov": "Ako používať nože", "kapitola": "I. Prehľad", "dlzka": "26:40", "aktivna": true}),
+            serde_json::json!({"nazov": "Ktoré hrnce a panvice", "kapitola": "I. Prehľad", "dlzka": "20 minút"}),
+            serde_json::json!({"nazov": "Ako uvariť vývar", "kapitola": "II. Polievky", "dlzka": "44:11"}),
+            serde_json::json!({"nazov": "Priebežný test", "kapitola": "II. Polievky", "dlzka": "20 minút"}),
+            serde_json::json!({"nazov": "Zamknutá lekcia", "kapitola": "II. Polievky", "dlzka": "10:00"}),
         ];
-        let u = "https://www.vita.sk/online-kurz/ai/course-progress";
+        let u = "https://www.ucebna.example/online-kurz/varenie/course-progress";
         let obsahy = vec![
             serde_json::json!({"url": u, "nadpis": "Ako používať", "ramce": ["https://player.vimeo.com/video/1?h=a"], "text": 50, "podpis": "1"}),
-            serde_json::json!({"url": u, "nadpis": "Chatovacie", "text": 900, "obsah": "<p>Text <b>lekcie</b></p>",
-                               "materialy": [{"href": "https://www.vita.sk/wp-content/uploads/zoznam.pdf", "text": "Zoznam nástrojov"}], "podpis": "2"}),
-            serde_json::json!({"url": u, "nadpis": "Gemini", "ramce": ["https://www.googletagmanager.com/x", "https://player.vimeo.com/video/3?h=c"], "podpis": "3"}),
+            serde_json::json!({"url": u, "nadpis": "Hrnce", "text": 900, "obsah": "<p>Text <b>lekcie</b></p>",
+                               "materialy": [{"href": "https://www.ucebna.example/wp-content/uploads/zoznam.pdf", "text": "Zoznam nástrojov"}], "podpis": "2"}),
+            serde_json::json!({"url": u, "nadpis": "Polievky", "ramce": ["https://www.googletagmanager.com/x", "https://player.vimeo.com/video/3?h=c"], "podpis": "3"}),
             serde_json::json!({"url": u, "nadpis": "Test", "text": 300, "formular": true, "obsah": "<form><input type=radio> A</form>", "podpis": "4"}),
         ];
         (riadky, obsahy)
@@ -483,7 +483,7 @@ mod skusky {
             }
             Ok(obsahy[otvorena.get()].to_string())
         };
-        let k = prejdi(&spusti, &|_| {}, "Kurz AI").unwrap();
+        let k = prejdi(&spusti, &|_| {}, "Kurz varenia").unwrap();
         // otvorená prvá lekcia sa nekliká
         assert_eq!(*kliky.borrow(), vec![1, 2, 3, 4]);
         type Kap<'a> = (&'a str, Vec<(&'a str, &'a str, bool)>);
@@ -506,15 +506,15 @@ mod skusky {
                 (
                     "I. Prehľad",
                     vec![
-                        ("Ako používať AI nástroje", "video", true),
-                        ("Ktoré chatovacie nástroje", "text", true),
+                        ("Ako používať nože", "video", true),
+                        ("Ktoré hrnce a panvice", "text", true),
                         ("Zoznam nástrojov", "material", true),
                     ]
                 ),
                 (
-                    "II. Gemini",
+                    "II. Polievky",
                     vec![
-                        ("Ako začať s Gemini", "video", true),
+                        ("Ako uvariť vývar", "video", true),
                         ("Priebežný test", "test", true),
                         ("Zamknutá lekcia", "nezistene", false),
                     ]
@@ -535,7 +535,7 @@ mod skusky {
         // text a test sú uložené ako stránky HTML
         let t = obsah(&l[0].lekcie[1].obsah_id).unwrap();
         assert!(
-            t.contains("<title>Ktoré chatovacie nástroje</title>")
+            t.contains("<title>Ktoré hrnce a panvice</title>")
                 && t.contains("<p>Text <b>lekcie</b></p>")
         );
         assert!(obsah(&l[1].lekcie[1].obsah_id).unwrap().contains("<form>"));
@@ -561,7 +561,7 @@ mod skusky {
 
     #[test]
     fn video_z_prechodu_ide_cez_prehravac_text_nejde_do_frontu() {
-        let u = "https://www.vita.sk/kurz/course-progress";
+        let u = "https://www.ucebna.example/kurz/course-progress";
         let k = Kurz {
             nazov: "Kurz".into(),
             adresa: u.into(),

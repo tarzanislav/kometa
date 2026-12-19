@@ -887,15 +887,12 @@ mod testy {
 
     #[test]
     fn stranka_kanala_html() {
-        let h = r#"<script>var ytInitialData = {"metadata":{"channelMetadataRenderer":{"title":"MEMORIA"}},"header":{"pageHeaderRenderer":{"pageTitle":"MEMORIA: Jeden den"}}};</script>"#;
-        assert_eq!(
-            nazov_kanala_z_html(h).as_deref(),
-            Some("MEMORIA: Jeden den")
-        );
+        let h = r#"<script>var ytInitialData = {"metadata":{"channelMetadataRenderer":{"title":"UKAZKA"}},"header":{"pageHeaderRenderer":{"pageTitle":"UKAZKA: Jeden den"}}};</script>"#;
+        assert_eq!(nazov_kanala_z_html(h).as_deref(), Some("UKAZKA: Jeden den"));
         let h2 = r#"window["ytInitialData"] = {"metadata":{"channelMetadataRenderer":{"title":"Kanál"}}};"#;
         assert_eq!(nazov_kanala_z_html(h2).as_deref(), Some("Kanál"));
         // ruský kanál bez prekladu: všetky jazyky vrátia pôvodný → pôvodný názov
-        let ru = "MEMORIA: Один день в истории";
+        let ru = "UKAZKA: Один день в истории";
         let v = rozhodni(&n(ru, "", &[("cs", ru), ("sk", ru), ("en", ru)]), &p());
         assert_eq!(
             v,
@@ -909,13 +906,13 @@ mod testy {
     #[test]
     fn kolekcia() {
         let k: BTreeMap<String, String> = [
-            ("cs", "MEMORIA: Один день"),
-            ("en", "MEMORIA: One day in history"),
+            ("cs", "UKAZKA: Один день"),
+            ("en", "UKAZKA: One day in history"),
         ]
         .iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .collect();
-        assert_eq!(nazov_kolekcie(k, &p(), "x"), "MEMORIA: One day in history");
+        assert_eq!(nazov_kolekcie(k, &p(), "x"), "UKAZKA: One day in history");
         assert_eq!(nazov_kolekcie(BTreeMap::new(), &p(), "x"), "x");
     }
 }

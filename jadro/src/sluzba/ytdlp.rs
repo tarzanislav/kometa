@@ -99,7 +99,7 @@ pub fn zrozumitelne(sprava: &str) -> (String, String) {
         "rate limit",
         "cookies",
     ]) {
-        "Obsah vyžaduje prihlásenie – v Nastaveniach vyber prehliadač, v ktorom si prihlásený."
+        "Obsah vyžaduje prihlásenie – v Účtoch (Stránky po prihlásení) vyber prehliadač, v ktorom si prihlásený."
     } else if ma(&["http error 403", "forbidden"]) {
         "Prístup zamietnutý (403) – obsah môže vyžadovať prihlásenie."
     } else if ma(&[
@@ -530,7 +530,7 @@ pub async fn zoznam(
 }
 
 /// Formát pre yt-dlp podľa voľby v okne.
-pub fn format_ytdlp(format: &str, zvuk: &str, tiktok: bool) -> (String, Vec<String>) {
+pub fn format_ytdlp(format: &str, zvuk: &str) -> (String, Vec<String>) {
     let (mut f, mut extra): (String, Vec<&str>) = match format {
         "mp4" => (
             "bv*+ba/b".into(),
@@ -573,24 +573,6 @@ pub fn format_ytdlp(format: &str, zvuk: &str, tiktok: bool) -> (String, Vec<Stri
                 extra = vec!["--audio-multistreams", "--merge-output-format", "mkv"];
             }
         }
-    }
-    if tiktok {
-        // bez vodoznaku; ak by nič nevyhovelo, pôvodný výber
-        let casti: Vec<&str> = f.split('/').filter(|p| !p.is_empty()).collect();
-        let bez: Vec<String> = casti
-            .iter()
-            .map(|p| {
-                p.split('+')
-                    .map(|t| format!("{t}[format_note!*=?watermarked]"))
-                    .collect::<Vec<_>>()
-                    .join("+")
-            })
-            .collect();
-        f = bez
-            .into_iter()
-            .chain(casti.iter().map(|s| s.to_string()))
-            .collect::<Vec<_>>()
-            .join("/");
     }
     (f, extra.into_iter().map(str::to_string).collect())
 }
@@ -667,8 +649,7 @@ async fn stiahni_raz(
     pri_meta: &(dyn Fn(Meta) + Send + Sync),
     pri_docasnom: &(dyn Fn(String) + Send + Sync),
 ) -> Vysledok<PathBuf> {
-    let tiktok = super::zdroje::nazov_zdroja(u.url) == "TikTok";
-    let (format, extra) = format_ytdlp(u.format, u.zvuk, tiktok);
+    let (format, extra) = format_ytdlp(u.format, u.zvuk);
     let mut a = u.spolocne.argumenty();
     a.extend([
         "--newline".into(),
@@ -870,7 +851,6 @@ pub fn vyber_formaty(info: &Value, format: &str, zvuk_rezim: &str) -> Option<Vyb
     // chýbajúci kodek = neznámy (priamy súbor zo všeobecnej stránky), „none“ = určite chýba
     let je_obraz = |f: &Value| s(f, "vcodec") != "none";
     let je_zvuk = |f: &Value| s(f, "acodec") != "none";
-    let vodoznak = |f: &Value| s(f, "format_note").contains("watermarked");
     let max_vyska = match format {
         "1080" => 1080.0,
         "720" => 720.0,
@@ -939,7 +919,6 @@ pub fn vyber_formaty(info: &Value, format: &str, zvuk_rezim: &str) -> Option<Vyb
                 && !je_zvuk(f)
                 && !s(f, "vcodec").is_empty()
                 && matches!(s(f, "ext").as_str(), "mp4" | "webm")
-                && !vodoznak(f)
         })
         .filter(|f| v_kvalite(f))
         .filter(|f| !h264 || s(f, "vcodec").starts_with("avc1"))
@@ -978,7 +957,7 @@ pub fn vyber_formaty(info: &Value, format: &str, zvuk_rezim: &str) -> Option<Vyb
     // jeden súbor s obrazom aj zvukom (aj priamy súbor zo stránky bez údajov o kodekoch)
     let f = formaty
         .iter()
-        .filter(|f| je_obraz(f) && je_zvuk(f) && !vodoznak(f) && v_kvalite(f))
+        .filter(|f| je_obraz(f) && je_zvuk(f) && v_kvalite(f))
         .filter(|f| !h264 || matches!(s(f, "ext").as_str(), "mp4" | "m4v"))
         .max_by(|a, b| {
             let k = |f: &Value| (n(f, "height"), n(f, "tbr"));
@@ -1130,18 +1109,17 @@ mod testy {
     #[test]
     fn formaty_ako_v_pythone() {
         assert_eq!(
-            format_ytdlp("video", "oboje", false).0,
+            format_ytdlp("video", "oboje").0,
             "bv*+ba[acodec^=mp4a]+ba[acodec^=opus]/bv*+ba[acodec^=mp4a]/bv*+ba/b"
         );
         assert_eq!(
-            format_ytdlp("720", "aac", false).0,
+            format_ytdlp("720", "aac").0,
             "bv*[height<=720]+ba[acodec^=mp4a]/bv*[height<=720]+ba/b[height<=720]/bv*+ba/b"
         );
-        let (t, _) = format_ytdlp("audio", "oboje", true);
-        assert_eq!(t, "ba[ext=m4a][format_note!*=?watermarked]/ba[format_note!*=?watermarked]/b[format_note!*=?watermarked]/ba[ext=m4a]/ba/b");
-        assert!(format_ytdlp("mp3", "oboje", false)
-            .1
-            .contains(&"-x".to_string()));
+        // poradie formátov (aj pri TikToku) nechá Kometa na yt-dlp – nič nevyberá podľa vodoznaku
+        let (t, _) = format_ytdlp("audio", "oboje");
+        assert_eq!(t, "ba[ext=m4a]/ba/b");
+        assert!(format_ytdlp("mp3", "oboje").1.contains(&"-x".to_string()));
     }
 
     #[test]

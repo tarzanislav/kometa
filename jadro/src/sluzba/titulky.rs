@@ -10,7 +10,8 @@
 //!
 //! Šetrne: požiadavky na YouTube idú po jednej a s odstupom, preklad najskôr minútu po načítaní
 //! videa. Keď YouTube preklad odmietne (429/403), Kometa preklady na chvíľu pozastaví a video
-//! dokončí bez nich – nič neobchádza (žiadne cookies, tokeny ani napodobňovanie prehliadača).
+//! dokončí bez nich – neobchádza ochranu proti botom (žiadne PO tokeny, riešenie výziev ani
+//! cookies používateľa).
 //!
 //! Pri každom chýbajúcom jazyku sa zistí **dôvod** (napr. „YouTube odmietol preklad (HTTP 429)“,
 //! „YouTube poslal prázdnu odpoveď“, „video nemá titulky“) – ukáže sa pri položke a v zázname.

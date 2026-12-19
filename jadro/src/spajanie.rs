@@ -97,10 +97,23 @@ pub fn iso639_2(kod: &str) -> String {
     tri.to_string()
 }
 
-/// Cesta k FFmpeg: premenná KOMETA_FFMPEG alebo PATH.
+/// FFmpeg, ktorý našla alebo doinštalovala služba okna (aj `~/.kometa/nastroje`).
+static FFMPEG_SLUZBY: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+/// Služba oznámi svoj FFmpeg (`Nastroje::ffmpeg()`), aby ho našlo aj záložné spájanie.
+pub fn nastav_ffmpeg(p: Option<PathBuf>) {
+    *FFMPEG_SLUZBY.write().unwrap() = p;
+}
+
+/// Cesta k FFmpeg: premenná KOMETA_FFMPEG, FFmpeg služby (napr. doinštalovaný Kometou) alebo PATH.
 pub fn ffmpeg() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("KOMETA_FFMPEG") {
         let p = PathBuf::from(p);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(p) = FFMPEG_SLUZBY.read().unwrap().clone() {
         if p.is_file() {
             return Some(p);
         }

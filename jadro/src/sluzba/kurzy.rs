@@ -237,11 +237,11 @@ pub fn odkazy_v_texte(text: &str) -> Vec<String> {
     out
 }
 
-/// Názov kurzu bez mena portálu na konci („Excel pre pokročilých | Vita“ → „Excel pre
+/// Názov kurzu bez mena portálu na konci („Excel pre pokročilých | Ucebna“ → „Excel pre
 /// pokročilých“). Koniec sa odreže, len keď v ňom je meno stránky – „Python – základy“ ostane.
 pub fn cisty_nazov(nazov: &str, adresa: &str) -> String {
     let nazov = nazov.trim();
-    // mená stránky z adresy: „kurzy.vita.sk“ → „kurzy“, „vita“ (bez koncovky domény)
+    // mená stránky z adresy: „kurzy.ucebna.example“ → „kurzy“, „ucebna“ (bez koncovky domény)
     let host = hostitel(adresa).unwrap_or_default();
     let casti: Vec<&str> = host.split('.').collect();
     let mena: Vec<&str> = casti[..casti.len().saturating_sub(1)]
@@ -901,7 +901,8 @@ pub fn uloz_zalozku(nova: Zalozka, heslo: Option<&str>) -> Result<(), String> {
     } else {
         format!("https://{adresa}")
     };
-    let host = hostitel(&adresa).ok_or("Zadaj adresu stránky, napríklad https://www.vita.sk")?;
+    let host =
+        hostitel(&adresa).ok_or("Zadaj adresu stránky, napríklad https://kurzy.example.com")?;
     let mut vsetky = zalozky();
     if vsetky.len() >= 200 && nova.id.is_empty() {
         return Err("Záložiek je už priveľa (200).".into());
@@ -1029,42 +1030,42 @@ mod testy {
     #[test]
     fn kurz_z_odkazov() {
         let z = Zber {
-            url: "https://www.vita.sk/online-kurz/ai-grafika/course-preview".into(),
-            titulok: "Kurz | Vita".into(),
-            h1: "AI grafika, dizajn a multimédiá".into(),
+            url: "https://www.ucebna.example/online-kurz/grafika/course-preview".into(),
+            titulok: "Kurz | Ucebna".into(),
+            h1: "Grafika pre začiatočníkov".into(),
             odkazy: vec![
-                o("https://www.vita.sk/", "Domov", ""),
-                o("https://www.vita.sk/prihlasenie", "Prihlásiť", ""),
+                o("https://www.ucebna.example/", "Domov", ""),
+                o("https://www.ucebna.example/prihlasenie", "Prihlásiť", ""),
                 o(
-                    "https://www.vita.sk/online-kurz/ai-grafika/lekcia-1",
+                    "https://www.ucebna.example/online-kurz/grafika/lekcia-1",
                     "Úvod do kurzu",
                     "Začíname",
                 ),
                 o(
-                    "https://www.vita.sk/online-kurz/ai-grafika/lekcia-2",
+                    "https://www.ucebna.example/online-kurz/grafika/lekcia-2",
                     "Ako písať zadania",
                     "Začíname",
                 ),
                 o(
-                    "https://www.vita.sk/online-kurz/ai-grafika/lekcia-2#komentare",
+                    "https://www.ucebna.example/online-kurz/grafika/lekcia-2#komentare",
                     "Komentáre",
                     "Začíname",
                 ),
                 o(
-                    "https://www.vita.sk/online-kurz/ai-grafika/lekcia-3",
+                    "https://www.ucebna.example/online-kurz/grafika/lekcia-3",
                     "Prvý obrázok",
                     "Generovanie",
                 ),
-                o("https://cdn.vita.sk/obrazok.png", "obrázok", ""),
-                o("https://www.facebook.com/vita", "Facebook", ""),
-                o("https://www.vita.sk/blog/clanok", "Blog", "Päta"),
+                o("https://cdn.ucebna.example/obrazok.png", "obrázok", ""),
+                o("https://www.facebook.com/ucebna", "Facebook", ""),
+                o("https://www.ucebna.example/blog/clanok", "Blog", "Päta"),
             ],
             ramce: vec![],
             videa: vec![],
             dlzok: 0,
         };
         let k = kurz_zo_zberu(&z);
-        assert_eq!(k.nazov, "AI grafika, dizajn a multimédiá");
+        assert_eq!(k.nazov, "Grafika pre začiatočníkov");
         let mena: Vec<(&str, Vec<(&str, bool)>)> = k
             .kapitoly
             .iter()
@@ -1097,7 +1098,7 @@ mod testy {
         assert_eq!(p[2].lekcia, "02 Generovanie/01 Prvý obrázok");
         assert_eq!(p[0].nazov, "01 Úvod do kurzu");
         let cesta = |x: &Nova| std::path::PathBuf::from(&x.priecinok);
-        let kurz = std::path::Path::new("AI grafika, dizajn a multimédiá");
+        let kurz = std::path::Path::new("Grafika pre začiatočníkov");
         assert!(cesta(&p[0]).ends_with(kurz.join("01 Začíname")));
         assert!(cesta(&p[2]).ends_with("02 Generovanie") && p[2].nazov == "01 Prvý obrázok");
         assert!(p.iter().all(|x| x.prihlasenie && x.referer == z.url));
@@ -1128,7 +1129,7 @@ mod testy {
     /// materiál na inej doméne, odkaz „Pokračovať“ na ďalšiu lekciu.
     #[test]
     fn osnova_s_dlzkami_a_menu() {
-        let zaklad = "https://www.akademia.sk/kurzy/ai-grafika";
+        let zaklad = "https://www.akademia.example/kurzy/fotografia";
         let menu = |href: &str, text: &str| OdkazZberu {
             href: href.into(),
             text: text.into(),
@@ -1147,37 +1148,28 @@ mod testy {
         };
         let z = Zber {
             url: format!("{zaklad}/lekcia/ako-funguje"),
-            titulok: "Online kurz AI Grafika".into(),
-            h1: "Online kurz AI Grafika, Dizajn a Multimédia".into(),
+            titulok: "Kurz fotografie".into(),
+            h1: "Kurz fotografie pre začiatočníkov".into(),
             odkazy: vec![
-                menu("https://www.akademia.sk/", "Home"),
-                menu("https://www.akademia.sk/moje-bonusy", "Moje bonusy"),
+                menu("https://www.akademia.example/", "Home"),
+                menu("https://www.akademia.example/moje-bonusy", "Moje bonusy"),
                 menu(
-                    "https://www.akademia.sk/kategoria/tituly/",
-                    "Online Profesijné Tituly archívy",
+                    "https://www.akademia.example/kategoria/kurzy/",
+                    "Ďalšie kurzy",
                 ),
-                menu(
-                    "https://www.akademia.sk/kategoria/administracia/",
-                    "Administrácia IT archívy",
-                ),
-                menu(&format!("{zaklad}/lekcia/ako-pouzivat-firefly"), "Firefly"),
+                menu("https://www.akademia.example/kategoria/archiv/", "Archív"),
+                menu(&format!("{zaklad}/lekcia/kompozicia"), "Kompozícia"),
                 lekcia(
                     "ako-funguje",
-                    "Ako funguje AI grafika",
+                    "Ako funguje fotoaparát",
                     "I. Základy",
                     "23:10",
                     7,
                 ),
+                lekcia("svetlo", "Svetlo a expozícia", "I. Základy", "20 min", 7),
                 lekcia(
-                    "ai-v-adobe",
-                    "AI grafika v Adobe",
-                    "I. Základy",
-                    "20 min",
-                    7,
-                ),
-                lekcia(
-                    "ako-pouzivat-firefly",
-                    "Ako používať Adobe Firefly",
+                    "kompozicia",
+                    "Kompozícia záberu",
                     "I. Základy",
                     "02:14:15",
                     7,
@@ -1185,13 +1177,13 @@ mod testy {
                 lekcia(
                     "zorientovat",
                     "Ako sa zorientovať",
-                    "II. AI nástroje",
+                    "II. Prax",
                     "01:03:14",
                     8,
                 ),
-                lekcia("dalle", "Obrázky v DALL·E", "II. AI nástroje", "35:57", 8),
+                lekcia("uprava", "Úprava fotiek", "II. Prax", "35:57", 8),
                 OdkazZberu {
-                    href: format!("{zaklad}/lekcia/ai-v-adobe"),
+                    href: format!("{zaklad}/lekcia/svetlo"),
                     text: "Pokračovať na ďalšiu časť".into(),
                     ..Default::default()
                 },
@@ -1203,13 +1195,13 @@ mod testy {
                     ..Default::default()
                 },
                 OdkazZberu {
-                    href: "https://cdn.akademia.sk/subory/klavesove-skratky.pdf".into(),
+                    href: "https://cdn.akademia.example/subory/klavesove-skratky.pdf".into(),
                     text: String::new(),
                     kapitola: "Materiály".into(),
                     ..Default::default()
                 },
                 OdkazZberu {
-                    href: "https://www.akademia.sk/subory/vop.pdf".into(),
+                    href: "https://www.akademia.example/subory/vop.pdf".into(),
                     text: "Podmienky".into(),
                     menu: true,
                     ..Default::default()
@@ -1242,17 +1234,17 @@ mod testy {
                     "I. Základy",
                     false,
                     vec![
-                        ("Ako funguje AI grafika", true, false),
-                        ("AI grafika v Adobe", true, false),
-                        ("Ako používať Adobe Firefly", true, false),
+                        ("Ako funguje fotoaparát", true, false),
+                        ("Svetlo a expozícia", true, false),
+                        ("Kompozícia záberu", true, false),
                     ]
                 ),
                 (
-                    "II. AI nástroje",
+                    "II. Prax",
                     false,
                     vec![
                         ("Ako sa zorientovať", true, false),
-                        ("Obrázky v DALL·E", true, false)
+                        ("Úprava fotiek", true, false)
                     ]
                 ),
                 (
@@ -1266,8 +1258,8 @@ mod testy {
                     true,
                     vec![
                         ("Moje bonusy", false, false),
-                        ("Online Profesijné Tituly archívy", false, false),
-                        ("Administrácia IT archívy", false, false),
+                        ("Ďalšie kurzy", false, false),
+                        ("Archív", false, false),
                         ("Podmienky", false, true),
                     ]
                 ),
@@ -1280,7 +1272,7 @@ mod testy {
         let (_, m) = plan(&vyber, "/tmp/out");
         let p = polozky(&m, &vyber, "video", false);
         assert_eq!(p.last().unwrap().nazov, "01 klavesove-skratky.pdf");
-        assert_eq!(p[0].nazov, "01 Ako funguje AI grafika");
+        assert_eq!(p[0].nazov, "01 Ako funguje fotoaparát");
     }
 
     #[test]
@@ -1369,15 +1361,25 @@ mod testy {
     #[test]
     fn prihlasenie_len_pre_svoju_stranku() {
         assert_eq!(
-            hostitel("https://www.Vita.sk/kurz").as_deref(),
-            Some("vita.sk")
+            hostitel("https://www.Ucebna.example/kurz").as_deref(),
+            Some("ucebna.example")
         );
-        assert!(patri("vita.sk", "vita.sk") && patri("konto.vita.sk", "vita.sk"));
-        assert!(!patri("zlavita.sk", "vita.sk") && !patri("vita.sk.zle.com", "vita.sk"));
-        // hodnoty sú v skripte ako reťazce JSON – úvodzovky ani </script> z nich kód neurobia
-        let js = skript_prihlasenia("vita.sk", "ja@example.sk", "he\"slo');alert(1)//</script>");
         assert!(
-            js.ends_with(r#"("vita.sk", "ja@example.sk", "he\"slo');alert(1)//</script>")"#),
+            patri("ucebna.example", "ucebna.example")
+                && patri("konto.ucebna.example", "ucebna.example")
+        );
+        assert!(
+            !patri("zlaucebna.example", "ucebna.example")
+                && !patri("ucebna.example.zle.com", "ucebna.example")
+        );
+        // hodnoty sú v skripte ako reťazce JSON – úvodzovky ani </script> z nich kód neurobia
+        let js = skript_prihlasenia(
+            "ucebna.example",
+            "ja@example.sk",
+            "he\"slo');alert(1)//</script>",
+        );
+        assert!(
+            js.ends_with(r#"("ucebna.example", "ja@example.sk", "he\"slo');alert(1)//</script>")"#),
             "{js}"
         );
         assert!(js.contains("kometaPrihlasenie") && !js.contains("HOST, MENO, HESLO"));

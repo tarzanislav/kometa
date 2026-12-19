@@ -376,13 +376,13 @@ mod testy {
 
     #[test]
     fn co_sa_zachyti() {
-        assert!(zaujimavy("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(zaujimavy("https://www.youtube.com/watch?v=skuska00001"));
         assert!(zaujimavy("https://fastshare.cloud/123/film.mkv"));
         assert!(zaujimavy("https://datoid.cz/abc/film"));
         assert!(zaujimavy("https://webshare.cz/#/file/abc"));
         assert!(zaujimavy("https://cdn.example.com/video/klip.mp4?x=1"));
         assert!(zaujimavy("https://example.com/subory/balik.rar"));
-        assert!(!zaujimavy("https://www.sme.sk/clanok/123"));
+        assert!(!zaujimavy("https://www.example.org/clanok/123"));
         assert!(!zaujimavy("https://example.com/obrazok.jpg"));
     }
 }

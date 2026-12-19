@@ -95,22 +95,22 @@ FALOSNY_YTDLP = b"#!/bin/sh\necho 2099.01.01\n" + b"#" * 4096
 FALOSNE_DENO = b"#!/bin/sh\necho deno 2.5.6\n"
 # vydania pomocníkov na „GitHube“: verzie a Deno v ZIP (súčet vo formáte PowerShellu)
 GH = {"ytdlp": "2099.01.01", "deno": "v2.5.6"}
-LMS_STRANKA = """<html><head><title>Online kurz AI Grafika | Akadémia</title></head><body>
+LMS_STRANKA = """<html><head><title>Kurz fotografie | Akadémia</title></head><body>
 <header><nav class="main-menu"><a href="/">Home</a><a href="/moje-bonusy">Moje bonusy</a>
-<a href="/kategoria/tituly/">Online Profesijné Tituly archívy</a><a href="/kategoria/administracia/">Administrácia IT archívy</a></nav></header>
-<main><h1>Online kurz AI Grafika, Dizajn a Multimédia</h1>
+<a href="/kategoria/kurzy/">Ďalšie kurzy</a><a href="/kategoria/archiv/">Archív</a></nav></header>
+<main><h1>Kurz fotografie pre začiatočníkov</h1>
 <iframe src="https://player.vimeo.com/video/1"></iframe>
-<a class="tl" href="/portal/lms/ai-v-adobe">Pokračovať na ďalšiu časť</a>
+<a class="tl" href="/portal/lms/svetlo">Pokračovať na ďalšiu časť</a>
 <div class="taby"><a href="/portal/lms/prehlad">Prehľad</a><a href="/portal/lms/materialy">Materiály</a><a href="/portal/lms/ulohy">Domáce úlohy</a></div>
 <h2>Materiály</h2><p><a href="/kurz/material/skratky.pdf">Klávesové skratky (PDF)</a></p></main>
 <aside class="osnova">
-<section><h3>I. Základy AI grafiky</h3><ul>
-<li><a href="/portal/lms/ako-funguje">Ako funguje AI grafika?</a> <span>23:10</span></li>
-<li><a href="/portal/lms/ai-v-adobe">AI grafika v Adobe</a> <span>20 minút</span></li>
-<li><a href="/portal/lms/firefly">Ako používať Adobe Firefly</a> <span>02:14:15</span></li></ul></section>
-<section><h3>II. AI nástroje ChatGPT a DALL·E</h3><ul>
+<section><h3>I. Základy fotografie</h3><ul>
+<li><a href="/portal/lms/ako-funguje">Ako funguje fotoaparát?</a> <span>23:10</span></li>
+<li><a href="/portal/lms/svetlo">Svetlo a expozícia</a> <span>20 minút</span></li>
+<li><a href="/portal/lms/kompozicia">Kompozícia záberu</a> <span>02:14:15</span></li></ul></section>
+<section><h3>II. Prax</h3><ul>
 <li><a href="/portal/lms/zorientovat">Ako sa zorientovať</a> <span>01:03:14</span></li>
-<li><a href="/portal/lms/dalle">Obrázky v DALL·E</a> <span>35:57</span></li></ul></section></aside>
+<li><a href="/portal/lms/uprava">Úprava fotiek</a> <span>35:57</span></li></ul></section></aside>
 <footer><a href="/o-nas">O nás</a><a href="/kontakt">Kontakt</a><a href="/subory/vop.pdf">Obchodné podmienky</a></footer>
 </body></html>"""
 PRIHLASENIE_STRANKA = """<html><body><form action="/portal/hotovo" method="post">
@@ -118,22 +118,22 @@ PRIHLASENIE_STRANKA = """<html><body><form action="/portal/hotovo" method="post"
 <label>Heslo <input id="pass" type="password" name="password"></label><button>Prihlásiť</button></form></body></html>"""
 SPA_STRANKA = """<html><head><title>Kurz – priebeh | Akadémia</title></head><body>
 <header><nav class="menu"><a href="/">Home</a><a href="/moje-kurzy">Moje kurzy</a></nav></header>
-<main><h1>Online kurz AI Nástroje Umelej Inteligencie v Praxi</h1><div id="obsah" class="lesson-content"></div></main>
+<main><h1>Kurz varenia v praxi</h1><div id="obsah" class="lesson-content"></div></main>
 <aside class="sidebar">
-<h3>I. Prehľad AI nástrojov a ich praktické využitie</h3>
-<table><tr class="riadok" data-l="0"><td><i class="icon-video"></i> Ako používať AI nástroje Whisper AI a Claude AI?</td><td>26:40</td><td>Videné</td></tr>
-<tr class="riadok" data-l="1"><td><i class="icon-text"></i> Ktoré chatovacie AI nástroje patria medzi najpoužívanejšie</td><td>20<br>minút</td></tr></table>
-<h3>II. Google Gemini AI, používateľské rozhranie a pokročilé funkcie</h3>
-<table><tr class="riadok" data-l="2"><td><i class="icon-video"></i> Ako začať používať Google Gemini AI?</td><td>44:11</td></tr>
+<h3>I. Prehľad kuchyne a jej praktické využitie</h3>
+<table><tr class="riadok" data-l="0"><td><i class="icon-video"></i> Ako používať nože a dosky?</td><td>26:40</td><td>Videné</td></tr>
+<tr class="riadok" data-l="1"><td><i class="icon-text"></i> Ktoré hrnce a panvice patria medzi najpoužívanejšie</td><td>20<br>minút</td></tr></table>
+<h3>II. Polievky, omáčky a pokročilé techniky</h3>
+<table><tr class="riadok" data-l="2"><td><i class="icon-video"></i> Ako uvariť vývar?</td><td>44:11</td></tr>
 <tr class="riadok" data-l="3"><td><i class="icon-test"></i> Priebežný test</td><td>20 minút</td></tr></table>
 </aside>
 <footer><a href="/o-nas">O nás</a></footer>
 <script>
 const lekcie = [
-  '<iframe src="https://player.vimeo.com/video/111?h=aa" width="640" height="360"></iframe><p>Úvod do nástrojov.</p>',
-  '<h2>Chatovacie nástroje</h2><p>ChatGPT, Claude a Gemini – porovnanie.</p><p><a href="/kurz/material/skratky.pdf">Prehľad nástrojov (PDF)</a></p>',
+  '<iframe src="https://player.vimeo.com/video/111?h=aa" width="640" height="360"></iframe><p>Úvod do kuchyne.</p>',
+  '<h2>Hrnce a panvice</h2><p>Liatina, nerez a smalt – porovnanie.</p><p><a href="/kurz/material/skratky.pdf">Prehľad nástrojov (PDF)</a></p>',
   '<iframe src="https://player.vimeo.com/video/222?h=bb" width="640" height="360"></iframe>',
-  '<h2>Priebežný test</h2><form><p>Otázka 1: Čo je prompt?</p><label><input type="radio" name="q1"> Pokyn pre AI</label></form>',
+  '<h2>Priebežný test</h2><form><p>Otázka 1: Čo je vývar?</p><label><input type="radio" name="q1"> Polievkový základ</label></form>',
 ];
 const ukaz = (i) => {
   document.getElementById('obsah').innerHTML = lekcie[i];
@@ -301,14 +301,14 @@ class Server(http.server.SimpleHTTPRequestHandler):
         if u.path == "/zle-vydania/yt-dlp_linux":
             return self.posli(200, FALOSNY_YTDLP, "application/octet-stream")
         # Fastshare: stránka súboru rovno presmeruje na súbor (s kreditom) – s názvom v hlavičke aj bez neho
-        if u.path == "/fastshare/1/a.loose.end.web-dl.cz.5.1.es.5.1.2024.1080p.mkv":
+        if u.path == "/fastshare/1/nocna.obloha.cz.5.1.es.5.1.2024.1080p.mkv":
             return self.posli(302, "", hlavicky=[("Location", "/fastshare/dl/1")])
         if u.path == "/fastshare/2/druhy.film.2024.mkv":
             return self.posli(302, "", hlavicky=[("Location", "/fastshare/download.php?id=2")])
         if u.path == "/fastshare/dl/1":
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Content-Disposition", 'attachment; filename="A.Loose.End.2024.1080p.mkv"')
+            self.send_header("Content-Disposition", 'attachment; filename="Nocna.Obloha.2024.1080p.mkv"')
             self.send_header("Content-Length", str(len(WS_SUBOR)))
             self.end_headers()
             if self.command != "HEAD":
@@ -627,7 +627,7 @@ def zakladne(o: Okno, out: Path):
     skontroluj("nastavenia: kontrola hodnôt, neznáme kľúče okna zahodené, vlastné ostanú",
                n["parallel"] == 6 and n["connections"] == 3 and "heslo" not in ulozene
                and ulozene.get("vlastny") == "z Pythonu" and ulozene["outdir"] == str(out), ulozene)
-    r = o.data("rozpoznat", "https://youtu.be/dQw4w9WgXcQ a https://www.youtube.com/@ucitel a https://webshare.cz/#/file/x")
+    r = o.data("rozpoznat", "https://youtu.be/skuska00001 a https://www.youtube.com/@ucitel a https://webshare.cz/#/file/x")
     skontroluj("rozpoznanie odkazov", [(x["zdroj"], x["kolekcia"]) for x in r]
                == [("YouTube", False), ("YouTube", True), ("Webshare", False)], r)
     chyba = o.volaj("pridat", "bez odkazu")
@@ -748,7 +748,7 @@ def ucty(o: Okno, out: Path):
                and f.read_bytes() == WS_SUBOR, polozka(s, uw))
     fs = o.data("prihlasit", "fastshare", "ja", "fs-heslo")
     skontroluj("Fastshare: prihlásenie a kredit", fs["stav"] == "ok" and fs["text"] == "kredit 12,5 GB", fs)
-    f1 = "https://fastshare.cloud/1/a.loose.end.web-dl.cz.5.1.es.5.1.2024.1080p.mkv"
+    f1 = "https://fastshare.cloud/1/nocna.obloha.cz.5.1.es.5.1.2024.1080p.mkv"
     f2 = "https://fastshare.cz/2/druhy.film.2024.mkv"
     o.data("pridat", f"{f1}\n{f2}", "mp3")
     s = o.data("stav")
@@ -757,10 +757,10 @@ def ucty(o: Okno, out: Path):
                and polozka(s, f2)["nazov"] == "druhy.film.2024.mkv", [polozka(s, f1), polozka(s, f2)])
     s = o.cakaj(lambda s: all(polozka(s, x)["stav"] in ("hotovo", "chyba") for x in (f1, f2)), 40)
     skontroluj("Fastshare: názov od servera (Content-Disposition)", polozka(s, f1)["stav"] == "hotovo"
-               and (out / "A.Loose.End.2024.1080p.mkv").read_bytes() == WS_SUBOR, polozka(s, f1))
+               and (out / "Nocna.Obloha.2024.1080p.mkv").read_bytes() == WS_SUBOR, polozka(s, f1))
     skontroluj("Fastshare: bez názvu od servera – názov z odkazu, prípona ostane", polozka(s, f2)["stav"] == "hotovo"
                and (out / "druhy.film.2024.mkv").read_bytes() == WS_SUBOR, polozka(s, f2))
-    r = o.data("rozpoznat", f"{f1} https://youtu.be/dQw4w9WgXcQ")
+    r = o.data("rozpoznat", f"{f1} https://youtu.be/skuska00001")
     skontroluj("rozpoznanie: úložisko vs. videostránka", [x["ulozisko"] for x in r] == [True, False], r)
 
     # Webshare: súbor chránený heslom – zastaví sa hneď na začiatku a čaká na heslo
@@ -1136,7 +1136,7 @@ def mazanie(o: Okno, out: Path):
     s = o.data("stav")
     skontroluj("odstrániť aj súbor: súbor v Koši, položka preč, ostatné ostali", r == {"zmazane": 1, "chyby": []}
                and not (out / "druhy.film.2024.mkv").exists() and polozka(s, jeden["url"]) is None
-               and (out / "A.Loose.End.2024.1080p.mkv").exists(), (r, [x["subor"] for x in s["polozky"]]))
+               and (out / "Nocna.Obloha.2024.1080p.mkv").exists(), (r, [x["subor"] for x in s["polozky"]]))
     vsetky = o.data("subory_na_zmazanie", None)
     na_disku = [x for x in s["polozky"] if x["stav"] == "hotovo" and x["subor"] and (out / x["subor"]).exists()]
     skontroluj("všetko: počet súborov z frontu", vsetky["pocet"] == len({x["subor"] for x in na_disku}) > 0,
@@ -1160,7 +1160,7 @@ def mazanie(o: Okno, out: Path):
 def strazca(out: Path):
     print("Strážca schránky")
     schr = D / "schranka.txt"
-    schr.write_text("https://youtu.be/uL9-e9OlLfw – bolo tu pred zapnutím", encoding="utf-8")
+    schr.write_text("https://youtu.be/skuska00002 – bolo tu pred zapnutím", encoding="utf-8")
     oznamenia = D / "oznamenia.txt"
     o = Okno(D / "cfg-strazca", KOMETA_SKUSKA_SCHRANKA=str(schr), KOMETA_OEMBED_ZAKLAD=BASE + "/oembed",
              KOMETA_SKUSKA_OZNAMENIA=str(oznamenia))
@@ -1169,7 +1169,7 @@ def strazca(out: Path):
         o.data("ulozit_nastavenia", {"strazca": True, "outdir": str(out)})
         time.sleep(2.5)
         skontroluj("to, čo bolo v schránke pred zapnutím, sa nezachytí", o.data("stav")["zachytene"] == [])
-        schr.write_text("pozri https://youtu.be/dQw4w9WgXcQ a https://www.sme.sk/clanok a "
+        schr.write_text("pozri https://youtu.be/skuska00001 a https://www.example.org/clanok a "
                         "https://webshare.cz/#/file/abc123/film", encoding="utf-8")
         s = o.cakaj(lambda s: len(s["zachytene"]) == 2 and all(z["nazov"] for z in s["zachytene"] if z["zdroj"] == "YouTube"), 15)
         z = {x["zdroj"]: x for x in s["zachytene"]}
@@ -1180,14 +1180,14 @@ def strazca(out: Path):
                    oz == ["Kometa – zo schránky\tZachytené odkazy: 2\tschranka"], oz)
         schr.write_text("iný text", encoding="utf-8")
         time.sleep(1.5)
-        schr.write_text("pozri https://youtu.be/dQw4w9WgXcQ znova", encoding="utf-8")
+        schr.write_text("pozri https://youtu.be/skuska00001 znova", encoding="utf-8")
         time.sleep(2.5)
         skontroluj("ten istý odkaz sa nezachytí dvakrát", len(o.data("stav")["zachytene"]) == 2)
         o.data("schranka_zahodit", [z["Webshare"]["id"]])
         r = o.data("schranka_stiahnut", None, "video")
         s = o.data("stav")
         skontroluj("stiahnuť zachytené: do frontu, zoznam prázdny", r["pridane"] == 1 and s["zachytene"] == []
-                   and polozka(s, "https://youtu.be/dQw4w9WgXcQ") is not None, (r, s["zachytene"]))
+                   and polozka(s, "https://youtu.be/skuska00001") is not None, (r, s["zachytene"]))
         # heslo v skopírovanom texte: priradí sa odkazom z tej istej kópie, archívy sa rozbalia samé
         ra, rb = BASE + "/media/Archiv.rar?schranka-a", BASE + "/media/Archiv.rar?schranka-b"
         schr.write_text(f"Archív z fóra:\n{ra}\n{rb}\nHeslo: unrar\n", encoding="utf-8")
@@ -1280,9 +1280,9 @@ def strazca_okno():
             time.sleep(1.5)
             skontroluj("vypnuté „Ukázať zachytené odkazy“: okno ostane", s.get_by_role("heading", name="Sťahovanie").count() == 1)
             # časti archívu z Webshare (meno len z odkazu) v dvoch kópiách → jeden balík v karte
-            schr.write_text("https://webshare.cz/#/file/okno4/strk7apt-part2-rar", encoding="utf-8")
+            schr.write_text("https://webshare.cz/#/file/okno4/zaloha77-part2-rar", encoding="utf-8")
             o.cakaj(lambda st: len(st["zachytene"]) == 4, 10)
-            schr.write_text("https://webshare.cz/#/file/okno5/strk7apt-part1-rar", encoding="utf-8")
+            schr.write_text("https://webshare.cz/#/file/okno5/zaloha77-part1-rar", encoding="utf-8")
             o.cakaj(lambda st: len(st["zachytene"]) == 5, 10)
             s.get_by_role("button", name="Zo schránky").first.click()
             s.get_by_role("heading", name="Zo schránky").wait_for(timeout=10000)
@@ -1290,7 +1290,7 @@ def strazca_okno():
             # okno sa obnovuje dvakrát za sekundu – počkať, kým ukáže obe časti
             s.locator("li.balik", has_text="časti 1, 2").first.wait_for(timeout=10000)
             skontroluj("Zo schránky: časti z Webshare ako jeden balík s heslom pre celý balík",
-                       balik.count() == 1 and "strk7apt" in balik.first.inner_text() and "časti 1, 2" in balik.first.inner_text()
+                       balik.count() == 1 and "zaloha77" in balik.first.inner_text() and "časti 1, 2" in balik.first.inner_text()
                        and balik.first.get_by_role("button", name="Stiahnuť balík").count() == 1,
                        balik.count() and balik.first.inner_text())
             balik.first.get_by_role("button", name="Heslo pre celý balík").click()
@@ -1397,15 +1397,15 @@ def kurzy_zalozky_a_osnova(o: Okno, pr: Path, out: Path):
         prehlad = [(x["nazov"], x.get("menu", False), [(l["nazov"], l["odporucana"], l.get("material", False))
                                                       for l in x["lekcie"]]) for x in k["kapitoly"]]
         skontroluj("osnova kurzu: lekcie s dĺžkami, materiál, menu a päta zvlášť a neoznačené", prehlad == [
-            ("I. Základy AI grafiky", False, [("Ako funguje AI grafika?", True, False), ("AI grafika v Adobe", True, False),
-                                              ("Ako používať Adobe Firefly", True, False)]),
-            ("II. AI nástroje ChatGPT a DALL·E", False, [("Ako sa zorientovať", True, False), ("Obrázky v DALL·E", True, False)]),
+            ("I. Základy fotografie", False, [("Ako funguje fotoaparát?", True, False), ("Svetlo a expozícia", True, False),
+                                              ("Kompozícia záberu", True, False)]),
+            ("II. Prax", False, [("Ako sa zorientovať", True, False), ("Úprava fotiek", True, False)]),
             ("Materiály", False, [("Klávesové skratky (PDF)", True, True)]),
-            ("Online kurz AI Grafika, Dizajn a Multimédia", False,
+            ("Kurz fotografie pre začiatočníkov", False,
              [("Prehľad", False, False), ("Materiály", False, False), ("Domáce úlohy", False, False)]),
             ("Odkazy z menu a päty stránky", True,
-             [("Moje bonusy", False, False), ("Online Profesijné Tituly archívy", False, False),
-              ("Administrácia IT archívy", False, False), ("O nás", False, False), ("Obchodné podmienky", False, True)]),
+             [("Moje bonusy", False, False), ("Ďalšie kurzy", False, False),
+              ("Archív", False, False), ("O nás", False, False), ("Obchodné podmienky", False, True)]),
         ] and [l["dlzka"] for x in k["kapitoly"][:2] for l in x["lekcie"]]
             == ["23:10", "20 min", "02:14:15", "01:03:14", "35:57"], prehlad)
         material = dict(k, kapitoly=[x for x in k["kapitoly"] if x["nazov"] == "Materiály"])
@@ -2365,12 +2365,12 @@ def prechod_osnovy(o: Okno, pr: Path, out: Path):
             k = st["kurz"] or {}
             prehlad = [(x["nazov"], [(l["nazov"], l["druh"], l["odporucana"]) for l in x["lekcie"]]) for x in k.get("kapitoly", [])]
             skontroluj("prechod osnovy: video, text s materiálom a test v kapitolách", prehlad == [
-                ("I. Prehľad AI nástrojov a ich praktické využitie", [
-                    ("Ako používať AI nástroje Whisper AI a Claude AI?", "video", True),
-                    ("Ktoré chatovacie AI nástroje patria medzi najpoužívanejšie", "text", True),
+                ("I. Prehľad kuchyne a jej praktické využitie", [
+                    ("Ako používať nože a dosky?", "video", True),
+                    ("Ktoré hrnce a panvice patria medzi najpoužívanejšie", "text", True),
                     ("Prehľad nástrojov (PDF)", "material", True)]),
-                ("II. Google Gemini AI, používateľské rozhranie a pokročilé funkcie", [
-                    ("Ako začať používať Google Gemini AI?", "video", True),
+                ("II. Polievky, omáčky a pokročilé techniky", [
+                    ("Ako uvariť vývar?", "video", True),
                     ("Priebežný test", "test", True)]),
             ] and st["stav"]["hotovo"] == 4 and not st["stav"]["chyba"], (prehlad, st["stav"]))
             l = [x for kap in k.get("kapitoly", []) for x in kap["lekcie"]]
@@ -2382,18 +2382,18 @@ def prechod_osnovy(o: Okno, pr: Path, out: Path):
         # texty, test a materiál (videá Vimea sa v skúške nesťahujú)
         bez_videi = dict(k, kapitoly=[dict(x, lekcie=[y for y in x["lekcie"] if y["druh"] != "video"]) for x in k["kapitoly"]])
         r = o.data("kurz_stiahnut", bez_videi, "video")
-        koren = out / "KURZY" / "Online kurz AI Nástroje Umelej Inteligencie v Praxi"
-        text = koren / "01 I. Prehľad AI nástrojov a ich praktické využitie" / "01 Ktoré chatovacie AI nástroje patria medzi najpoužívanejšie.html"
-        test = koren / "02 II. Google Gemini AI, používateľské rozhranie a pokročilé funkcie" / "01 Priebežný test.html"
+        koren = out / "KURZY" / "Kurz varenia v praxi"
+        text = koren / "01 I. Prehľad kuchyne a jej praktické využitie" / "01 Ktoré hrnce a panvice patria medzi najpoužívanejšie.html"
+        test = koren / "02 II. Polievky, omáčky a pokročilé techniky" / "01 Priebežný test.html"
         skontroluj("text a test lekcie uložené ako stránky HTML v priečinkoch kapitol", r["texty"] == 2 and r["pridane"] == 1
-                   and "ChatGPT, Claude a Gemini" in text.read_text(encoding="utf-8")
+                   and "Liatina, nerez a smalt" in text.read_text(encoding="utf-8")
                    and "Otázka 1" in test.read_text(encoding="utf-8") and "<script" not in text.read_text(encoding="utf-8"),
                    (r, sorted(str(x.relative_to(out)) for x in koren.rglob("*"))) if koren.exists() else r)
         meno = "02 Prehľad nástrojov (PDF).pdf"
         s2 = o.cakaj(lambda s: any(x["nazov"] == meno and x["stav"] in ("hotovo", "chyba") for x in s["polozky"]), 30)
         mat = next((x for x in s2["polozky"] if x["nazov"] == meno), {})
         skontroluj("materiál z textovej lekcie stiahnutý s prihlásením", mat["stav"] == "hotovo"
-                   and (koren / "01 I. Prehľad AI nástrojov a ich praktické využitie" / "02 Prehľad nástrojov (PDF).pdf").read_bytes() == MATERIAL_PDF, mat)
+                   and (koren / "01 I. Prehľad kuchyne a jej praktické využitie" / "02 Prehľad nástrojov (PDF).pdf").read_bytes() == MATERIAL_PDF, mat)
     finally:
         (pr / "most").unlink(missing_ok=True)
 
@@ -2519,8 +2519,8 @@ def priprav_jazyky() -> tuple[Path, str]:
     zvuk = lambda i, jazyk, kodek, n, poznamka, pref: {  # noqa: E731
         "format_id": i, "ext": n.rsplit(".", 1)[1], "vcodec": "none", "acodec": kodek, "abr": 64, "language": jazyk,
         "language_preference": pref, "format_note": poznamka, "protocol": "http", "url": u(n)}
-    info = {"id": "dQw4w9WgXcQ", "title": "Jazyková skúška", "uploader": "Kanál", "duration": 3,
-            "upload_date": "20240517", "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    info = {"id": "skuska00001", "title": "Jazyková skúška", "uploader": "Kanál", "duration": 3,
+            "upload_date": "20240517", "webpage_url": "https://www.youtube.com/watch?v=skuska00001",
             "description": "Popis skúšky", "thumbnail": u("obal.webp"),
             "thumbnails": [{"url": u("obal.webp"), "preference": 0}, {"url": u("obal.jpg"), "preference": -1}],
             "chapters": [{"start_time": 0.0, "end_time": 1.5, "title": "Začiatok"},
@@ -2572,7 +2572,7 @@ def priprav_jazyky() -> tuple[Path, str]:
                        f"*bezpot*) echo '{varovanie}' >&2; cat '{D / 'info-bezpot.json'}';; *) cat '{D / 'info.json'}';; esac\n",
                        encoding="utf-8")
     nastroj.chmod(0o755)
-    return nastroj, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    return nastroj, "https://www.youtube.com/watch?v=skuska00001"
 
 
 def jazyky_rozhranie(o: Okno, yt):
@@ -2646,7 +2646,7 @@ def jazyky_titulky(o: Okno, out: Path):
 
     zaklad = {"rezim": "video", "zvuk": "aac", "titulky": "vybrane", "titulky_auto": True,
               "titulky_jazyky": ["cs", "sk", "en"], "titulky_original": True}
-    en = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    en = "https://www.youtube.com/watch?v=skuska00001"
     s, f = uloha_url(en, dict(zaklad, poradie=["cs"], original=True, kontajner="mkv"))
     tit = [x for x in (prud(f) if f else []) if x[0] == "subtitle"]
     skontroluj("titulky CZ, SK, EN: od autora, originál EN len raz (bez prekladu do EN), jazyky stôp",
@@ -2727,7 +2727,7 @@ def jazyky(out: Path):
         kap, tagy, obal, roly = doplnky(f)
         skontroluj("MKV: kapitoly, údaje o videu, obrázok (JPEG, nie WebP) a roly (dabing, originál)",
                    kap == [(0.0, "Začiatok"), (1.5, "Koniec")] and tagy.get("artist") == "Kanál"
-                   and tagy.get("date_released") == "2024-05-17" and tagy.get("url", "").endswith("dQw4w9WgXcQ")
+                   and tagy.get("date_released") == "2024-05-17" and tagy.get("url", "").endswith("skuska00001")
                    and obal and roly == [("cze", 1, 0), ("cze", 1, 0), ("slo", 1, 0), ("slo", 1, 0),
                                          ("eng", 0, 1), ("eng", 0, 1)]
                    and any("Do súboru: údaje o videu, kapitoly (2), obrázok" in r for r in s["log"]),
@@ -2766,7 +2766,7 @@ def jazyky(out: Path):
         kap, tagy, obal, roly = doplnky(f)
         skontroluj("MP4: kapitoly, údaje o videu, obrázok a roly (dabing)",
                    kap == [(0.0, "Začiatok"), (1.5, "Koniec")] and tagy.get("artist") == "Kanál"
-                   and tagy.get("date") == "2024-05-17" and tagy.get("comment", "").endswith("dQw4w9WgXcQ")
+                   and tagy.get("date") == "2024-05-17" and tagy.get("comment", "").endswith("skuska00001")
                    and tagy.get("title") == "Jazyková skúška" and obal and roly == [("ces", 1, 0), ("slk", 1, 0)],
                    (kap, tagy, obal, roly))
         jazyky_titulky(o, out)
@@ -3015,9 +3015,9 @@ def nazvy_videi(out: Path):
     kanal = lambda tit, n1, n2: {"_type": "playlist", "title": tit, "channel": tit.rsplit(" - ", 1)[0], "entries": [  # noqa: E731
         {"id": "kanalVid001", "url": yt("kanalVid001"), "title": n1, "duration": 3, "ie_key": "Youtube"},
         {"id": "kanalVid002", "url": yt("kanalVid002"), "title": n2, "duration": 3, "ie_key": "Youtube"}]}
-    (d / "pl_en.json").write_text(json.dumps(kanal("MEMORIA: One day in history - Videos", EN_N + " 1", EN_N + " 2")))
-    (d / "pl_cs.json").write_text(json.dumps(kanal("MEMORIA: Один день в истории - Videa", RU_N + " 1", CS_N + " 2")))
-    (d / "pl_sk.json").write_text(json.dumps(kanal("MEMORIA: Один день в истории - Videá", SK_N + " 1", SK_N + " 2")))
+    (d / "pl_en.json").write_text(json.dumps(kanal("UKAZKA: One day in history - Videos", EN_N + " 1", EN_N + " 2")))
+    (d / "pl_cs.json").write_text(json.dumps(kanal("UKAZKA: Один день в истории - Videa", RU_N + " 1", CS_N + " 2")))
+    (d / "pl_sk.json").write_text(json.dumps(kanal("UKAZKA: Один день в истории - Videá", SK_N + " 1", SK_N + " 2")))
     nastroj = d / "yt-dlp"
     nastroj.write_text("#!/bin/sh\ncase \"$*\" in\n"
                        f"*--flat-playlist*lang=cs*) cat '{d / 'pl_cs.json'}';;\n"
@@ -3062,10 +3062,10 @@ def nazvy_videi(out: Path):
         z = o.data("jazyky_zistit", [yt("nazvyRu0001"), yt("nazvyStr001")])
         skontroluj("viac odkazov: názvy podľa poradia", [v["nazov"] for v in z["videa"]] == [SK_N, CS_N], z["videa"])
         # kanál: názvy v jazykoch zo zoznamu, pôvodný z oEmbed; v okne = vo fronte = v súbore
-        k = o.data("kolekcia", "https://www.youtube.com/@memoria", "videos")
+        k = o.data("kolekcia", "https://www.youtube.com/@ukazka", "videos")
         nv = o.data("nazvy_videi", [{"id": e["id"], "kandidati": e["kandidati"]} for e in k["entries"]], "ru")
         skontroluj("kanál: názov kanála a videí podľa poradia (CZ chýba → SK, CZ je → CZ)",
-                   k["title"] == "MEMORIA: One day in history" and [x["nazov"] for x in nv] == [SK_N + " 1", CS_N + " 2"]
+                   k["title"] == "UKAZKA: One day in history" and [x["nazov"] for x in nv] == [SK_N + " 1", CS_N + " 2"]
                    and [x["povodny"] for x in nv] == [RU_N + " 1", RU_N + " 2"], (k, nv))
         volby = {"poradie": ["cs"], "original": False, "zvuk": "aac", "kontajner": "mkv", "kvalita": "Najlepšia",
                  "rezim": "video", "bez_jazykov": "povodny"}
@@ -3074,7 +3074,7 @@ def nazvy_videi(out: Path):
         s = o.cakaj(lambda s: all((polozka(s, yt(i)) or {}).get("stav") in ("hotovo", "chyba")
                                   for i in ("kanalVid001", "kanalVid002")), 120)
         a, b = polozka(s, yt("kanalVid001")), polozka(s, yt("kanalVid002"))
-        subor_a = out / "nazvy" / "MEMORIA - One day in history" / (a["subor"] or "-")
+        subor_a = out / "nazvy" / "UKAZKA - One day in history" / (a["subor"] or "-")
         skontroluj("kanál: názov vo fronte aj súbor = názov v okne, priečinok podľa názvu kanála",
                    a["nazov"] == SK_N + " 1" and b["nazov"] == CS_N + " 2" and a["subor"] == f"{bez(SK_N)} 1 [cs].mkv"
                    and b["subor"] == f"{bez(CS_N)} 2 [cs].mkv" and subor_a.exists(), (a, b))
@@ -3106,12 +3106,12 @@ def nazvy_videi(out: Path):
                        and any(x["url"] == BASE + "/velky.bin" for x in st["polozky"]) and subor_a.exists(),
                        [(x["url"], x["stav"]) for x in st["polozky"]])
             o.data("odstranit", [x["id"] for x in st["polozky"] if x["url"] == BASE + "/velky.bin"])
-            s.locator("#yt-url").fill("https://www.youtube.com/@memoria")
+            s.locator("#yt-url").fill("https://www.youtube.com/@ukazka")
             s.get_by_role("button", name="Načítať jazyky").click()
             s.get_by_text(SK_N + " 1").wait_for(timeout=20000)
             s.get_by_text(CS_N + " 2").wait_for(timeout=20000)
             skontroluj("dialóg kanála: názvy podľa poradia a názov kanála",
-                       s.get_by_text("MEMORIA: One day in history").count() > 0)
+                       s.get_by_text("UKAZKA: One day in history").count() > 0)
             if os.environ.get("KOMETA_SNIMKY"):
                 s.screenshot(path=str(Path(os.environ["KOMETA_SNIMKY"]) / "playlist-nazvy.png"))
             br.close()
@@ -3323,9 +3323,11 @@ def pomocnici():
                    and os.access(n / "deno", os.X_OK) and (n / "yt-dlp.verzia").read_text() == "2099.01.01"
                    and (n / "deno.verzia").read_text() == "2.5.6" and s["nastroje"]["deno_vlastne"]
                    and not [x for x in n.iterdir() if "rozbal" in x.name or "stahuje" in x.name], s["nastroje"])
+        skontroluj("pri prvom stiahnutí povie, odkiaľ pomocníkov berie a pod akou licenciou",
+                   any("yt-dlp (GPLv3+) a Deno (MIT) z ich oficiálnych vydaní" in x for x in s["zaznam"]), s["zaznam"][-5:])
     finally:
         o.zatvor()
-    cas_deno = (n / "deno").stat().st_mtime_ns
+    cas_deno =(n / "deno").stat().st_mtime_ns
     GH.update(ytdlp="2099.02.02", deno="v2.6.0")
     o = Okno(cfg, **env)
     try:

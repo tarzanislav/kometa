@@ -443,28 +443,28 @@ mod testy {
     fn vimeo_vsetky_tvary() {
         let o = |u: &str| Some(("Vimeo".to_string(), u.to_string()));
         assert_eq!(
-            pr("https://player.vimeo.com/video/76979871?h=8272103f6e&badge=0"),
-            o("https://player.vimeo.com/video/76979871?h=8272103f6e")
+            pr("https://player.vimeo.com/video/123456789?h=abcdef1234&badge=0"),
+            o("https://player.vimeo.com/video/123456789?h=abcdef1234")
         );
         assert_eq!(
-            pr("https://vimeo.com/76979871"),
-            o("https://player.vimeo.com/video/76979871")
+            pr("https://vimeo.com/123456789"),
+            o("https://player.vimeo.com/video/123456789")
         );
         assert_eq!(
-            pr("https://vimeo.com/76979871/8272103f6e"),
-            o("https://player.vimeo.com/video/76979871?h=8272103f6e")
+            pr("https://vimeo.com/123456789/abcdef1234"),
+            o("https://player.vimeo.com/video/123456789?h=abcdef1234")
         );
         assert_eq!(
-            pr("https://vimeo.com/channels/staffpicks/76979871"),
-            o("https://player.vimeo.com/video/76979871")
+            pr("https://vimeo.com/channels/staffpicks/123456789"),
+            o("https://player.vimeo.com/video/123456789")
         );
         assert_eq!(
-            pr("https://vimeo.com/groups/kurz/videos/76979871"),
-            o("https://player.vimeo.com/video/76979871")
+            pr("https://vimeo.com/groups/kurz/videos/123456789"),
+            o("https://player.vimeo.com/video/123456789")
         );
         assert_eq!(
-            pr("https://vimeo.com/album/123/video/76979871"),
-            o("https://player.vimeo.com/video/76979871")
+            pr("https://vimeo.com/album/123/video/123456789"),
+            o("https://player.vimeo.com/video/123456789")
         );
         assert_eq!(
             pr("https://vimeo.com/showcase/9870"),
@@ -478,14 +478,14 @@ mod testy {
     fn ini_prehravaci() {
         let y = Some((
             "YouTube".to_string(),
-            "https://www.youtube.com/watch?v=uL9-e9OlLfw".to_string(),
+            "https://www.youtube.com/watch?v=skuska00002".to_string(),
         ));
         for a in [
-            "https://www.youtube.com/embed/uL9-e9OlLfw?autoplay=1",
-            "https://www.youtube-nocookie.com/embed/uL9-e9OlLfw",
-            "https://youtu.be/uL9-e9OlLfw?t=10",
-            "https://m.youtube.com/watch?feature=share&v=uL9-e9OlLfw",
-            "https://www.youtube.com/shorts/uL9-e9OlLfw",
+            "https://www.youtube.com/embed/skuska00002?autoplay=1",
+            "https://www.youtube-nocookie.com/embed/skuska00002",
+            "https://youtu.be/skuska00002?t=10",
+            "https://m.youtube.com/watch?feature=share&v=skuska00002",
+            "https://www.youtube.com/shorts/skuska00002",
         ] {
             assert_eq!(pr(a), y, "{a}");
         }

@@ -307,8 +307,8 @@ mod testy {
     #[test]
     fn mena_z_odkazov() {
         assert_eq!(
-            nazov_z_odkazu("https://webshare.cz/#/file/4Jz8Y3Pv9b/strk7apt-part2-rar"),
-            "strk7apt.part2.rar"
+            nazov_z_odkazu("https://webshare.cz/#/file/Ab12Cd34Ef/zaloha77-part2-rar"),
+            "zaloha77.part2.rar"
         );
         assert_eq!(
             nazov_z_odkazu("https://webshare.cz/#/file/okno1/Diel.1.rar"),
@@ -328,9 +328,9 @@ mod testy {
     #[test]
     fn zoskupenie() {
         let b = zoskup(&[
-            k("c2", "strk7aPt.part2.rar"),
+            k("c2", "zaloHa77.part2.rar"),
             k("x", "Iny film.mkv"),
-            k("c1", "strk7apt.part1.rar"),
+            k("c1", "zaloha77.part1.rar"),
             k("s", "Samotny.rar"),
             k("z2", "Seria.7z.002"),
             k("z1", "Seria.7z.001"),
@@ -341,17 +341,17 @@ mod testy {
             k("o", "Stary.rar"),
             k("o1", "Stary.r00"),
             // druhá „part1“ s tým istým menom = iný balík
-            k("c1b", "STRK7APT.part1.rar"),
+            k("c1b", "ZALOHA77.part1.rar"),
         ]);
         let p = |kl: &str| b.iter().find(|x| x.kluc.starts_with(kl)).unwrap();
         assert_eq!(b.len(), 5, "{b:#?}");
-        let r = p("RAR:strk7apt|");
+        let r = p("RAR:zaloha77|");
         assert_eq!(
             (r.casti.clone(), r.cisla.clone()),
             (vec!["c1".into(), "c2".into()], vec![1, 2])
         );
-        assert_eq!((r.meno.as_str(), r.druh), ("strk7aPt", "RAR"));
-        let r2 = p("RAR:strk7apt|/stiahnute#2");
+        assert_eq!((r.meno.as_str(), r.druh), ("zaloHa77", "RAR"));
+        let r2 = p("RAR:zaloha77|/stiahnute#2");
         assert_eq!(r2.casti, vec!["c1b".to_string()]);
         let z = p("7z:seria");
         assert_eq!(

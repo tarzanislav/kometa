@@ -1439,8 +1439,8 @@ mod testy {
     #[test]
     fn nazov_z_odkazu_s_pomlckami() {
         assert_eq!(
-            nazov_zo_slugu("sicko-web-dl-cz-kk-2025-1080p-mkv"),
-            "sicko-web-dl-cz-kk-2025-1080p.mkv"
+            nazov_zo_slugu("vylet-na-hory-cz-2025-1080p-mkv"),
+            "vylet-na-hory-cz-2025-1080p.mkv"
         );
         assert_eq!(
             nazov_zo_slugu("serial-s01-part2-rar"),
@@ -1490,7 +1490,7 @@ mod testy {
 
     #[test]
     fn co_ide_do_ytdlp() {
-        assert!(len_ytdlp("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(len_ytdlp("https://www.youtube.com/watch?v=skuska00001"));
         assert!(len_ytdlp("https://www.tiktok.com/@a/video/1"));
         assert!(!len_ytdlp("https://player.vimeo.com/video/1"));
         assert!(!len_ytdlp("https://example.sk/clanok"));
