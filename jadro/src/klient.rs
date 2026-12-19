@@ -5,13 +5,14 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ORIGIN, REFERER};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// User-Agent všetkých požiadaviek Komety (jediné miesto – jadro, účty aj meranie linky).
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                               (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 /// Čo používateľ chce – spoločné pre všetky druhy sťahovania.
 #[derive(Clone, Debug)]
 pub struct Nastavenia {
-    /// Adresa stránky, na ktorej je prehrávač vložený (Vimeo s obmedzením na doménu a pod.).
+    /// Adresa stránky, na ktorej je prehrávač vložený (vložené Vimeo a pod.).
     pub referer: Option<String>,
     pub hlavicky: Vec<(String, String)>,
     /// Počet spojení na jeden súbor / súbežných kúskov streamu.

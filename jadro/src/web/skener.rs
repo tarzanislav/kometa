@@ -1,10 +1,10 @@
-//! Skener stránok – nájde videá, streamy, prehrávače a súbory na akejkoľvek stránke.
+//! Skener stránok – nájde videá, streamy, prehrávače a súbory vložené na stránke.
 //!
 //! 1. stiahne stránku (bez prehliadača), 2. prejde značky, atribúty `data-*`, OpenGraph a JSON-LD,
 //! 3. v celom texte vrátane JavaScriptu a JSON hľadá adresy (aj zakódované `\/`, `/`, `&amp;`),
 //! 4. rozpozná vložené prehrávače a vnorené rámčeky prehľadá do hĺbky 2,
-//! 5. každému nálezu dá skóre a Referer – adresu stránky, kde je vložený (Vimeo s obmedzením
-//!    na doménu sa bez neho nedá prehrať ani stiahnuť).
+//! 5. každému nálezu dá skóre a Referer – adresu stránky, kde je vložený (vložené video Vimeo
+//!    sa prehrá len so stránkou, na ktorej je – ako v prehliadači).
 
 use super::html::{self, Znacka};
 use super::vzory::{self, Druh};
@@ -185,9 +185,9 @@ impl Zber {
         let mut poznamka = String::new();
         if p.poskytovatel.starts_with("Vimeo") {
             if p.url.contains("?h=") {
-                poznamka.push_str("neverejné video (kľúč h=…), ");
+                poznamka.push_str("video s kľúčom v odkaze (h=…), ");
             }
-            poznamka.push_str("pošle sa Referer stránky (pre videá obmedzené na doménu)");
+            poznamka.push_str("pošle sa adresa stránky, kde je video vložené");
         }
         self.vloz(Nalez {
             url: p.url,
@@ -820,7 +820,7 @@ mod testy {
             r#"<html><head><title>Lekcia 1</title>
             <meta property="og:image" content="/obr.jpg">
             <script>var ad = "https://pubads.g.doubleclick.net/vast/preroll.mp4";</script></head>
-            <body><iframe src="https://player.vimeo.com/video/76979871?h=8272103f6e&amp;title=0"></iframe>
+            <body><iframe src="https://player.vimeo.com/video/123456789?h=abcdef1234&amp;title=0"></iframe>
             <a href="https://vimeo.com/111111">Iné video autora</a>
             <a href="/materialy/skripta.pdf">Skriptá</a></body></html>"#,
             "https://kurz.sk/lekcia-1",
@@ -830,12 +830,12 @@ mod testy {
             (prvy.poskytovatel.as_str(), prvy.url.as_str()),
             (
                 "Vimeo",
-                "https://player.vimeo.com/video/76979871?h=8272103f6e"
+                "https://player.vimeo.com/video/123456789?h=abcdef1234"
             )
         );
         assert_eq!(prvy.referer, "https://kurz.sk/lekcia-1");
         assert_eq!(prvy.nazov, "Lekcia 1");
-        assert!(prvy.odporucane && prvy.poznamka.contains("kľúč h="));
+        assert!(prvy.odporucane && prvy.poznamka.contains("kľúčom v odkaze"));
         let odkaz = n.iter().find(|x| x.url.ends_with("111111")).unwrap();
         assert!(!odkaz.odporucane && odkaz.skore < prvy.skore);
         assert!(n.iter().any(|x| x.druh == Druh::Subor

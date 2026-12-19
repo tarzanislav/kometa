@@ -116,7 +116,7 @@
       <div>
         <h2 id="h-prehliadac">Stránky po prihlásení</h2>
         <p class="tlmene male">
-          Instagram, Facebook, platené kurzy alebo súkromné Vimeo: prihlás sa na stránke vo svojom prehliadači a vyber
+          Instagram, Facebook, kurzy, ktoré máš kúpené, alebo tvoje súkromné videá na Vimeo: prihlás sa na stránke vo svojom prehliadači a vyber
           ho tu. Kometa pri sťahovaní použije jeho prihlásenie. Najspoľahlivejší je Firefox; Chrome a Edge treba pri
           sťahovaní zavrieť.
         </p>

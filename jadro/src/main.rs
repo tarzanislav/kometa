@@ -87,6 +87,12 @@ enum Prikaz {
         #[arg(required = true)]
         vstupy: Vec<String>,
     },
+    /// Vypíše licenciu Komety a licencie cudzích súčastí (UnRAR, písma, knižnice)
+    Licencie {
+        /// Zoznam knižníc v Ruste s textami licencií (HTML)
+        #[arg(long)]
+        rust: bool,
+    },
     /// Stiahne súbor alebo stream (HLS/DASH sa spojí do jedného MKV alebo MP4)
     Stiahni {
         url: String,
@@ -391,6 +397,16 @@ async fn spusti(cli: Cli, zrusenie: CancellationToken) -> Vysledok<()> {
             Ok(())
         }
         Prikaz::Okno { port, bez_okna } => okno(port, bez_okna, zrusenie).await,
+        Prikaz::Licencie { rust } => {
+            let mut o = std::io::stdout().lock();
+            let t = if rust {
+                kometa_jadro::licencie::RUST_KNIZNICE_HTML.to_string()
+            } else {
+                kometa_jadro::licencie::text()
+            };
+            o.write_all(t.as_bytes())?;
+            Ok(())
+        }
         Prikaz::Skenuj { url, json, volby } => {
             let n = volby.nastavenia();
             let k = klient::klient(&n)?;

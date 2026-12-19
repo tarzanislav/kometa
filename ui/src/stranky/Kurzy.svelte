@@ -451,9 +451,9 @@
           }}
         >
           <label class="popis" for="z-nazov">Názov</label>
-          <input id="z-nazov" class="pole" bind:value={uprava.nazov} placeholder="Napríklad IT Akadémia" />
+          <input id="z-nazov" class="pole" bind:value={uprava.nazov} placeholder="Napríklad Moje kurzy" />
           <label class="popis" for="z-adresa">Adresa</label>
-          <input id="z-adresa" class="pole" bind:value={uprava.adresa} placeholder="https://www.vita.sk" autocomplete="url" />
+          <input id="z-adresa" class="pole" bind:value={uprava.adresa} placeholder="https://kurzy.example.com" autocomplete="url" />
           <label class="popis" for="z-meno">Prihlasovacie meno alebo e-mail</label>
           <input id="z-meno" class="pole" bind:value={uprava.meno} autocomplete="off" spellcheck="false" />
           <label class="popis" for="z-heslo">Heslo</label>
@@ -503,7 +503,7 @@
       }}
     >
       <label class="skryte" for="kurz-adresa">Iná adresa portálu alebo kurzu</label>
-      <input id="kurz-adresa" class="pole" bind:value={adresa} placeholder="https://www.vita.sk" autocomplete="url" />
+      <input id="kurz-adresa" class="pole" bind:value={adresa} placeholder="https://kurzy.example.com" autocomplete="url" />
       <button class="tl hlavne" disabled={!adresa.trim()}><Ikona meno="vonku" velkost={16} /> Otvoriť prehliadač</button>
     </form>
     <p class="male tlmene">

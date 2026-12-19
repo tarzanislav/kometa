@@ -178,7 +178,7 @@ pub async fn zisti(
                 .find(|a| matches!(vzory::medium(a), Some((vzory::Druh::Stream, _))))
                 .ok_or_else(|| {
                     Chyba::Format(
-                        "Bunny Stream: playlist sa nenašiel (obmedzenie na doménu?)".into(),
+                        "Bunny Stream: playlist sa nenašiel (video len pre stránku, kde je vložené?)".into(),
                     )
                 })?;
             let d = super::html::citaj(&text);

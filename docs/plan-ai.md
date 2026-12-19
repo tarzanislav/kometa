@@ -21,9 +21,10 @@ ostávajú.
   - prízvuk a melódia vety podľa interpunkcie a zmyslu (otázka, oznámenie, napätie);
   - tempo a pauzy podľa originálu; keď sa veta nezmestí do času, skráti sa preklad, nezrýchli hlas;
   - hlasitosť a dôraz podľa pôvodného hovoriaceho.
-- **Učenie prirodzeného prednesu** z nahrávok rozprávačov (audioknihy, staré rozprávky):
-  učí sa len *spôsob rozprávania* (tempo, pauzy, melódia, dôraz) a vždy z viacerých rozprávačov
-  naraz – nikdy farba hlasu konkrétneho človeka.
+- **Učenie prirodzeného prednesu** len z nahrávok s jasnou licenciou alebo so súhlasom
+  (napr. CC0 nahrávky, dobrovoľníci, ktorí súhlasili): učí sa len *spôsob rozprávania* (tempo,
+  pauzy, melódia, dôraz) a vždy z viacerých rozprávačov naraz – nikdy farba hlasu konkrétneho
+  človeka.
 
 ### Pravidlá
 
@@ -31,7 +32,7 @@ ostávajú.
 |---|---|
 | Hlasy | syntetické; farba hlasu len z nahrávok s jasnou licenciou (CC0) alebo od dospelých dobrovoľníkov so súhlasom |
 | Kontrola podobnosti | každá šablóna sa automaticky porovná so zdrojovými hlasmi (overenie hovoriaceho); ak sa niekomu priveľmi podobá, zamietne sa |
-| Súkromné nahrávky | nahrávky hercov a model prednesu naučený z nich ostávajú len v počítači používateľa – nejdú na GitHub ani do vydania |
+| Dáta na učenie | len z nahrávok s jasnou licenciou alebo so súhlasom; nahrávky a modely z nich nejdú na GitHub ani do vydania, kým licencia nedovoľuje šírenie |
 | Verejné šablóny | len z voľne licencovaných dát, zapísané v [zdroje.md](zdroje.md) |
 | Označenie | každá AI stopa je označená; pri zverejnení na YouTube treba v YouTube Studio priznať syntetický obsah |
 | Obsah | prekladať a dabovať vlastné videá, voľné diela alebo diela so súhlasom autora; cudzie videá nie |

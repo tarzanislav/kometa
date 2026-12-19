@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<title>Kometa – licencie knižníc v Ruste</title>
+<style>
+  body { font-family: sans-serif; max-width: 860px; margin: 0 auto; padding: 1rem; line-height: 1.4; }
+  @media (prefers-color-scheme: dark) { body { background: #222; color: #eee; } a { color: skyblue; } }
+  .text { max-height: 260px; overflow-y: auto; white-space: pre-wrap; background: rgba(127,127,127,.12); padding: .5rem; }
+  ul.kniznice { columns: 2; }
+</style>
+</head>
+<body>
+<h1>Kometa – licencie knižníc v Ruste</h1>
+<p>Kód Komety je pod licenciou MIT. Program obsahuje aj knižnice v Ruste uvedené nižšie, každú pod
+jej vlastnou licenciou. Súbor generuje <code>tools/licencie.sh</code> (cargo-about) z Cargo.lock –
+nemeň ho ručne. Ostatné cudzie súčasti (UnRAR, písma, pomocníci) sú v THIRD-PARTY-LICENSES.md.</p>
+<p><strong>UnRAR:</strong> balík unrar-ng-sys (MIT alebo Apache-2.0) obsahuje zdrojový kód knižnice
+UnRAR (© Alexander Roshal), na ktorý sa vzťahuje licencia UnRAR – plné znenie je v
+<code>licencie/UnRAR.txt</code>. UnRAR sa smie použiť len na rozbaľovanie, nie na tvorbu archivátora RAR.</p>
+<h2>Prehľad licencií</h2>
+<ul>
+{{#each overview}}<li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
+{{/each}}</ul>
+<h2>Texty licencií</h2>
+{{#each licenses}}
+<section>
+<h3 id="{{id}}">{{name}}</h3>
+<p>Používajú:</p>
+<ul class="kniznice">
+{{#each used_by}}<li><a href="{{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}">{{crate.name}} {{crate.version}}</a></li>
+{{/each}}</ul>
+<pre class="text">{{text}}</pre>
+</section>
+{{/each}}
+</body>
+</html>

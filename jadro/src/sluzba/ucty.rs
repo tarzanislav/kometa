@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
-const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+use crate::klient::USER_AGENT as UA;
 pub const SLUZBY: [&str; 3] = ["webshare", "fastshare", "datoid"];
 
 /// Názov služby pre ľudí („webshare“ → „Webshare“) – zároveň `zdroj` položiek vo fronte.
@@ -1371,10 +1371,10 @@ mod testy {
     fn nazvy_suborov_fastshare() {
         assert_eq!(
             nazov_z_odkazu_fastshare(
-                "https://fastshare.cloud/35565309/a.loose.end.web-dl.cz.5.1.es.5.1.2024.1080p.mkv"
+                "https://fastshare.cloud/12345678/nocna.obloha.cz.5.1.es.5.1.2024.1080p.mkv"
             )
             .as_deref(),
-            Some("a.loose.end.web-dl.cz.5.1.es.5.1.2024.1080p.mkv")
+            Some("nocna.obloha.cz.5.1.es.5.1.2024.1080p.mkv")
         );
         assert_eq!(
             nazov_z_odkazu_fastshare("https://fastshare.cz/123/Letn%C3%AD%20film.avi#x").as_deref(),
@@ -1386,8 +1386,8 @@ mod testy {
             None
         );
         assert_eq!(
-            nazov_z_hlavicky("attachment; filename=\"A.Loose.End.mkv\"").as_deref(),
-            Some("A.Loose.End.mkv")
+            nazov_z_hlavicky("attachment; filename=\"Nocna.Obloha.mkv\"").as_deref(),
+            Some("Nocna.Obloha.mkv")
         );
         assert_eq!(
             nazov_z_hlavicky(
@@ -1419,8 +1419,8 @@ mod testy {
     #[test]
     fn odkazy_webshare() {
         assert_eq!(
-            id_webshare("https://webshare.cz/#/file/4n4Lz3kP2/film-mkv").as_deref(),
-            Some("4n4Lz3kP2")
+            id_webshare("https://webshare.cz/#/file/Ab3Cd4Ef5/film-mkv").as_deref(),
+            Some("Ab3Cd4Ef5")
         );
         assert_eq!(
             id_webshare("https://webshare.cz/file/abc123/x").as_deref(),

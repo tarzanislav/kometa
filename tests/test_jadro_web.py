@@ -1,6 +1,6 @@
 """Skúška skenera stránok a prehrávačov jadra v Ruste na simulovanom webe.
 
-Simulovaný server ponúka: kurz s Vimeo v rámčeku v rámčeku (obmedzené na doménu, s kľúčom h),
+Simulovaný server ponúka: kurz s Vimeo v rámčeku v rámčeku (vložené, s kľúčom h),
 reklamy, odkaz na iné video, článok s JSON-LD, stránky s JW Playerom, Wistiou a Cloudflare Stream,
 verejné Vimeo s priamym MP4 (cez /config), Vimeo s heslom a s DRM a prázdnu stránku.
 Médiá vyrobí FFmpeg.
@@ -81,7 +81,7 @@ STRANKY = {
         <iframe src="https://securepubads.g.doubleclick.net/ads/frame.html"></iframe>
         <a href="https://vimeo.com/111111">Iné video autora</a></body></html>""",
     "/ramec/1": """<html><body><div class="obal">
-        <iframe src="https://player.vimeo.com/video/76979871?h=8272103f6e&amp;badge=0&amp;autopause=0"
+        <iframe src="https://player.vimeo.com/video/123456789?h=abcdef1234&amp;badge=0&amp;autopause=0"
             allow="autoplay; fullscreen"></iframe></div></body></html>""",
     "/clanok": """<html><head><meta property="og:title" content="Článok s videom">
         <script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoObject",
@@ -126,8 +126,8 @@ class Server(http.server.SimpleHTTPRequestHandler):
         ref = self.headers.get("Referer") or ""
         if u.path in STRANKY:
             return self.posli(200, STRANKY[u.path])
-        if u.path == "/vimeo/video/76979871":
-            if q.get("h") != ["8272103f6e"]:
+        if u.path == "/vimeo/video/123456789":
+            if q.get("h") != ["abcdef1234"]:
                 return self.posli(404, "<html>Sorry, we couldn’t find that page</html>")
             if not ref.startswith(BASE):
                 return self.posli(403, "<html><h1>Sorry</h1>Because of its privacy settings, this video cannot be played here.</html>")
@@ -218,7 +218,7 @@ def main() -> int:
         prvy = n[0] if n else {}
         skontroluj("skener: Vimeo z vnoreného rámčeka je prvé a odporúčané",
                    prvy.get("poskytovatel") == "Vimeo" and prvy.get("odporucane")
-                   and prvy.get("url") == "https://player.vimeo.com/video/76979871?h=8272103f6e", prvy or se)
+                   and prvy.get("url") == "https://player.vimeo.com/video/123456789?h=abcdef1234", prvy or se)
         skontroluj("skener: Referer je rámček, v ktorom je prehrávač", prvy.get("referer") == BASE + "/ramec/1",
                    prvy.get("referer"))
         skontroluj("skener: reklamy vynechané", not any("doubleclick" in x["url"] for x in n), [x["url"] for x in n])
@@ -233,9 +233,9 @@ def main() -> int:
                    (kod, se[-300:], list(out.glob("*")) if out.exists() else []))
 
         # 3) Vimeo bez Referera → zrozumiteľná rada, s Refererom → ide
-        kod, so, se = kometa("stiahni", "https://player.vimeo.com/video/76979871?h=8272103f6e", "-o", str(out))
-        skontroluj("Vimeo obmedzené na doménu bez Referera: rada", kod == 1 and "--referer" in se, (kod, se[-200:]))
-        kod, so, se = kometa("stiahni", "https://player.vimeo.com/video/76979871?h=8272103f6e", "--referer",
+        kod, so, se = kometa("stiahni", "https://player.vimeo.com/video/123456789?h=abcdef1234", "-o", str(out))
+        skontroluj("vložené Vimeo bez adresy stránky: rada", kod == 1 and "--referer" in se, (kod, se[-200:]))
+        kod, so, se = kometa("stiahni", "https://player.vimeo.com/video/123456789?h=abcdef1234", "--referer",
                              BASE + "/kurz/lekcia", "-o", str(out), "-n", "s_refererom")
         skontroluj("Vimeo s --referer", kod == 0 and (out / "s_refererom.mkv").exists(), (kod, se[-300:]))
 
@@ -284,7 +284,7 @@ def main() -> int:
                    (kod, se[-300:]))
 
         # 7c) YouTube jadro zatiaľ nesťahuje – jasná správa bez sieťovej požiadavky
-        kod, so, se = kometa("stiahni", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o", str(out))
+        kod, so, se = kometa("stiahni", "https://www.youtube.com/watch?v=skuska00001", "-o", str(out))
         skontroluj("YouTube: odkaz na okno Komety (kód 5)", kod == 5 and "okno Komety" in se, (kod, se[-200:]))
 
         # 8) prázdna stránka

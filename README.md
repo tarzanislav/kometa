@@ -2,8 +2,8 @@
 
 <h1 align="center">Kometa</h1>
 
-<p align="center">Sťahovanie videí a súborov z akejkoľvek stránky – s pokračovaním prerušeného sťahovania<br>
-YouTube · Vimeo (aj vložené) · Facebook · Instagram · TikTok (bez vodoznaku) · Webshare · Fastshare · Datoid · kurzy a články</p>
+<p align="center">Sťahovanie videí a súborov z webu – s pokračovaním prerušeného sťahovania<br>
+YouTube · Vimeo (aj vložené) · Facebook · Instagram · TikTok · Webshare · Fastshare · Datoid · kurzy a články</p>
 
 ![Sťahovanie](docs/stahovanie.png)
 
@@ -11,10 +11,9 @@ YouTube · Vimeo (aj vložené) · Facebook · Instagram · TikTok (bez vodoznak
 
 - **Moderné rozhranie** so 7 farebnými témami, každou v dennom aj nočnom režime (alebo podľa systému). Priebeh sťahovania je kométa so svietiacim jadrom; front má náhľady videí. Odkazy stačí vložiť `Ctrl+V` alebo pretiahnuť z prehliadača. Viac v [docs/dizajn.md](docs/dizajn.md).
 - **Sťahuje z YouTube, Facebooku, Instagramu, TikToku** a z ďalších viac ako 1000 stránok, ktoré podporuje [yt-dlp](https://github.com/yt-dlp/yt-dlp), aj z priamych odkazov na súbory.
-- **Akákoľvek stránka – vlastný skener.** Nájde video aj tam, kde ho iné nástroje nevidia: vložené prehrávače (Vimeo aj s obmedzením na doménu, YouTube, Wistia, Bunny, JW Player, Brightcove, Cloudflare Stream, Dailymotion, Loom…), streamy HLS/DASH, `<video>`, adresy schované v JavaScripte, OpenGraph a JSON-LD, aj prehrávače vo vnorených rámčekoch. Každému nálezu priradí skóre (reklamy idú preč) a správny Referer stránky.
+- **Skener stránok.** Nájde video vložené na stránke: prehrávače (Vimeo, YouTube, Wistia…), streamy HLS/DASH, `<video>`. Reklamné videá do výberu neberie a prehrávaču pošle adresu stránky, na ktorej je vložený – ako prehliadač.
 - **Viac spojení naraz.** Veľké súbory sa delia na úseky; voľné spojenie prevezme polovicu najväčšieho zvyšku a pri odmietnutí serverom (429/503) sa počet spojení sám zníži. Streamy HLS/DASH sa sťahujú po viacerých kúskoch súčasne.
 - **Playlisty a kanály.** Celý playlist alebo kanál YouTube (Videá, Shorts, Naživo) so zoznamom na výber: všetky, najnovších N alebo podľa filtra názvu. Ukladá sa do priečinka s názvom playlistu.
-- **TikTok bez vodoznaku.** Verzie s vodoznakom sa vynechávajú.
 - **Webshare.cz, Fastshare.cz a Datoid.cz** cez tvoj vlastný účet (Webshare a Datoid cez ich rozhranie pre programy). Súbory chránené heslom: heslo zadáš pri odkaze alebo pri položke.
 - **Archívy sa po stiahnutí samy rozbalia** – ZIP, 7z a RAR, aj zaheslované a rozdelené na časti (`.part1.rar`, `.7z.001`…). Rozdelený archív sa rozbalí, keď sú stiahnuté všetky časti.
 - **Strážca schránky** (aplikácia): skopíruješ odkaz (`Ctrl+C`) a Kometa ho zachytí – len odloží, alebo hneď stiahne.
@@ -33,17 +32,13 @@ YouTube · Vimeo (aj vložené) · Facebook · Instagram · TikTok (bez vodoznak
 - **Automatická aktualizácia:** nová verzia sa stiahne z GitHubu, overí kontrolným súčtom a nainštaluje, keď potvrdíš – inak sama pri ďalšom spustení.
 - Formáty: najlepšia kvalita, **Full HD 1080p presne** (keď ho video nemá, najbližšia kvalita), MP4 pre TV a mobil, najviac 1080p alebo 720p, MP3, zvuk v pôvodnej kvalite.
 
-| Jazykové stopy | Nastavenia a témy |
+| Nastavenia a témy | Nočný režim |
 |---|---|
-| ![Jazyky](docs/jazyky.png) | ![Nastavenia](docs/nastavenia.png) |
+| ![Nastavenia](docs/nastavenia.png) | ![Noc](docs/stahovanie-noc.png) |
 
-| Playlist / kanál | Prehľadať stránku |
+| Téma Súmrak | Nastavenia v noci |
 |---|---|
-| ![Playlist](docs/playlist.png) | ![Skener](docs/skener.png) |
-
-| Nočný režim | Téma Súmrak |
-|---|---|
-| ![Noc](docs/stahovanie-noc.png) | ![Súmrak](docs/tema-sumrak.png) |
+| ![Súmrak](docs/tema-sumrak.png) | ![Nastavenia v noci](docs/nastavenia-noc.png) |
 
 ## Inštalácia
 
@@ -143,7 +138,7 @@ Kometa sa po zachytení sama prepne na kartu *Zo schránky* priamo k novým odka
 
 Keď je Kometa v pozadí, zachytenie ohlási oznámením systému. **Klik na oznámenie** Kometu ukáže vpredu na karte *Zo schránky* (pri **Hneď stiahnuť** na karte *Sťahovanie*, kde odkaz práve je).
 
-Odkazy skopírované naraz (napr. všetky diely z fóra) sú pod spoločným nadpisom *Skopírované naraz* – celú skupinu označíš jedným kliknutím a priradíš jej heslo. Keď je heslo priamo v skopírovanom texte (riadok „Heslo: …“, „Password: …“), Kometa ho priradí odkazom z tej istej kópie sama (štítok *Heslo zo schránky*).
+Odkazy skopírované naraz (napr. všetky časti jedného archívu) sú pod spoločným nadpisom *Skopírované naraz* – celú skupinu označíš jedným kliknutím a priradíš jej heslo. Keď je heslo priamo v skopírovanom texte (riadok „Heslo: …“, „Password: …“), Kometa ho priradí odkazom z tej istej kópie sama (štítok *Heslo zo schránky*).
 
 ### Kurzy (aplikácia)
 Pre kurzy, na ktoré si prihlásený:
@@ -234,7 +229,7 @@ Video DVD a Blu-ray Kometa zatiaľ nenapaľuje.
 
 ### Účty
 - **Webshare / Fastshare / Datoid:** zadaj meno (pri Datoide e-mail) a heslo a klikni na **Prihlásiť**. Heslo sa uloží do systémovej kľúčenky (vo Windows *Správca poverení*), nikam inam sa neposiela. Na rýchle sťahovanie treba **VIP (Webshare)** alebo **kredit (Fastshare, Datoid)**. Kometa neobchádza obmedzenia bezplatných účtov.
-- **Stránky po prihlásení** (Instagram, Facebook, platené kurzy, súkromné Vimeo): prihlás sa v prehliadači a tu ho vyber – Kometa použije jeho prihlásenie (cookies) pri sťahovaní aj pri prehľadávaní stránok. Cookies sa použijú len vtedy, keď stránka prihlásenie naozaj žiada (najprv sa skúsi bez nich). Najspoľahlivejší je **Firefox**; Chrome a Edge treba pri sťahovaní zavrieť.
+- **Stránky po prihlásení** (Instagram, Facebook, kurzy, ktoré máš kúpené, tvoje súkromné videá na Vimeo): prihlás sa v prehliadači a tu ho vyber – Kometa použije jeho prihlásenie (cookies) pri sťahovaní aj pri prehľadávaní stránok. Cookies sa použijú len vtedy, keď stránka prihlásenie naozaj žiada (najprv sa skúsi bez nich). Najspoľahlivejší je **Firefox**; Chrome a Edge treba pri sťahovaní zavrieť.
 
 ### Nastavenia
 - **Vzhľad:** 7 tém (Kometa, Polárna žiara, Súmrak, Les, More, Levanduľa, Grafit) a režim podľa systému, deň alebo noc. Režim prepneš aj ikonami dole v bočnom paneli.
@@ -259,13 +254,14 @@ kometa okno                                        # okno Komety (rozhranie v ok
 kometa skenuj STRÁNKA                              # čo je na stránke (★ = odporúčané), --json pre program
 kometa info ODKAZ -j cs,sk                         # čo sa stiahne: kvality, jazyky a stopy – nič nesťahuje
 kometa stiahni ODKAZ -o PRIEČINOK -j cs,sk,en      # stránka, prehrávač, HLS/DASH → MKV (alebo --mp4), súbor
-kometa stiahni ODKAZ_NA_VIMEO --referer STRÁNKA    # video obmedzené na doménu, keď nemáš adresu celej stránky
+kometa stiahni ODKAZ_NA_VIMEO --referer STRÁNKA    # vložené video: adresa stránky, na ktorej je prehrávač
 kometa stiahni ODKAZ --max-vyska 1080 --json       # udalosti ako JSON pre okno Komety
 kometa stiahni ODKAZ --presne 1080                 # presne Full HD (keď ho video nemá, najbližšia kvalita)
 kometa spoj -o film.mkv video.ts "cs.ts#zvuk#cs#Čeština" "sk.ts#zvuk#sk#Slovenčina"   # vlastné súbory → MKV/MP4
 kometa spoj -o film.mp4 video.mp4 "sk.m4a#zvuk#sk#Slovenčina#dabing" "en.webm#zvuk#en#English#povodny" \
    "sk.srt#titulky#sk#Slovenčina" --kapitola "0=Úvod" --kapitola "95=Druhá časť" --obal nahlad.jpg \
    -t "Názov" --autor "Kanál" --datum 2024-05-17 --zdroj https://…   # titulky, kapitoly, údaje a obrázok
+kometa licencie                                    # licencia Komety a cudzích súčastí (--rust: knižnice v Ruste, HTML)
 ```
 
 YouTube a služby cez yt-dlp, jazykové stopy a účty sú v okne (`kometa okno`).
@@ -339,23 +335,33 @@ V priečinku [`jadro/`](jadro) je jadro Komety v Ruste: jeden spustiteľný súb
 - **zvuk Opus do `.opus` (Ogg) bez FFmpeg** – s názvom, autorom, kapitolami a obrázkom;
 - **vlastné spájanie do MKV aj MP4 – bez FFmpeg.** Číta MPEG-TS (H.264, AAC), MP4/fragmentované MP4 a Matroska/WebM (H.264, HEVC, AV1, VP9, AAC, Opus, MP3, AC-3, E-AC-3 – pri MKV dopočíta časy dekódovania snímok B), zapisuje Matroska aj MP4 s jazykmi, názvami, rolami (dabing, originál), predvolenou stopou a bodmi na pretáčanie. **Titulky** číta aj zapisuje – v MKV ako S_TEXT/UTF8, v MP4 ako 3GPP Timed Text (`tx3g`, čas bez titulku vyplnia prázdne vzorky); **kapitoly** (MKV Chapters, v MP4 zoznam `chpl` aj kapitolová stopa), **údaje o videu** (MKV Tags, MP4 `ilst`) a **obrázok** (príloha MKV, obal MP4). Nič sa neprekóduje, výsledok sa po zápise skontroluje. Zvláda B-snímky, edit listy aj nespojitosti časov v HLS. Pamäť ~10 MB aj pri veľkých súboroch. FFmpeg sa použije len pre formát, ktorý vlastné spájanie zatiaľ nepozná (napr. HEVC v MPEG-TS) – a nikdy potichu;
 - **skener stránok** – vlastný čítač HTML prejde stránku aj vnorené rámčeky (2 úrovne), nájde prehrávače, streamy a súbory v značkách, atribútoch `data-*`, metaúdajoch (Open Graph, JSON-LD) aj v skriptoch, vynechá reklamy a vyberie hlavné video. Či ide o stránku, stream alebo súbor, rozhodne obsah – nie len typ, ktorý pošle server;
-- **Vimeo** – verejné, neverejné (s kľúčom `h=…`) aj obmedzené na doménu: skener sám pošle adresu stránky, kde je video vložené (Referer). Pri videu s heslom povie, čo robiť;
+- **Vimeo** – verejné a vložené videá (aj odkaz s kľúčom `h=…`); pri vloženom videu pošle adresu stránky, kde je vložené. Súkromné video ani video s heslom bez hesla nestiahne.
 - **JW Player, Wistia, Cloudflare Stream a Bunny Stream** cez ich verejné rozhrania prehrávača;
-- **šifrovaný obsah (DRM) zámerne nesťahuje** – skončí kódom 2; živé vysielanie kódom 4; služby, ktoré jadro ešte nepozná (napr. YouTube), kódom 5 – tie sťahuje okno Komety cez yt-dlp. Príkazy sú v časti [Príkazový riadok](#príkazový-riadok).
+- **šifrovaný obsah (DRM) zámerne nesťahuje** – skončí kódom 2; živé vysielanie kódom 4; služby, ktoré jadro nepozná (napr. YouTube), kódom 5 – tie sťahuje okno Komety cez yt-dlp. Príkazy sú v časti [Príkazový riadok](#príkazový-riadok).
 
 
-Ďalej: vlastné sťahovanie z YouTube, titulky z Vimea a Android.
+Ďalej: titulky z Vimea a Android.
 
 ## Plán ďalšieho vývoja
 
-1. **Jadro v Ruste a aplikácia** – hotové: súbory, HLS, DASH, vlastné spájanie do MKV/MP4 bez FFmpeg, skener stránok, Vimeo a ďalšie prehrávače, front, účty Webshare/Fastshare, yt-dlp ako pomocník a natívne okno (Tauri). Jazykové stopy YouTube, inštalačné balíky a automatická aktualizácia sú hotové; od verzie 2.0 je Kometa len aplikácia, bez Pythonu. Ďalej vlastné sťahovanie z YouTube (yt-dlp ostane ako záloha), titulky a Android.
+1. **Jadro v Ruste a aplikácia** – hotové: súbory, HLS, DASH, vlastné spájanie do MKV/MP4 bez FFmpeg, skener stránok, Vimeo a ďalšie prehrávače, front, účty Webshare/Fastshare, yt-dlp ako pomocník a natívne okno (Tauri). Jazykové stopy YouTube, inštalačné balíky a automatická aktualizácia sú hotové; od verzie 2.0 je Kometa len aplikácia, bez Pythonu. Ďalej titulky a Android.
 2. **Titulky a preklad lokálnou AI** – prepis reči, preložené titulky vložené do MKV/MP4. Bez účtu, bez internetu, bez kreditov.
 3. **AI dabing** – preklad zvuku do iného jazyka ako nová zvuková stopa: šablóny hlasov (ženské a mužské, rôzny vek), prirodzený prednes, zachovaná hudba a zvuky pozadia. Podrobný plán a pravidlá (licencie hlasov, ochrana skutočných ľudí, označovanie) sú v [docs/plan-ai.md](docs/plan-ai.md).
 
-## Upozornenie
+## Zodpovedné používanie
 
-Kometa je určená na súkromné použitie. Sťahuj len obsah, na ktorý máš právo, a rešpektuj podmienky používania jednotlivých služieb.
+Kometa slúži na ukladanie obsahu, ku ktorému máš legálny prístup: vlastné videá a súbory, voľne šírené diela, kurzy, ktoré máš kúpené, a kópie pre vlastnú potrebu tam, kde ich zákon dovoľuje.
+
+- **Ochrany neobchádza.** Obsah chránený DRM a disky chránené proti kopírovaniu Kometa odmietne; kód na obchádzanie ochrán neobsahuje.
+- **Tvoje prihlásenie ostáva u teba.** Účty a cookies prehliadača sa použijú len na obsah, ku ktorému máš prístup ty, a neopúšťajú tvoj počítač.
+- **Rešpektuj autorov a služby.** Stiahnuté diela ďalej nešír bez súhlasu autora a dodržiavaj podmienky služby, z ktorej sťahuješ. Za to, čo sťahuješ, zodpovedáš ty.
+- **Pomocné programy.** YouTube a sociálne siete obsluhuje samostatný program yt-dlp, prevody FFmpeg. Kometa ich sťahuje z ich oficiálnych vydaní; nie sú jej súčasťou a majú vlastné licencie ([zoznam](THIRD-PARTY-LICENSES.md)).
+- **Držitelia práv:** ak v tomto repozitári vidíte problém, otvorte prosím [issue](https://github.com/tarzanislav/kometa/issues) – vyriešime ho.
+
+Kometa nie je spojená so službami, z ktorých vie sťahovať; ich názvy patria ich vlastníkom.
 
 ## Licencia
 
-[MIT](LICENSE). Kometa stojí na projektoch [yt-dlp](https://github.com/yt-dlp/yt-dlp) a [FFmpeg](https://ffmpeg.org); zoznam všetkých cudzích súčastí a ich licencií je v [docs/zdroje.md](docs/zdroje.md).
+Kód Komety: [MIT](LICENSE). Balíky obsahujú aj cudzie súčasti s vlastnými licenciami (napr. UnRAR, len na rozbaľovanie) – zoznam je v [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
+
+Pravidlá pre prispievateľov (skúšky len s vymyslenými údajmi, žiadne obchádzanie ochrán, nové súčasti a licencie): [docs/pravidla.md](docs/pravidla.md).

@@ -630,7 +630,7 @@ impl Sluzba {
                     format!("https://{url}")
                 };
                 if url::Url::parse(&url).is_err() {
-                    return Err(chyba("Zadaj adresu stránky, napríklad https://www.vita.sk"));
+                    return Err(chyba("Zadaj adresu stránky, napríklad https://kurzy.example.com"));
                 }
                 // ktorý kurz sa otvára (Vybrané kurzy, odkaz z materiálov) – tam pôjdu súbory
                 // stiahnuté v prehliadači

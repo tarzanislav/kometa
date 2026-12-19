@@ -16,6 +16,7 @@ pub mod http;
 pub mod klient;
 pub mod kusky;
 pub mod kvalita;
+pub mod licencie;
 pub mod media;
 pub mod sluzba;
 pub mod spajanie;

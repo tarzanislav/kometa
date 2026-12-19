@@ -38,6 +38,11 @@
       "icons/icon.ico"
     ],
     "publisher": "tarzanislav",
+    "resources": {
+      "../licencie/*": "licencie/",
+      "../THIRD-PARTY-LICENSES.md": "licencie/THIRD-PARTY-LICENSES.md",
+      "../LICENSE": "licencie/LICENSE-Kometa.txt"
+    },
     "homepage": "https://github.com/tarzanislav/kometa",
     "windows": {
       "nsis": {

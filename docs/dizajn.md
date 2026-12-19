@@ -66,5 +66,5 @@ Stupnica: 12 / 13 / 14,5 / 16,5 / 20 / 27 / 38 px. Čísla, ktoré sa menia (rý
 |---|---|
 | `Ctrl+V` kdekoľvek | vloží odkaz do sťahovania |
 | `Enter` v poli odkazov | stiahnuť (`Shift+Enter` = nový riadok) |
-| `Ctrl+1` … `Ctrl+4` | Sťahovanie, Jazykové stopy, Účty, Nastavenia |
+| `Ctrl+1` … `Ctrl+9` | karty v poradí bočného panela: v aplikácii Sťahovanie, Zo schránky, Kurzy, Jazykové stopy, Konverzia videa, Konverzia zvuku, Hudobné CD, Napaľovanie, Účty (Nastavenia skratku nemajú); v `kometa okno` Sťahovanie, Jazykové stopy, Konverzia videa, Konverzia zvuku, Hudobné CD, Napaľovanie, Účty, Nastavenia (`Ctrl+1` … `Ctrl+8`) |
 | pretiahnutie odkazu z prehliadača | pridá ho do sťahovania |
