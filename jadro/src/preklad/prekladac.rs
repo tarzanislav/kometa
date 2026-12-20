@@ -354,36 +354,41 @@ impl Balicky {
     /// (najviac tri modely), jazyky [`PRESTUPNE`] v poradí prednosti – napr. ru-cs a cs-sk pre
     /// ru → sk; `None`, keď to nainštalované modely nedokážu.
     pub fn trasa(&self, zdroj: &str, ciel: &str) -> Option<Vec<Par>> {
-        let priamy = Par::new(zdroj, ciel);
-        if self.je_nainstalovany(&priamy) {
-            return Some(vec![priamy]);
-        }
-        let nainstalovane: HashSet<Par> = self.nainstalovane().into_iter().collect();
-        let stredne: Vec<&str> = PRESTUPNE
-            .iter()
-            .copied()
-            .filter(|&p| p != zdroj && p != ciel)
-            .collect();
-        for &stred in &stredne {
-            let (a, b) = (Par::new(zdroj, stred), Par::new(stred, ciel));
-            if nainstalovane.contains(&a) && nainstalovane.contains(&b) {
-                return Some(vec![a, b]);
-            }
-        }
-        for &prvy in &stredne {
-            for &druhy in stredne.iter().filter(|&&m| m != prvy) {
-                let retaz = vec![
-                    Par::new(zdroj, prvy),
-                    Par::new(prvy, druhy),
-                    Par::new(druhy, ciel),
-                ];
-                if retaz.iter().all(|p| nainstalovane.contains(p)) {
-                    return Some(retaz);
-                }
-            }
-        }
-        None
+        trasa_z(&self.nainstalovane().into_iter().collect(), zdroj, ciel)
     }
+}
+
+/// Trasa z dostupných párov: priamy model, inak najkratšia reťaz cez iné jazyky (najviac tri
+/// modely), jazyky [`PRESTUPNE`] v poradí prednosti (pozri [`Balicky::trasa`]).
+pub fn trasa_z(pary: &HashSet<Par>, zdroj: &str, ciel: &str) -> Option<Vec<Par>> {
+    let priamy = Par::new(zdroj, ciel);
+    if pary.contains(&priamy) {
+        return Some(vec![priamy]);
+    }
+    let stredne: Vec<&str> = PRESTUPNE
+        .iter()
+        .copied()
+        .filter(|&p| p != zdroj && p != ciel)
+        .collect();
+    for &stred in &stredne {
+        let (a, b) = (Par::new(zdroj, stred), Par::new(stred, ciel));
+        if pary.contains(&a) && pary.contains(&b) {
+            return Some(vec![a, b]);
+        }
+    }
+    for &prvy in &stredne {
+        for &druhy in stredne.iter().filter(|&&m| m != prvy) {
+            let retaz = vec![
+                Par::new(zdroj, prvy),
+                Par::new(prvy, druhy),
+                Par::new(druhy, ciel),
+            ];
+            if retaz.iter().all(|p| pary.contains(p)) {
+                return Some(retaz);
+            }
+        }
+    }
+    None
 }
 
 /// Prekladače trasy načítané naraz (každý model raz), pripravené prekladať vo viacerých vláknach.
@@ -421,6 +426,23 @@ impl PrekladTrasou {
         for (par, prekladac) in jedinecne.into_iter().zip(nacitane) {
             let prekladac = prekladac.map_err(|e| Chyba::Ine(format!("model {par}: {e}")))?;
             prekladace.insert(par, prekladac);
+        }
+        Ok(Self { trasa, prekladace })
+    }
+
+    /// Načíta modely trasy z daných súborov (napr. modely nájdené v úložisku Komety alebo IRIS).
+    pub fn zo_suborov(trasa: Vec<Par>, cesty: &HashMap<Par, PathBuf>) -> Result<Self, Chyba> {
+        let mut prekladace = HashMap::new();
+        for par in &trasa {
+            if prekladace.contains_key(par) {
+                continue;
+            }
+            let cesta = cesty
+                .get(par)
+                .ok_or_else(|| Chyba::Ine(format!("chýba model {par}")))?;
+            let p =
+                Prekladac::nacitaj(cesta).map_err(|e| Chyba::Ine(format!("model {par}: {e}")))?;
+            prekladace.insert(par.clone(), p);
         }
         Ok(Self { trasa, prekladace })
     }

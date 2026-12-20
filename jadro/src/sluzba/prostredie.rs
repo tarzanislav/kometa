@@ -35,6 +35,15 @@ pub trait Prostredie: Send + Sync {
     fn vyber_obrazok(&self, zaciatok: &str) -> String {
         vyber_obrazok(zaciatok)
     }
+    /// Výber videí a titulkov (alebo priečinkov) na preklad titulkov. Prázdne = zrušené.
+    fn vyber_na_preklad(&self, priecinky: bool, zaciatok: &str) -> Vec<String> {
+        vyber_suborov(
+            &VYBER_NA_PREKLAD,
+            priecinky,
+            zaciatok,
+            "KOMETA_SKUSKA_VYBER",
+        )
+    }
     /// Otvorí súbor v predvolenej aplikácii (prehľad kurzu v prehliadači).
     fn spusti_subor(&self, subor: &Path) {
         otvor_v_systeme(subor);
@@ -489,6 +498,15 @@ pub fn vyber_napalovania(druh: &str) -> (&'static Vyber<'static>, bool) {
         _ => (&VYBER_NA_DISK, false),
     }
 }
+
+/// Výber pre kartu Titulky a preklad.
+pub const VYBER_NA_PREKLAD: Vyber<'static> = Vyber {
+    nadpis_suborov: "Videá alebo titulky na preklad",
+    nadpis_priecinka: "Priečinok s videami na preklad",
+    filter: "Video a titulky",
+    pripony: &super::preklady::PRIPONY,
+    viac: true,
+};
 
 /// Výber obrázka obalu.
 pub const VYBER_OBALU: Vyber<'static> = Vyber {

@@ -1,6 +1,6 @@
 [workspace.package]
 # verzia vydania Komety – jediný zdroj (aplikácia, jadro, postup vydania)
-version = "2.7.3"
+version = "2.8.0"
 
 [workspace]
 resolver = "2"

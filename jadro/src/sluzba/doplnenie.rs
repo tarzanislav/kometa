@@ -12,6 +12,7 @@
 
 use super::fronta::Stav;
 use super::jazyky::stopy;
+use super::spracovanie::titulky::iris;
 use super::spracovanie::titulky::vloz::{self, Vlozenie};
 use super::spracovanie::titulky::ziskaj::{self, Ciele, Ziadost};
 use super::spracovanie::ulohy::Rad;
@@ -33,6 +34,8 @@ const CAKA: &str = "Čaká na doplnenie titulkov";
 /// titulkami a so súborom MKV/MP4 na disku.
 fn vhodna(p: &super::fronta::Polozka) -> bool {
     p.stav == Stav::Hotovo
+        // video čaká na preklad v „2 Prekladá sa“ – súbor sa nesmie meniť
+        && !p.chranena()
         && p.jazyky.is_some()
         && !p.titulky_chybaju.is_empty()
         && Path::new(&p.subor).is_file()
@@ -209,6 +212,35 @@ async fn jedna(v: &Arc<Vnutro>, id: &str) -> Vysledok<Doplnene> {
             (j, o)
         })
         .collect();
+    // strojový preklad IRIS (offline), keď je zapnutý a modely sú – preloží sa hneď (doplnenie
+    // je samo úloha radu spracovania)
+    let ciele: Vec<String> = if o.titulky == "vybrane" {
+        o.titulky_jazyky.clone()
+    } else {
+        zvuky.iter().map(|(k, _)| k.clone()).collect()
+    };
+    let prekladac: Option<Arc<dyn ziskaj::Prekladac>> = if o.titulky_iris {
+        let volby = iris::volby(&v.nastavenia.lock().unwrap());
+        let orig2 = orig.clone();
+        tokio::task::spawn_blocking(move || {
+            iris::IrisPrekladac::z_volieb(volby, orig2.as_deref(), &ciele).ok()
+        })
+        .await
+        .ok()
+        .flatten()
+        .map(|p| Arc::new(p) as Arc<dyn ziskaj::Prekladac>)
+    } else {
+        None
+    };
+    let (v2, id2) = (Arc::downgrade(v), id.to_string());
+    let priebeh: ziskaj::Priebeh = Arc::new(move |t: &str| {
+        if let Some(v) = v2.upgrade() {
+            v.fronta
+                .lock()
+                .unwrap()
+                .uprav(&id2, |x| x.krok = t.to_string());
+        }
+    });
     let ziadost = Ziadost {
         info: &info,
         nacitane,
@@ -223,7 +255,9 @@ async fn jedna(v: &Arc<Vnutro>, id: &str) -> Vysledok<Doplnene> {
         zvuk_originalu: orig_kod.as_deref(),
         auto: o.titulky_auto,
         uz_ma: &mame,
-        prekladac: None,
+        prekladac,
+        odlozit_iris: false,
+        priebeh: Some(priebeh),
     };
     let tmp = cesta
         .parent()

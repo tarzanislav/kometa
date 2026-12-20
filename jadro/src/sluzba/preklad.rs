@@ -1,5 +1,6 @@
 //! Nastavenia → Preklad titulkov: stav prekladových modelov, ich stiahnutie, zrušenie a odstránenie,
-//! priečinok prekladov a počet vlákien. Samotný preklad pri sťahovaní videí pribudne v ďalšom kroku.
+//! priečinok prekladov a počet vlákien. Samotný preklad je vo vrstve titulkov
+//! ([`super::spracovanie::titulky::iris`]) a v rade prekladov ([`super::preklady`]).
 //!
 //! Modely sa sťahujú po jednom (rad), cez spoločné HTTP s pokračovaním a so stropom linky. Stav
 //! modelov (nainštalovaný / chýba / z aplikácie IRIS) sa zisťuje na pozadí – overenie súčtu veľkého

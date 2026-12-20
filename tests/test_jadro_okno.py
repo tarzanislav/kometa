@@ -2770,6 +2770,284 @@ def priprav_jazyky() -> tuple[Path, str]:
     return nastroj, "https://www.youtube.com/watch?v=skuska00001"
 
 
+def preklad_titulkov(out: Path):
+    """Krok I5: preklad titulkov IRIS pri sťahovaní – video do „2 Prekladá sa“, lístok úlohy, preklad v rade,
+    vloženie a presun do „3 Preložené“; ochrana pred hromadným mazaním, Zrušiť preklad, zmenené video, reštart."""
+    print("Preklad titulkov IRIS: priečinok prekladov, rad a ochrana")
+    nastroj = D / "falosny-yt-dlp"
+    cfg = D / "cfg-i5"
+    modely = cfg / "preklad" / "modely"
+    modely.mkdir(parents=True)
+    for meno in ("skuska-ru-cs-int8.iris", "skuska-cs-sk-int8.iris"):
+        (modely / meno).write_bytes(MODELY_IRIS[meno])
+    caka = D / "i5-caka"
+    caka.write_text("1", encoding="utf-8")
+    env = dict(KOMETA_YTDLP=str(nastroj), KOMETA_PREKLAD_KATALOG=str(D / "preklad-katalog.json"),
+               KOMETA_SKUSKA_PREKLAD_CAKA=str(caka))
+    vystup = out / "i5"
+    koren = vystup / "Preklady"
+    rad = cfg / "preklad" / "rad"
+    volby = {"poradie": ["cs"], "original": True, "zvuk": "aac", "kontajner": "mkv", "kvalita": "Najlepšia",
+             "rezim": "video", "bez_jazykov": "povodny", "titulky": "vybrane", "titulky_auto": True,
+             "titulky_jazyky": ["cs", "sk"], "titulky_original": True}
+    iris_stopy = [("subtitle", "subrip", "cze", "Čeština – strojový preklad IRIS (z ruštiny)", 0),
+                  ("subtitle", "subrip", "slo", "Slovenčina – strojový preklad IRIS (z ruštiny)", 0),
+                  ("subtitle", "subrip", "rus", "Ruština – automaticky rozpoznané (originál)", 0)]
+    u1 = "https://www.youtube.com/watch?v=ruvideo0001"
+    u2 = "https://www.youtube.com/watch?v=ruvideo0002"
+    u3 = "https://www.youtube.com/watch?v=ruvideo0003"
+    o = Okno(cfg, **env)
+    try:
+        o.data("ulozit_nastavenia", {"outdir": str(vystup), "preklad_rezim": "rychly"})
+        CESTY.clear()
+        o.data("pridat_vybrane", [{"url": u1, "title": "Ruské", "predpona": "01_"}], "video", "Kanál RU", volby)
+        s = o.cakaj(lambda s: ((polozka(s, u1) or {}).get("preklad") or {}).get("stav") == "bezi", 120)
+        p1 = polozka(s, u1)
+        v2 = koren / "2 Prekladá sa" / "Kanál RU"
+        videa = sorted(v2.glob("01_*.mkv"))
+        listky = sorted(rad.glob("*.json"))
+        l = json.loads(listky[0].read_text(encoding="utf-8")) if listky else {}
+        skontroluj("preklad: priečinok prekladov s 1 Na preklad, 2 Prekladá sa, 3 Preložené",
+                   all((koren / x).is_dir() for x in ("1 Na preklad", "2 Prekladá sa", "3 Preložené")))
+        skontroluj("preklad: stiahnuté video čaká v „2 Prekladá sa/<kanál>“ s lístkom a titulkami originálu (.srt)",
+                   p1["stav"] == "hotovo" and p1["preklad"]["chraneny"] and len(videa) == 1
+                   and l.get("ciele") == ["cs", "sk"] and l.get("z") == "ru" and l.get("velkost") == videa[0].stat().st_size
+                   and (v2 / l.get("zdroj", "-")).is_file() and Path(l["video"]) == videa[0]
+                   and (v2 / (videa[0].name + ".preklad.json")).is_file()
+                   and not any("tlang" in c for c in CESTY), (p1, videa, l, CESTY))
+        # ochrana: žiadne hromadné mazanie ani čistenie frontu položku ani súbor nezoberie
+        r = o.data("vycistit_hotove")
+        skontroluj("ochrana: Vyčistiť hotové nechá položku, ktorá čaká na preklad",
+                   polozka(o.data("stav"), u1) is not None and r["chranene"] == 1, r)
+        r = o.data("odstranit", [p1["id"]])
+        skontroluj("ochrana: Odstrániť / Vymazať frontu (Jazykové stopy) položku nezoberie",
+                   polozka(o.data("stav"), u1) is not None and r == {"odstranene": 0, "chranene": 1}, r)
+        r = o.data("vycistit_front")
+        skontroluj("ochrana: Vyčistiť front nechá položku, ktorá čaká na preklad",
+                   polozka(o.data("stav"), u1) is not None and r["chranene"] == 1, r)
+        r = o.data("subory_na_zmazanie", None)
+        skontroluj("ochrana: Vymazať stiahnuté súbory video na preklad nepočíta", r["pocet"] == 0 and r["chranene"] == 1, r)
+        r = o.data("zmazat_subory", None)
+        r2 = o.data("zmazat_subory", [p1["id"]])
+        skontroluj("ochrana: Vymazať stiahnuté súbory nechá video aj položku",
+                   videa[0].is_file() and polozka(o.data("stav"), u1) is not None and r["zmazane"] == 0
+                   and r2["zmazane"] == 0, (r, r2))
+        skontroluj("ochrana: doplnenie titulkov video na preklad nemení", o.data("titulky_doplnit", [p1["id"]]) == 0)
+        caka.unlink()
+        s = o.cakaj(lambda s: (polozka(s, u1).get("preklad") or {}).get("stav") in ("hotovo", "chyba", "zastavene"), 120)
+        p1 = polozka(s, u1)
+        v3 = koren / "3 Preložené" / "Kanál RU"
+        hotove = sorted(v3.glob("01_*.mkv"))
+        tit = [x for x in (prud(hotove[0]) if hotove else []) if x[0] == "subtitle"]
+        skontroluj("preklad: titulky CZ a SK (IRIS, slovenčina z češtiny) vložené, video v „3 Preložené/<kanál>“",
+                   p1["preklad"]["stav"] == "hotovo" and len(hotove) == 1 and tit == iris_stopy
+                   and p1["subor"] == hotove[0].name and not p1["preklad"]["chraneny"], (p1, hotove, tit))
+        skontroluj("preklad: v „2 Prekladá sa“ nič neostalo, pri videe v „3 Preložené“ žiadne pracovné súbory, rad prázdny",
+                   not v2.exists() and sorted(x.name for x in v3.iterdir()) == [hotove[0].name]
+                   and not list(rad.glob("*.json")), (list(v3.iterdir()), list(rad.glob("*"))))
+        kap, tagy, obal, _ = doplnky(hotove[0])
+        skontroluj("preklad: údaje o videu, kapitoly a obrázok ostali po vložení titulkov",
+                   kap == [(0.0, "Začiatok"), (1.5, "Koniec")] and tagy.get("artist") == "Kanál" and obal, (kap, tagy))
+        skontroluj("preklad: v zázname priebeh a súhrn",
+                   any("Preklad titulkov IRIS: Preložené titulky pri 1 videách" in z for z in s["zaznam"]), s["zaznam"][-6:])
+        r = o.data("vycistit_hotove")
+        skontroluj("po preklade: Vyčistiť hotové položku odstráni (súbor ostane)",
+                   polozka(o.data("stav"), u1) is None and hotove[0].is_file(), r)
+        # Zrušiť preklad: jednotlivé video (priečinok s názvom videa), súbory ostanú
+        caka.write_text("1", encoding="utf-8")
+        o.data("pridat_vybrane", [{"url": u2, "title": "Ruské 2"}], "video", "", volby)
+        s = o.cakaj(lambda s: ((polozka(s, u2) or {}).get("preklad") or {}).get("stav") == "bezi", 120)
+        p2 = polozka(s, u2)
+        jednotlive = [d for d in (koren / "2 Prekladá sa").iterdir() if d.is_dir()]
+        skontroluj("preklad: jednotlivé video v priečinku s názvom videa",
+                   len(jednotlive) == 1 and any(f.suffix == ".mkv" and f.stem.startswith(jednotlive[0].name)
+                                                for f in jednotlive[0].iterdir()), jednotlive)
+        if not preklad_v_okne(o, p2):
+            skontroluj("Zrušiť preklad", o.data("preklad_uloha_zrusit", p2["id"]) is True)
+        s = o.cakaj(lambda s: (polozka(s, u2).get("preklad") or {}).get("stav") == "zrusene", 20)
+        skontroluj("Zrušiť preklad: súbory ostali, lístok zmizol, položku už možno odstrániť",
+                   any(f.suffix == ".mkv" for f in jednotlive[0].iterdir()) and not list(rad.glob("*.json"))
+                   and not any(f.name.endswith(".preklad.json") for f in jednotlive[0].iterdir())
+                   and o.data("odstranit", [p2["id"]])["odstranene"] == 1, list(jednotlive[0].iterdir()))
+        # zmenené video: preklad sa uloží ako .srt do „3 Preložené“, video sa neprepíše
+        o.data("pridat_vybrane", [{"url": u3, "title": "Ruské 3", "predpona": "02_"}], "video", "Kanál RU", volby)
+        s = o.cakaj(lambda s: ((polozka(s, u3) or {}).get("preklad") or {}).get("stav") == "bezi", 120)
+        zmenene = sorted(v2.glob("02_*.mkv"))[0]
+        with open(zmenene, "ab") as f:
+            f.write(b"\0" * 16)
+        obsah = zmenene.read_bytes()
+        caka.unlink()
+        s = o.cakaj(lambda s: (polozka(s, u3).get("preklad") or {}).get("stav") in ("hotovo", "chyba", "zastavene"), 120)
+        p3 = polozka(s, u3)
+        srt3 = sorted(x.name for x in v3.glob("02_*.srt"))
+        skontroluj("zmenené video: úloha zastavená s dôvodom, preklad ako .srt v „3 Preložené“, video bez zmeny",
+                   p3["preklad"]["stav"] == "zastavene" and "zmenilo" in p3["preklad"]["dovod"]
+                   and srt3 == [f"{zmenene.stem}.cs.srt", f"{zmenene.stem}.sk.srt"] and zmenene.read_bytes() == obsah
+                   and not p3["preklad"]["chraneny"], (p3, srt3))
+        # reštart: rad sa obnoví z lístka a preklad dokončí
+        caka.write_text("1", encoding="utf-8")
+        u4 = "https://www.youtube.com/watch?v=ruvideo0004"
+        o.data("pridat_vybrane", [{"url": u4, "title": "Ruské 4", "predpona": "03_"}], "video", "Kanál RU", volby)
+        o.cakaj(lambda s: ((polozka(s, u4) or {}).get("preklad") or {}).get("stav") == "bezi", 120)
+    finally:
+        o.zatvor()
+    skontroluj("reštart: lístok úlohy ostal v rade aj pri videe", len(list(rad.glob("*.json"))) == 1
+               and len(list(v2.glob("03_*.mkv.preklad.json"))) == 1, list(rad.glob("*")))
+    caka.unlink()
+    o = Okno(cfg, **env)
+    try:
+        s = o.cakaj(lambda s: ((polozka(s, u4) or {}).get("preklad") or {}).get("stav") in ("hotovo", "chyba"), 120)
+        p4 = polozka(s, u4)
+        hotove = sorted(v3.glob("03_*.mkv"))
+        tit = [x for x in (prud(hotove[0]) if hotove else []) if x[0] == "subtitle"]
+        skontroluj("reštart: preklad sa po spustení dokončil (video v „3 Preložené“)",
+                   p4["preklad"]["stav"] == "hotovo" and len(hotove) == 1 and tit == iris_stopy
+                   and not list(rad.glob("*.json")), (p4, hotove, tit))
+        # karta Jazykové stopy: preloží hneď, výsledok rovno v „3 Preložené/<názov videa>“
+        o.data("jazyky_nacitat", u1)
+        o.data("jazyky_stiahnut", dict(volby, poradie=[]))
+        j = o.cakaj(lambda s: not s["jazyky"]["busy"], 120)["jazyky"]
+        f = Path(j["file"]) if j["file"] else None
+        tit = [x for x in (prud(f) if f else []) if x[0] == "subtitle"]
+        skontroluj("karta Jazykové stopy: preklad IRIS hneď, súbor v „3 Preložené/<názov videa>“ (zvuk RU → CZ zapnuté)",
+                   j["text"] == "Hotovo" and f is not None and f.parent.parent == koren / "3 Preložené"
+                   and [x[3] for x in tit] == [x[3] for x in iris_stopy] and tit[0][4] == 1
+                   and any("preklad IRIS z RU" in x for x in j["log"]), (j, tit))
+    finally:
+        o.zatvor()
+
+
+def preklad_v_okne(o: Okno, p: dict) -> bool:
+    """Sťahovanie v Chromiu: položka, ktorá čaká na preklad – stav, Vyčistiť hotové ju nechá, bez koša, Zrušiť preklad
+    s potvrdením; karta Titulky a preklad. Vráti False, keď Playwright nie je."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return False
+    with sync_playwright() as pw:
+        b = pw.chromium.launch()
+        try:
+            s = b.new_page(viewport={"width": 1280, "height": 1000})
+            chyby = []
+            s.on("pageerror", lambda e: chyby.append(str(e)))
+            s.route("**/i.ytimg.com/**", lambda r: r.fulfill(status=204, body=""))
+            s.goto(o.url)
+            s.get_by_role("heading", name="Sťahovanie").wait_for(timeout=15000)
+            pol = s.locator("article.polozka", has_text="Zrušiť preklad").first
+            pol.wait_for(timeout=15000)
+            skontroluj("okno: položka čaká na preklad – stav „Prekladá sa“, bez koša, tlačidlo Zrušiť preklad",
+                       pol.get_by_text("Prekladá sa", exact=True).count() == 1
+                       and pol.get_by_role("button", name="Odstrániť").count() == 0
+                       and pol.get_by_role("button", name="Zrušiť a odstrániť").count() == 0)
+            s.get_by_role("button", name="Vyčistiť hotové").click()
+            s.locator(".toast", has_text="na preklad titulkov – ostali").first.wait_for(timeout=5000)
+            skontroluj("okno: Vyčistiť hotové nechá položku, ktorá čaká na preklad (a povie to)",
+                       polozka(o.data("stav"), p["url"]) is not None)
+            pol.get_by_role("button", name="Zrušiť preklad").click()
+            pol.get_by_role("alertdialog", name="Zrušiť preklad").wait_for(timeout=5000)
+            pol.get_by_role("button", name="Áno, zrušiť preklad").click()
+            s.locator(".toast", has_text="Preklad je zrušený").first.wait_for(timeout=10000)
+            s.get_by_role("button", name="Titulky a preklad").first.click()
+            s.get_by_role("heading", name="Titulky a preklad", exact=True).wait_for(timeout=10000)
+            s.get_by_role("heading", name="Rad prekladov").wait_for(timeout=10000)
+            s.get_by_text("Zrušené", exact=True).first.wait_for(timeout=10000)
+            skontroluj("okno: karta Titulky a preklad – rad prekladov so zrušenou úlohou, priečinky 1/2/3",
+                       s.get_by_text("Zrušené", exact=True).count() >= 1
+                       and s.get_by_role("button", name="2 Prekladá sa").count() == 1)
+            if os.environ.get("KOMETA_SNIMKY"):
+                s.screenshot(path=str(Path(os.environ["KOMETA_SNIMKY"]) / "titulky-a-preklad.png"))
+            skontroluj("okno prekladov bez chýb JavaScriptu", not chyby, chyby[:5])
+        finally:
+            b.close()
+    return True
+
+
+def preklad_karta(out: Path):
+    """Karta Titulky a preklad: priečinok z „1 Na preklad“ sa presunie celý a do „3 Preložené“ ide až po preložení
+    všetkých videí; samotné .srt; súbor s kapitolami dostane .srt vedľa; príkaz kometa preloz."""
+    print("Preklad titulkov IRIS: karta Titulky a preklad a príkaz kometa preloz")
+    cfg = D / "cfg-i5k"
+    modely = cfg / "preklad" / "modely"
+    modely.mkdir(parents=True)
+    for meno in ("skuska-ru-cs-int8.iris", "skuska-cs-sk-int8.iris"):
+        (modely / meno).write_bytes(MODELY_IRIS[meno])
+    caka = D / "i5k-caka"
+    caka.write_text("1", encoding="utf-8")
+    vystup = out / "i5k"
+    koren = vystup / "Preklady"
+    seria = koren / "1 Na preklad" / "Seriál"
+    seria.mkdir(parents=True)
+    srt = D / "ru.srt"
+    srt.write_text("1\n00:00:00,300 --> 00:00:01,400\nпривет\n\n2\n00:00:01,600 --> 00:00:02,800\nкак дела\n",
+                   encoding="utf-8")
+    kap = D / "kapitoly.txt"
+    kap.write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1500\ntitle=Prvá\n", encoding="utf-8")
+    zaklad = [FF, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=25",
+              "-f", "lavfi", "-i", "sine=frequency=500", "-i", str(srt)]
+    kodeky = ["-t", "3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-c:s", "srt",
+              "-metadata:s:a:0", "language=rus", "-metadata:s:s:0", "language=rus"]
+    subprocess.run([*zaklad, "-map", "0:v", "-map", "1:a", "-map", "2:s", *kodeky, str(seria / "Diel 1.mkv")], check=True)
+    subprocess.run([*zaklad, "-i", str(kap), "-map", "0:v", "-map", "1:a", "-map", "2:s", "-map_chapters", "3", *kodeky,
+                    str(seria / "Diel 2.mkv")], check=True)
+    (seria / "obal.jpg").write_bytes(b"\xff\xd8\xff obrazok")
+    (seria / "Popis" / "info.txt").parent.mkdir()
+    (seria / "Popis" / "info.txt").write_text("popis", encoding="utf-8")
+    shutil.copy(srt, koren / "1 Na preklad" / "Film.ru.srt")
+    diel2 = (seria / "Diel 2.mkv").read_bytes()
+    o = Okno(cfg, KOMETA_PREKLAD_KATALOG=str(D / "preklad-katalog.json"), KOMETA_SKUSKA_PREKLAD_CAKA=str(caka))
+    try:
+        o.data("ulozit_nastavenia", {"outdir": str(vystup), "preklad_rezim": "rychly"})
+        n = o.data("preklady_nacitaj", [str(koren / "1 Na preklad")])["subory"]
+        m = {x["meno"]: x for x in n}
+        skontroluj("karta: titulky nájdené podľa značky stopy aj mena .srt, priečinok sa presúva celý",
+                   sorted(m) == ["Film.ru.srt", str(Path("Seriál") / "Diel 1.mkv"), str(Path("Seriál") / "Diel 2.mkv")]
+                   and all(x["jazyk"] == "ru" and x["na_preklad"] for x in n)
+                   and m[str(Path("Seriál") / "Diel 1.mkv")]["priecinok"] == str(seria)
+                   and m["Film.ru.srt"]["priecinok"] == "" and m["Film.ru.srt"]["druh"] == "titulky", n)
+        r = o.data("preklady_pridat", [{k: x[k] for k in ("cesta", "jazyk", "stopa", "srt_vedla", "priecinok")} for x in n],
+                   ["cs", "sk"])
+        v2 = koren / "2 Prekladá sa" / "Seriál"
+        skontroluj("karta: priečinok so všetkým obsahom v „2 Prekladá sa“, 3 úlohy v rade",
+                   r["pridane"] == 3 and not r["chyby"] and not seria.exists() and (v2 / "obal.jpg").is_file()
+                   and (v2 / "Popis" / "info.txt").is_file() and (koren / "2 Prekladá sa" / "Film.ru" / "Film.ru.srt").is_file(), r)
+        s = o.data("stav")["preklady"]
+        skontroluj("karta: rad prekladov v okne", len(s["ulohy"]) == 3 and all(u["stav"] in ("caka", "bezi") for u in s["ulohy"]), s)
+        caka.unlink()
+        s = o.cakaj(lambda s: all(u["stav"] not in ("caka", "bezi") for u in s["preklady"]["ulohy"]), 120)["preklady"]
+        v3 = koren / "3 Preložené" / "Seriál"
+        tit = [x for x in prud(v3 / "Diel 1.mkv") if x[0] == "subtitle"] if (v3 / "Diel 1.mkv").is_file() else []
+        skontroluj("karta: priečinok v „3 Preložené“ až po všetkých videách – titulky CZ, SK vložené, obsah ostal",
+                   all(u["stav"] == "hotovo" for u in s["ulohy"]) and not v2.exists()
+                   and [(x[2], x[3]) for x in tit] == [("rus", ""), ("cze", "Čeština – strojový preklad IRIS (z ruštiny)"),
+                                                     ("slo", "Slovenčina – strojový preklad IRIS (z ruštiny)")]
+                   and (v3 / "obal.jpg").is_file() and (v3 / "Popis" / "info.txt").is_file(), (s, tit, list(v3.iterdir()) if v3.exists() else []))
+        skontroluj("karta: súbor s kapitolami sa neprebalí – preklad ako .srt vedľa, súbor bez zmeny",
+                   (v3 / "Diel 2.mkv").read_bytes() == diel2 and (v3 / "Diel 2.cs.srt").is_file()
+                   and (v3 / "Diel 2.sk.srt").is_file(), sorted(x.name for x in v3.iterdir()))
+        f3 = koren / "3 Preložené" / "Film.ru"
+        skontroluj("karta: samotné titulky – preklad .srt vedľa originálu",
+                   sorted(x.name for x in f3.iterdir()) == ["Film.cs.srt", "Film.ru.srt", "Film.sk.srt"]
+                   if f3.exists() else False, list(koren.rglob("Film*")))
+    finally:
+        o.zatvor()
+    # príkaz: kometa preloz titulky.srt / video.mkv --do cs,sk (modely z priečinka)
+    d = D / "cli-preklad"
+    (d / "modely").mkdir(parents=True)
+    (d / "modely" / "ru-cs.iris").write_bytes(MODELY_IRIS["skuska-ru-cs-int8.iris"])
+    (d / "modely" / "cs-sk.iris").write_bytes(MODELY_IRIS["skuska-cs-sk-int8.iris"])
+    shutil.copy(srt, d / "film.ru.srt")
+    r = subprocess.run([str(EXE), "preloz", str(d / "film.ru.srt"), "--do", "cs,sk", "--models", str(d / "modely"),
+                        "--greedy"], capture_output=True, text=True, timeout=120)
+    skontroluj("kometa preloz titulky.srt --do cs,sk: .srt vedľa", r.returncode == 0 and (d / "film.cs.srt").is_file()
+               and (d / "film.sk.srt").is_file() and "Prekladám titulky IRIS: SK" in r.stderr, (r.stdout, r.stderr))
+    subprocess.run([*zaklad, "-map", "0:v", "-map", "1:a", "-map", "2:s", *kodeky, str(d / "video.mkv")], check=True)
+    r = subprocess.run([str(EXE), "preloz", str(d / "video.mkv"), "--do", "cs", "--models", str(d / "modely")],
+                       capture_output=True, text=True, timeout=120)
+    tit = [x[2] for x in prud(d / "video.mkv") if x[0] == "subtitle"]
+    skontroluj("kometa preloz video.mkv --do cs: titulky vložené do videa", r.returncode == 0 and tit == ["rus", "cze"]
+               and not any(x.name.startswith(".") for x in d.iterdir()), (r.stdout, r.stderr, tit))
+
+
 def jazyky_rozhranie(o: Okno, yt):
     """Karta Jazykové stopy: viac odkazov naraz a kanál; okno playlistu s prepínačom jazykov."""
     from playwright.sync_api import sync_playwright
@@ -4150,7 +4428,7 @@ def volby_bez_bielej_obrazovky(o: Okno):
         s.goto(o.url)
         problemy = []
         for karta, caka in (("Hudobné CD", "Nájdené v MusicBrainz"), ("Konverzia zvuku", None),
-                            ("Konverzia videa", None)):
+                            ("Konverzia videa", None), ("Titulky a preklad", None)):
             s.get_by_role("button", name=karta).first.click()
             s.get_by_role("heading", name=karta, exact=True).wait_for(timeout=10000)
             if caka:
@@ -4215,6 +4493,8 @@ def main() -> int:
             doinstalovanie()
             priecinky()
             jazyky(out)
+            preklad_titulkov(out)
+            preklad_karta(out)
             nazvy_videi(out)
             cislovanie_kanala(out)
         aktualizacie()

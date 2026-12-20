@@ -17,6 +17,8 @@ pub trait Hlasenie: Send + Sync {
     fn zapis(&self, t: String);
     /// titulky, ktoré chýbajú (prázdne = všetky sú), a prečo (napr. „CS – YouTube odmietol…“)
     fn titulky_chybaju(&self, _kody: &[String], _dovod: &str) {}
+    /// video čaká na preklad IRIS (úloha `uloha` v rade prekladov, cieľové jazyky)
+    fn preklad_caka(&self, _uloha: &str, _jazyky: &[String]) {}
 }
 
 /// Karta Jazykové stopy.
@@ -52,6 +54,20 @@ impl Hlasenie for DoPolozky {
                 x.rychlost = rychlost;
             });
             f.uloz(false);
+        }
+    }
+    fn preklad_caka(&self, uloha: &str, jazyky: &[String]) {
+        if let Some(v) = self.v.upgrade() {
+            let mut f = v.fronta.lock().unwrap();
+            f.uprav(&self.id, |x| {
+                x.preklad = Some(crate::sluzba::fronta::PrekladPolozky {
+                    stav: "caka".into(),
+                    uloha: uloha.to_string(),
+                    jazyky: jazyky.to_vec(),
+                    ..Default::default()
+                });
+            });
+            f.uloz(true);
         }
     }
     fn titulky_chybaju(&self, kody: &[String], dovod: &str) {

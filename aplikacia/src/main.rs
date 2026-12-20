@@ -109,6 +109,10 @@ impl Prostredie for Okno {
         self.vyber_suborov(&prostredie::VYBER_ZVUKU, priecinky, zaciatok)
     }
 
+    fn vyber_na_preklad(&self, priecinky: bool, zaciatok: &str) -> Vec<String> {
+        self.vyber_suborov(&prostredie::VYBER_NA_PREKLAD, priecinky, zaciatok)
+    }
+
     fn vyber_na_disk(&self, druh: &str, zaciatok: &str) -> Vec<String> {
         let (v, priecinky) = prostredie::vyber_napalovania(druh);
         self.vyber_suborov(v, priecinky, zaciatok)

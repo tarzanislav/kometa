@@ -100,6 +100,12 @@ enum Prikaz {
     /// priebeh na stderr ako {"done":n,"total":m}; chyba ako {"format":1,"error":{"code","message"}}.
     /// Bez priameho modelu ide preklad cez češtinu, potom cez angličtinu (ru → cs → sk).
     Preloz {
+        /// Video (MKV, MP4) alebo titulky (.srt) na preklad: titulky sa vložia do videa (alebo
+        /// sa uložia vedľa ako .srt); bez súboru sa prekladajú riadky JSON zo štandardného vstupu
+        subor: Option<PathBuf>,
+        /// Cieľové jazyky pre súbor, napr. cs,sk (modely z Komety alebo z aplikácie IRIS)
+        #[arg(long = "do")]
+        do_jazykov: Option<String>,
         /// Priečinok s modelmi .iris (jeden na smer, napr. z vydania IRIS)
         #[arg(long = "models")]
         modely: Option<PathBuf>,
@@ -424,6 +430,29 @@ async fn spusti(cli: Cli, zrusenie: CancellationToken) -> Vysledok<()> {
         }
         Prikaz::Okno { port, bez_okna } => okno(port, bez_okna, zrusenie).await,
         Prikaz::Preloz {
+            subor: Some(subor),
+            do_jazykov,
+            modely,
+            z,
+            do_jazyka,
+            greedy,
+            luce,
+            vlakna,
+        } => {
+            preloz_subor(
+                subor,
+                do_jazykov.or(do_jazyka),
+                modely,
+                z,
+                greedy,
+                luce,
+                vlakna,
+            )
+            .await
+        }
+        Prikaz::Preloz {
+            subor: None,
+            do_jazykov: _,
             modely,
             z,
             do_jazyka,
@@ -600,6 +629,65 @@ async fn spusti(cli: Cli, zrusenie: CancellationToken) -> Vysledok<()> {
             Ok(())
         }
     }
+}
+
+/// `kometa preloz film.mkv|titulky.srt --do cs,sk`: preloží titulky súboru modelmi Komety
+/// (alebo z `--models`); priebeh na stderr, výsledné súbory na stdout.
+async fn preloz_subor(
+    subor: PathBuf,
+    ciele: Option<String>,
+    modely: Option<PathBuf>,
+    z: Option<String>,
+    greedy: bool,
+    luce: Option<usize>,
+    vlakna: Option<usize>,
+) -> Vysledok<()> {
+    use kometa_jadro::sluzba::preklady;
+    use kometa_jadro::sluzba::spracovanie::titulky::iris::IrisPrekladac;
+    let ciele: Vec<String> = ciele
+        .unwrap_or_default()
+        .split(',')
+        .map(|x| x.trim().to_ascii_lowercase())
+        .filter(|x| !x.is_empty())
+        .collect();
+    if ciele.is_empty() {
+        return Err(Chyba::Ine(
+            "zadaj cieľové jazyky, napr. kometa preloz film.mkv --do cs,sk".into(),
+        ));
+    }
+    let luce = if greedy { Some(1) } else { luce };
+    let vlakna = vlakna.unwrap_or_else(|| {
+        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+    });
+    let p = match modely {
+        Some(d) => {
+            let b = preklad::prekladac::Balicky::new(&d);
+            let m = b
+                .nainstalovane()
+                .into_iter()
+                .map(|par| {
+                    let c = b.cesta_paru(&par);
+                    (par, c)
+                })
+                .collect();
+            IrisPrekladac::new(m, luce, vlakna)
+        }
+        None => tokio::task::spawn_blocking(move || IrisPrekladac::najdi(luce, vlakna))
+            .await
+            .map_err(|e| Chyba::Ine(e.to_string()))?,
+    };
+    let priebeh: preklady::PriebehPrekladu = Arc::new(|j, h, s| {
+        let mut e = std::io::stderr().lock();
+        let _ = writeln!(e, "Prekladám titulky IRIS: {} {h}/{s}", j.to_uppercase());
+    });
+    let (subory, dovod) = preklady::preloz_subor(&subor, z.as_deref(), &ciele, p, priebeh).await?;
+    if let Some(d) = dovod {
+        println!("Titulky nie sú vložené do videa: {d}");
+    }
+    for s in subory {
+        println!("{}", s.display());
+    }
+    Ok(())
 }
 
 /// `kometa preloz`: výsledok alebo chyba ako JSON na stdout, priebeh na stderr; návratový kód.

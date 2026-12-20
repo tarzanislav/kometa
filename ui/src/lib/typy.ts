@@ -43,6 +43,47 @@ export interface Polozka {
   rozbalenie?: Rozbalenie | null
   /** šetrné sťahovanie (kurzy): po jednej, pomalšie, s prestávkami */
   setrne?: boolean
+  /** preklad titulkov IRIS (video v priečinku prekladov) */
+  preklad?: PrekladPolozky | null
+}
+
+/** Preklad titulkov IRIS pri položke frontu. */
+export interface PrekladPolozky {
+  stav: 'caka' | 'bezi' | 'hotovo' | 'chyba' | 'zastavene' | 'zrusene'
+  /** id úlohy v rade prekladov */
+  uloha: string
+  jazyky: string[]
+  dovod: string
+  /** priebeh, napr. „Prekladám titulky IRIS: CS 132/310“ */
+  text: string
+  podiel?: number | null
+  /** chránená pred hromadným mazaním – odstráni ju len „Zrušiť preklad“ */
+  chraneny: boolean
+}
+
+/** Úloha radu prekladov (karta Titulky a preklad). */
+export interface UlohaPrekladu {
+  id: string
+  /** položka frontu (prázdne = z karty Titulky a preklad) */
+  polozka: string
+  nazov: string
+  subor: string
+  ciele: string[]
+  stav: 'caka' | 'bezi' | 'hotovo' | 'chyba' | 'zastavene' | 'zrusene'
+  text: string
+  podiel?: number | null
+  dovod: string
+  /** kde je výsledok */
+  vysledok: string
+}
+
+export interface StavRaduPrekladov {
+  ulohy: UlohaPrekladu[]
+  /** id bežiacej úlohy */
+  bezi: string | null
+  caka: number
+  /** priečinok prekladov */
+  priecinok: string
 }
 
 export interface Rozbalenie {
@@ -425,6 +466,8 @@ export interface StavPrekladu {
 export interface Stav {
   /** offline preklad titulkov: modely */
   preklad?: StavPrekladu
+  /** rad prekladov titulkov IRIS */
+  preklady?: StavRaduPrekladov
   /** nová verzia Komety */
   aktualizacia?: StavAktualizacie
   /** strážca schránky: zachytené odkazy (len aplikácia) */
@@ -475,6 +518,8 @@ export interface Nastavenia {
   titulky_jazyky?: string[]
   titulky_original?: boolean
   titulky_srt?: boolean
+  /** zdroj titulkov aj strojový preklad IRIS (offline) */
+  titulky_iris?: boolean
   vlozit_udaje?: boolean
   vlozit_kapitoly?: boolean
   vlozit_obal?: boolean

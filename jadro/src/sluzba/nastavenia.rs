@@ -41,7 +41,7 @@ pub const ZVUK: [(&str, &str); 3] = [
 ];
 
 /// Kľúče, ktoré smie meniť okno.
-pub const KLUCE_OKNA: [&str; 50] = [
+pub const KLUCE_OKNA: [&str; 51] = [
     "outdir",
     "konverzia_priecinok",
     "dl_preset",
@@ -69,6 +69,7 @@ pub const KLUCE_OKNA: [&str; 50] = [
     "titulky_jazyky",
     "titulky_original",
     "titulky_srt",
+    "titulky_iris",
     "vlozit_udaje",
     "vlozit_kapitoly",
     "vlozit_obal",
@@ -513,6 +514,8 @@ fn predvolene() -> Map<String, Value> {
         ("preklad_rezim", json!("presny")),
         ("preklad_priecinok", json!("")),
         ("preklad_vlakna", json!(0)),
+        // titulky aj strojovým prekladom IRIS (voľba pri sťahovaní, predvolene áno)
+        ("titulky_iris", json!(true)),
     ] {
         m.insert(k.into(), h);
     }
@@ -565,8 +568,8 @@ pub fn over(k: &str, v: &Value) -> Option<Value> {
         "connections" => json!(cele(v)?.clamp(1, 16)),
         "autoresume" | "include_original" | "keep_separate" | "rozbalovat" | "strazca"
         | "strazca_ukazat" | "titulky_auto" | "titulky_original" | "titulky_srt"
-        | "vlozit_udaje" | "vlozit_kapitoly" | "vlozit_obal" | "aktualizacie" | "kurzy_setrne"
-        | "linka_zapnute" | "linka_merat_v_noci" | "preklad_zapnute" => {
+        | "titulky_iris" | "vlozit_udaje" | "vlozit_kapitoly" | "vlozit_obal" | "aktualizacie"
+        | "kurzy_setrne" | "linka_zapnute" | "linka_merat_v_noci" | "preklad_zapnute" => {
             json!(v.as_bool()?)
         }
         "titulky" => jedno_z(v, &["vypnute", "jazyky", "vybrane"], "vypnute"),

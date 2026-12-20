@@ -6,25 +6,32 @@
 
   let { co, ids = null }: { co: 'front' | 'subory'; ids?: string[] | null } = $props()
 
-  let info = $state<{ pocet: number; velkost: number } | null>(null)
+  let info = $state<{ pocet: number; velkost: number; chranene?: number } | null>(null)
   let bezi = $state(false)
   const vsetko = $derived(ids == null)
 
   $effect(() => {
-    if (co === 'subory') skus<{ pocet: number; velkost: number }>('subory_na_zmazanie', ids).then((r) => (info = r ?? null))
+    if (co === 'subory')
+      skus<{ pocet: number; velkost: number; chranene?: number }>('subory_na_zmazanie', ids).then((r) => (info = r ?? null))
   })
 
   const zavriet = () => (app.dialog = null)
 
   async function potvrdit() {
     bezi = true
+    const ostali = (n?: number) =>
+      n ? ` ${pocet(n, 'Položka čaká', 'Položky čakajú', 'Položiek čaká')} na preklad titulkov – ostali (odstráni ich len „Zrušiť preklad“).` : ''
     if (co === 'front') {
-      await skus('vycistit_front')
-      toast('Front je prázdny. Stiahnuté súbory ostali na disku.', 'ok')
+      const r = await skus<{ chranene?: number } | null>('vycistit_front')
+      toast(`Front je prázdny. Stiahnuté súbory ostali na disku.${ostali(r?.chranene)}`, 'ok')
     } else {
-      const r = await skus<{ zmazane: number; chyby: string[] }>('zmazat_subory', ids)
+      const r = await skus<{ zmazane: number; chyby: string[]; chranene?: number }>('zmazat_subory', ids)
       if (r?.chyby.length) toast(`Do Koša sa nepodarilo presunúť: ${r.chyby.join(', ')}`, 'chyba')
-      else if (r) toast(r.zmazane ? `Presunuté do Koša: ${pocet(r.zmazane, 'súbor', 'súbory', 'súborov')}.` : 'Hotovo.', 'ok')
+      else if (r)
+        toast(
+          (r.zmazane ? `Presunuté do Koša: ${pocet(r.zmazane, 'súbor', 'súbory', 'súborov')}.` : 'Hotovo.') + ostali(r.chranene),
+          'ok',
+        )
     }
     bezi = false
     zavriet()
@@ -51,6 +58,12 @@
     </p>
     <p class="tlmene male">
       Iné súbory v priečinku ostanú. Z Koša sa dajú obnoviť.
+    </p>
+  {/if}
+  {#if info?.chranene}
+    <p class="tlmene male">
+      {pocet(info.chranene, 'Položka čaká', 'Položky čakajú', 'Položiek čaká')} na preklad titulkov – tie aj ich súbory v priečinku
+      prekladov ostanú.
     </p>
   {/if}
 
