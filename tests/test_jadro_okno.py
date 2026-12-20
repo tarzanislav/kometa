@@ -170,6 +170,10 @@ SETRNE = {n: os.urandom(5_500_000) for n in ("cast-1.pdf", "cast-2.pdf")}
 # materiál „odkaz vo vnútri súboru“ (vymyslený zdieľaný priečinok)
 ODKAZ_TXT = "Materiály kurzu (Odkaz vo vnútri súboru)\r\nhttps://zdielane.example.com/:f:/g/priecinok?e=abc\r\n".encode()
 WS_SOL, WS_HESLO = "AbCd1234", "tajné heslo"
+# prekladové modely na napodobenom „vydaní IRIS“: malé modely z jadro/testdata/preklad, väčší
+# vymyslený súbor (pomalý server – priebeh a zrušenie) a súbor so zlým súčtom v katalógu
+TESTDATA_PREKLAD = KOREN / "jadro" / "testdata" / "preklad"
+MODELY_IRIS: dict[str, bytes] = {}
 op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -220,7 +224,7 @@ class Server(http.server.SimpleHTTPRequestHandler):
             for i in range(zac, kon + 1, 64 << 10):
                 self.wfile.write(data[i:min(i + (64 << 10), kon + 1)])
                 if pomaly:
-                    time.sleep(0.01)
+                    time.sleep(0.01 if pomaly is True else pomaly)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -251,6 +255,12 @@ class Server(http.server.SimpleHTTPRequestHandler):
         CESTY.append(self.path)
         if u.path == "/velky.bin":
             return self.rozsah(VELKY, pomaly=True)
+        if u.path.startswith("/iris-vydanie/"):
+            # napodobené vydanie IRIS: modely s Range (pokračovanie), väčší pomaly
+            data = MODELY_IRIS.get(u.path.rsplit("/", 1)[1])
+            if data is None:
+                return self.posli(404, "")
+            return self.rozsah(data, pomaly=0.04 if len(data) > (1 << 20) else False)
         if u.path == "/api/timedtext":
             # falošné titulky YouTube: rozpoznaná reč RU, preklad podľa tlang; preklad do EN odmietne
             tl = urllib.parse.parse_qs(u.query).get("tlang", ["ru"])[0]
@@ -484,7 +494,9 @@ class Okno:
                       KOMETA_DATOID_ZAKLAD=BASE + "/datoid", KOMETA_YOUTUBE_ZAKLAD=BASE,
                       # nikdy nie skutočné služby: kontrola aktualizácií, prehrávač Vimeo a oEmbed YouTube
                       KOMETA_AKTUALIZACIE_ZAKLAD=BASE + "/gh/kometa-latest", KOMETA_VIMEO_ZAKLAD=BASE + "/vimeo",
-                      KOMETA_OEMBED_ZAKLAD=BASE + "/oembed")
+                      KOMETA_OEMBED_ZAKLAD=BASE + "/oembed",
+                      # prekladové modely: napodobené vydanie IRIS, prázdny priečinok aplikácie IRIS
+                      KOMETA_PREKLAD_ZAKLAD=BASE + "/iris-vydanie", IRIS_HOME=str(D / "iris-ziadny"))
         e = dict(os.environ, **dict(zaklad, **env))
         self.p = subprocess.Popen([str(EXE), "okno", "--bez-okna"], stdout=subprocess.PIPE, text=True, env=e)
         self.url = ""
@@ -2414,6 +2426,173 @@ def prechod_osnovy(o: Okno, pr: Path, out: Path):
         (pr / "most").unlink(missing_ok=True)
 
 
+def priprav_modely_prekladu() -> Path:
+    """Katalóg malých modelov pre napodobené vydanie IRIS; vráti cestu ku katalógu JSON."""
+    mala = (TESTDATA_PREKLAD / "mala-int8.iris").read_bytes()
+    mala_f32 = (TESTDATA_PREKLAD / "mala-f32.iris").read_bytes()
+    velky = os.urandom(4 << 20)
+    MODELY_IRIS.update({"skuska-ru-cs-int8.iris": mala, "skuska-cs-sk-int8.iris": mala_f32,
+                        "skuska-ru-en-int8.iris": velky, "skuska-ru-pl-int8.iris": mala})
+
+    def m(par, subor, data, sha=None, od="Helsinki-NLP", model="OPUS-MT skuska"):
+        return {"par": par, "subor": subor, "velkost": len(data), "sha256": sha or hashlib.sha256(data).hexdigest(),
+                "od": od, "model": model, "licencia": "CC BY 4.0"}
+    katalog = [m("ru-cs", "skuska-ru-cs-int8.iris", mala),
+               m("cs-sk", "skuska-cs-sk-int8.iris", mala_f32, od="Allegro", model="MultiSlav skuska"),
+               m("ru-en", "skuska-ru-en-int8.iris", velky),
+               # zlý súčet v katalógu: stiahnutý súbor sa musí zmazať
+               m("ru-pl", "skuska-ru-pl-int8.iris", mala, sha="0" * 64)]
+    cesta = D / "preklad-katalog.json"
+    cesta.write_text(json.dumps(katalog), encoding="utf-8")
+    return cesta
+
+
+def preklad_modely(out: Path):
+    """Nastavenia → Preklad titulkov: katalóg, stiahnutie z napodobeného vydania IRIS s overením SHA-256,
+    priebeh, zrušenie a pokračovanie, zlý súčet, model z priečinka aplikácie IRIS, odstránenie, nastavenia."""
+    print("Preklad titulkov: modely IRIS")
+    katalog = priprav_modely_prekladu()
+    mala = MODELY_IRIS["skuska-ru-cs-int8.iris"]
+    iris = D / "iris-home"
+    (iris / "models").mkdir(parents=True)
+    (iris / "models" / "ru-cs.iris").write_bytes(mala)                                # rovnaký súčet → použije sa
+    (iris / "models" / "cs-sk.iris").write_bytes(b"x" * len(MODELY_IRIS["skuska-cs-sk-int8.iris"]))  # iný súčet
+    pred = {f.name: (f.stat().st_size, f.stat().st_mtime_ns) for f in (iris / "models").iterdir()}
+    cfg = D / "cfg-preklad"
+    modely = cfg / "preklad" / "modely"
+    o = Okno(cfg, KOMETA_PREKLAD_KATALOG=str(katalog), IRIS_HOME=str(iris))
+    try:
+        i = o.data("init")
+        n = i["nastavenia"]
+        skontroluj("preklad: nové nastavenia s predvolenými hodnotami",
+                   n["preklad_zapnute"] is True and n["preklad_rezim"] == "presny" and n["preklad_priecinok"] == ""
+                   and n["preklad_vlakna"] == 0 and i["funkcie"]["preklad"] is True
+                   and i["preklad"]["vlakna_predvolene"] >= 1 and len(i["preklad"]["jazyky"]) == 3, (n, i.get("preklad")))
+        s = o.cakaj(lambda s: not s["preklad"]["zistuje"], 20)["preklad"]
+        mm = {m["par"]: m for m in s["modely"]}
+        j = {x["kod"]: x for x in s["jazyky"]}
+        skontroluj("preklad: model z priečinka IRIS len so zhodným súčtom (na mieste)",
+                   mm["ru-cs"]["nainstalovany"] and mm["ru-cs"]["z_iris"]
+                   and mm["ru-cs"]["cesta"] == str(iris / "models" / "ru-cs.iris")
+                   and not mm["cs-sk"]["nainstalovany"] and not mm["ru-en"]["nainstalovany"], mm)
+        skontroluj("preklad: stav jazykov (CZ pripravená, SK chýba CS → SK, EN chýba)",
+                   j["cs"]["pripraveny"] and not j["sk"]["pripraveny"] and j["sk"]["chyba"] == ["cs-sk"]
+                   and j["en"]["chyba"] == ["ru-en"], j)
+        skontroluj("preklad: priečinok prekladov predvolene v priečinku sťahovania",
+                   s["priecinok"] == str(Path(n["outdir"]) / "Preklady") and s["iny_disk"] is False, s["priecinok"])
+        # CZ už je – nič sa nesťahuje; SK stiahne len CS → SK
+        r = o.data("preklad_stiahnut", ["jazyk:cs"])
+        skontroluj("preklad: nainštalovaný model sa nesťahuje znova", r["pridane"] == [], r)
+        r = o.data("preklad_stiahnut", ["jazyk:sk"])
+        skontroluj("preklad: SK stiahne len chýbajúci CS → SK, s vetou o licencii",
+                   r["pridane"] == ["cs-sk"] and "od Allegro (MultiSlav), licencia CC BY 4.0" in r["vety"][0], r)
+        s = o.cakaj(lambda s: not s["preklad"]["bezi"], 30)["preklad"]
+        mm = {m["par"]: m for m in s["modely"]}
+        stiahnuty = modely / "skuska-cs-sk-int8.iris"
+        skontroluj("preklad: stiahnutý a overený model v ~/.kometa/preklad/modely",
+                   mm["cs-sk"]["nainstalovany"] and not mm["cs-sk"]["z_iris"] and stiahnuty.is_file()
+                   and stiahnuty.read_bytes() == MODELY_IRIS["skuska-cs-sk-int8.iris"]
+                   and not (modely / "rozpracovane").exists() and "stiahnutý a overený" in s["text"], (mm["cs-sk"], s["text"]))
+        # zlý súčet: rozpracovaný súbor sa zmaže, model ostane chýbať
+        o.data("preklad_stiahnut", ["ru-pl"])
+        s = o.cakaj(lambda s: not s["preklad"]["bezi"], 30)["preklad"]
+        pl = next(m for m in s["modely"] if m["par"] == "ru-pl")
+        rozpr = modely / "rozpracovane"
+        zvysky = [x.name for x in rozpr.glob("skuska-ru-pl*")] if rozpr.exists() else []
+        skontroluj("preklad: zlý súčet SHA-256 – chyba a nič neostane",
+                   not pl["nainstalovany"] and "SHA-256" in pl["chyba"]
+                   and not (modely / "skuska-ru-pl-int8.iris").exists() and not zvysky, (pl, zvysky))
+        # priebeh, zrušenie a pokračovanie (pomalý server)
+        o.data("preklad_stiahnut", ["jazyk:en"])
+        s = o.cakaj(lambda s: any(m["par"] == "ru-en" and m["stahuje"] and m["stiahnute"] > 0
+                                  for m in s["preklad"]["modely"]), 20)["preklad"]
+        en = next(m for m in s["modely"] if m["par"] == "ru-en")
+        skontroluj("preklad: priebeh sťahovania", en["stahuje"] and 0 < en["stiahnute"] < en["velkost"], en)
+        o.data("preklad_zrusit")
+        s = o.cakaj(lambda s: not s["preklad"]["bezi"], 20)["preklad"]
+        en = next(m for m in s["modely"] if m["par"] == "ru-en")
+        part = modely / "rozpracovane" / "skuska-ru-en-int8.iris.part"
+        skontroluj("preklad: zrušenie – rozpracovaný .part ostane na pokračovanie",
+                   not en["stahuje"] and not en["nainstalovany"] and part.is_file() and en["rozpracovane"] > 0
+                   and "zrušené" in s["text"], (en, s["text"]))
+        cesty_pred = len(CESTY)
+        o.data("preklad_stiahnut", ["ru-en"])
+        s = o.cakaj(lambda s: not s["preklad"]["bezi"], 30)["preklad"]
+        en = next(m for m in s["modely"] if m["par"] == "ru-en")
+        skontroluj("preklad: pokračovanie po zrušení a overenie",
+                   en["nainstalovany"] and (modely / "skuska-ru-en-int8.iris").read_bytes() == MODELY_IRIS["skuska-ru-en-int8.iris"]
+                   and not part.exists(), en)
+        skontroluj("preklad: sťahuje sa len z napodobeného vydania",
+                   all(c.startswith("/iris-vydanie/") for c in CESTY[cesty_pred:] if "iris" in c), CESTY[cesty_pred:])
+        # odstránenie: vlastný model zmizne, model z IRIS ostane (priečinok IRIS sa nemení)
+        r = o.data("preklad_odstranit", "cs-sk")
+        s = o.cakaj(lambda s: not s["preklad"]["zistuje"], 20)["preklad"]
+        mm = {m["par"]: m for m in s["modely"]}
+        skontroluj("preklad: odstránenie stiahnutého modelu", r["zmazane"] is True and not stiahnuty.exists()
+                   and not mm["cs-sk"]["nainstalovany"], (r, mm["cs-sk"]))
+        r = o.data("preklad_odstranit", "ru-cs")
+        s = o.cakaj(lambda s: not s["preklad"]["zistuje"], 20)["preklad"]
+        mm = {m["par"]: m for m in s["modely"]}
+        po = {f.name: (f.stat().st_size, f.stat().st_mtime_ns) for f in (iris / "models").iterdir()}
+        skontroluj("preklad: model z aplikácie IRIS sa nemaže, do priečinka IRIS sa nezapisuje",
+                   r["zmazane"] is False and mm["ru-cs"]["nainstalovany"] and mm["ru-cs"]["z_iris"] and po == pred,
+                   (r, mm["ru-cs"], po))
+        # súčty sa pamätajú (ďalšie spustenie ich nepočíta znova)
+        pamat = json.loads((cfg / "preklad" / "overene.json").read_text(encoding="utf-8"))
+        skontroluj("preklad: zapamätané súčty modelov",
+                   str(modely / "skuska-ru-en-int8.iris") in pamat["subory"]
+                   and str(iris / "models" / "ru-cs.iris") in pamat["subory"], list(pamat["subory"]))
+        # nastavenia: spôsob prekladu, vlákna, priečinok na inom disku
+        n = o.data("ulozit_nastavenia", {"preklad_rezim": "rychly", "preklad_vlakna": 2, "preklad_zapnute": False})
+        skontroluj("preklad: uloženie nastavení", n["preklad_rezim"] == "rychly" and n["preklad_vlakna"] == 2
+                   and n["preklad_zapnute"] is False, n)
+        n = o.data("ulozit_nastavenia", {"preklad_priecinok": "/proc/kometa-preklady"})
+        s = o.data("stav")["preklad"]
+        skontroluj("preklad: upozornenie – priečinok prekladov na inom disku",
+                   s["priecinok"] == "/proc/kometa-preklady" and s["iny_disk"] is True, s["priecinok"])
+        o.data("ulozit_nastavenia", {"preklad_priecinok": "", "preklad_zapnute": True, "preklad_rezim": "presny"})
+        preklad_rozhranie(o, modely)
+    finally:
+        o.zatvor()
+
+
+def preklad_rozhranie(o: Okno, modely: Path):
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        s = b.new_page(viewport={"width": 1280, "height": 900})
+        chyby = []
+        s.on("pageerror", lambda e: chyby.append(str(e)))
+        s.goto(o.url)
+        s.get_by_role("button", name="Nastavenia").first.click()
+        s.get_by_role("heading", name="Preklad titulkov").wait_for(timeout=10000)
+        skontroluj("rozhranie prekladu: sekcia Preklad titulkov s vypínačom a stavom jazykov",
+                   s.get_by_role("switch", name="Offline preklad titulkov (IRIS)").get_attribute("aria-checked") == "true"
+                   and s.get_by_text("Model RU → CS (z aplikácie IRIS)", exact=True).count() == 1
+                   and s.get_by_role("button", name="Stiahnuť modely – Slovenčina").count() == 1)
+        s.get_by_role("radio", name="Rýchly preklad").click()
+        s.wait_for_timeout(400)
+        skontroluj("rozhranie prekladu: Rýchly preklad sa uloží", o.data("ulozit_nastavenia", {})["preklad_rezim"] == "rychly")
+        s.get_by_role("radio", name="Presný preklad").click()
+        s.get_by_role("button", name="Stiahnuť modely – Slovenčina").click()
+        s.locator(".toast", has_text="licencia CC BY 4.0").first.wait_for(timeout=5000)
+        s.get_by_text("Modely RU → CS (z aplikácie IRIS) + CS → SK", exact=True).wait_for(timeout=20000)
+        skontroluj("rozhranie prekladu: stiahnutie modelu z napodobeného servera",
+                   (modely / "skuska-cs-sk-int8.iris").is_file())
+        if os.environ.get("KOMETA_SNIMKY"):
+            s.locator("section", has=s.get_by_role("heading", name="Preklad titulkov")).screenshot(
+                path=str(Path(os.environ["KOMETA_SNIMKY"]) / "nastavenia-preklad.png"))
+        s.get_by_text("Modely (", exact=False).click()
+        s.get_by_role("button", name="Odstrániť model CS → SK").click()
+        s.get_by_role("button", name="Stiahnuť modely – Slovenčina").wait_for(timeout=10000)
+        skontroluj("rozhranie prekladu: odstránenie modelu", not (modely / "skuska-cs-sk-int8.iris").exists())
+        skontroluj("rozhranie prekladu bez chýb JavaScriptu", not chyby, chyby[:5])
+        b.close()
+
+
 def doinstalovanie():
     print("Doinštalovanie yt-dlp")
     cesta = "/usr/bin:/bin"  # bez /usr/local/bin – yt-dlp „chýba“
@@ -4032,6 +4211,7 @@ def main() -> int:
         hudobne_cd(out)
         napalovanie(out)
         if sys.platform.startswith("linux"):
+            preklad_modely(out)
             doinstalovanie()
             priecinky()
             jazyky(out)

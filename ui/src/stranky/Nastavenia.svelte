@@ -8,6 +8,7 @@
   import NahladTemy from './NahladTemy.svelte'
   import PoradieNazvov from '../components/PoradieNazvov.svelte'
   import NastaveniaLinky from './NastaveniaLinky.svelte'
+  import NastaveniaPrekladu from './NastaveniaPrekladu.svelte'
 
   const n = $derived(app.nastavenia!)
   let rezim = $state(app.nastavenia?.rezim ?? 'auto')
@@ -278,6 +279,10 @@
     </div>
   </section>
 
+  {#if jadroRust && app.init?.funkcie?.preklad}
+    <NastaveniaPrekladu />
+  {/if}
+
   {#if jadroRust}
     <section class="plocha blok" aria-labelledby="h-pomocnici">
       <h2 id="h-pomocnici">Pomocníci</h2>
@@ -389,6 +394,11 @@
     <p class="male tlmene">
       Obsahuje aj cudzie súčasti s vlastnými licenciami (napr. UnRAR – len na rozbaľovanie, písma pod SIL OFL).
       <a href={licencieOdkaz} target="_blank" rel="noreferrer">Licencie cudzích súčastí</a>
+    </p>
+    <p class="male tlmene">
+      Offline preklad titulkov je prepis prekladača IRIS. Prekladové modely nie sú súčasťou Komety – stiahnu sa na
+      požiadanie: OPUS-MT (RU → CS, RU → EN) od Jörg Tiedemann a Helsinki-NLP, MultiSlav (CS → SK) od Allegro.com a
+      Laniqo.com, licencia CC BY 4.0, upravené: prevod do formátu IRIS, kvantovanie int8.
     </p>
   </section>
 </div>

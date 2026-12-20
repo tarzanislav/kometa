@@ -24,12 +24,20 @@
 //! - [`hladanie`] – greedy a lúč podľa transformers 5 (length_penalty, early_stopping, renormalize),
 //! - [`prekladac`] – vety → tokenizér → model → text, delenie príliš dlhých viet, trasa cez iné
 //!   jazyky (priamo, inak cez češtinu, potom cez angličtinu) a príkaz `kometa preloz`.
+//!
+//! Krok I4 – modely:
+//! - [`katalog`] – modely vydania IRIS v0.6.2 (súbor, veľkosť, SHA-256, autori, licencia CC BY 4.0)
+//!   a ktoré modely potrebuje jazyk titulkov (CS = RU→CS, SK = RU→CS + CS→SK, EN = RU→EN),
+//! - [`modely`] – stiahnutie s pokračovaním a overením, zapamätané súčty, model z aplikácie IRIS
+//!   použitý na mieste (len na čítanie).
 
 pub mod hladanie;
 pub mod jadra;
+pub mod katalog;
 pub mod konfig;
 pub mod marian;
 pub mod matica;
+pub mod modely;
 mod normalizator;
 pub mod prekladac;
 pub mod prikaz;

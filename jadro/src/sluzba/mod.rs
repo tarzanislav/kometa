@@ -24,6 +24,7 @@ pub mod nazvy_yt;
 pub mod osnova;
 pub mod pomocnici;
 pub mod prehlad;
+pub mod preklad;
 pub mod prostredie;
 pub mod proxy;
 pub mod server;
@@ -154,6 +155,10 @@ pub const METODY: &[&str] = &[
     "doinstalovat_ytdlp",
     "doinstalovat_ffmpeg",
     "doinstalovat_deno",
+    "preklad_stiahnut",
+    "preklad_zrusit",
+    "preklad_odstranit",
+    "preklad_priecinok_vybrat",
 ];
 
 /// Graf rýchlosti: jeden bod za sekundu, posledných 90 s.
@@ -204,6 +209,8 @@ pub struct Vnutro {
     pub napalovanie: Mutex<napalovanie::StavNapalovania>,
     /// šetrenie linky: strop pre všetky sťahovania, kapacita linky, meranie
     pub linka: linka::Linka,
+    /// offline preklad titulkov: modely (stav, sťahovanie)
+    pub preklad: Mutex<preklad::StavPrekladu>,
     /// karta, ktorú má okno ukázať (po kliknutí na oznámenie) – okno si ju vezme pri ďalšom stave
     ukaz_stranku: Mutex<Option<String>>,
     rt: tokio::runtime::Handle,
@@ -343,6 +350,7 @@ impl Sluzba {
             zvuk: Mutex::new(Default::default()),
             cd: Mutex::new(Default::default()),
             napalovanie: Mutex::new(Default::default()),
+            preklad: Mutex::new(Default::default()),
             ukaz_stranku: Mutex::new(None),
             z_prehliadaca: Mutex::new(Default::default()),
             aktualizacia: Mutex::new(aktualizacie::StavAktualizacie::default()),
@@ -365,6 +373,7 @@ impl Sluzba {
         strazca::spusti(&s.v);
         pomocnici::spusti(&s.v);
         aktualizacie::spusti(&s.v);
+        preklad::spusti(&s.v);
         s
     }
 
@@ -1325,6 +1334,24 @@ impl Sluzba {
                 self.doinstalovat("Deno");
                 Value::Null
             }
+            "preklad_stiahnut" => preklad::stiahni(v, &arg::<Vec<String>>(a, 0)?)?,
+            "preklad_zrusit" => {
+                preklad::zrus(v);
+                Value::Null
+            }
+            "preklad_odstranit" => preklad::odstran(v, &arg::<String>(a, 0)?)?,
+            "preklad_priecinok_vybrat" => {
+                let start = preklad::priecinok_prekladov(&v.nastavenia.lock().unwrap());
+                // dialóg začne v priečinku prekladov, ak už je, inak v priečinku sťahovania
+                let start = if start.is_dir() { start.to_string_lossy().into_owned() } else { v.priecinok_vystupu() };
+                let cesta = self.blokujuco(move |v| v.prostredie.vyber_priecinok(&start)).await;
+                if !cesta.is_empty() {
+                    let mut z = Map::new();
+                    z.insert("preklad_priecinok".into(), json!(cesta));
+                    v.nastavenia.lock().unwrap().zmen(&z);
+                }
+                json!(cesta)
+            }
             _ => return Err(chyba("Neznáma akcia.")),
         })
     }
@@ -1372,7 +1399,10 @@ impl Sluzba {
                 "kurzy": self.v.prostredie.ma_prehliadac(),
                 "ffmpeg_volitelny": true,
                 "napalovanie": true,
+                "preklad": true,
             },
+            // offline preklad titulkov: jazyky a ich modely, počet jadier
+            "preklad": preklad::pre_init(),
         })
     }
 
@@ -1411,6 +1441,7 @@ impl Sluzba {
             "napalovanie": self.v.napalovanie.lock().unwrap().pre_okno(),
             "graf": graf,
             "linka": linka::pre_okno(&self.v),
+            "preklad": preklad::pre_okno(&self.v),
             "jazyky": self.v.jazyky.stav(),
             "ucty": self.v.ucty.stav(),
             "aktualizacia": *self.v.aktualizacia.lock().unwrap(),
