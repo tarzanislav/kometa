@@ -182,6 +182,9 @@ def porovnaj(argumenty):
 
 
 def main():
+    # výpisy sú po slovensky aj v konzole Windows (inak cp1252)
+    for prud in (sys.stdout, sys.stderr):
+        prud.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     prikazy = parser.add_subparsers(dest="prikaz", required=True)
     s = prikazy.add_parser("stiahni")

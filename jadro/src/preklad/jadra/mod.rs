@@ -276,9 +276,10 @@ fn linear_ref<V: Vaha>(
 /// Σ x·w: 8 dráh s FMA, súčet dráh v poradí .NET, zvyšok po jednom bez FMA.
 #[inline(always)]
 fn sucin_fma8<V: Vaha>(x: &[f32], w: &[V]) -> f32 {
-    let cele = x.len() / 8 * 8;
+    let (xs, _) = x.as_chunks::<8>();
+    let cele = xs.len() * 8;
     let mut acc = [0f32; 8];
-    for (xc, wc) in x[..cele].chunks_exact(8).zip(w[..cele].chunks_exact(8)) {
+    for (xc, wc) in xs.iter().zip(w[..cele].as_chunks::<8>().0) {
         for l in 0..8 {
             acc[l] = xc[l].mul_add(wc[l].f(), acc[l]);
         }
@@ -334,9 +335,10 @@ pub fn dot(cesta: Cesta, a: &[f32], b: &[f32]) -> f32 {
 /// A: 8 dráh bez FMA.
 #[inline(always)]
 fn sucin8(a: &[f32], b: &[f32]) -> f32 {
-    let cele = a.len() / 8 * 8;
+    let (asx, _) = a.as_chunks::<8>();
+    let cele = asx.len() * 8;
     let mut acc = [0f32; 8];
-    for (ac, bc) in a[..cele].chunks_exact(8).zip(b[..cele].chunks_exact(8)) {
+    for (ac, bc) in asx.iter().zip(b[..cele].as_chunks::<8>().0) {
         for l in 0..8 {
             acc[l] += ac[l] * bc[l];
         }
@@ -351,9 +353,10 @@ fn sucin8(a: &[f32], b: &[f32]) -> f32 {
 /// B: 4 dráhy bez FMA.
 #[inline(always)]
 fn sucin_b(a: &[f32], b: &[f32]) -> f32 {
-    let cele = a.len() / 4 * 4;
+    let (asx, _) = a.as_chunks::<4>();
+    let cele = asx.len() * 4;
     let mut acc = [0f32; 4];
-    for (ac, bc) in a[..cele].chunks_exact(4).zip(b[..cele].chunks_exact(4)) {
+    for (ac, bc) in asx.iter().zip(b[..cele].as_chunks::<4>().0) {
         for l in 0..4 {
             acc[l] += ac[l] * bc[l];
         }
@@ -388,9 +391,9 @@ fn maximum(row: &[f32]) -> f32 {
 /// Σ exp(x − max): po ôsmich e^x ako `Vector256.Exp` v .NET do dvoch štvoríc double, zvyšok `expf`.
 #[inline(always)]
 fn sucet_exp_s(row: &[f32], max: f32, exp: impl Fn(f32) -> f32) -> f64 {
-    let cele = row.len() / 8 * 8;
+    let (osmice, zvysok) = row.as_chunks::<8>();
     let mut acc = [0f64; 8];
-    for c in row[..cele].chunks_exact(8) {
+    for c in osmice {
         for k in 0..8 {
             acc[k] += f64::from(exp(c[k] - max));
         }
@@ -402,7 +405,7 @@ fn sucet_exp_s(row: &[f32], max: f32, exp: impl Fn(f32) -> f32) -> f64 {
         acc[3] + acc[7],
     ];
     let mut sum = (t[0] + t[1]) + (t[2] + t[3]);
-    for &v in &row[cele..] {
+    for &v in zvysok {
         sum += f64::from((v - max).exp());
     }
     sum
