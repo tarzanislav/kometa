@@ -9,7 +9,7 @@
   import Prepinac from '../components/Prepinac.svelte'
   import Segment from '../components/Segment.svelte'
   import VolbaJazykov from '../components/VolbaJazykov.svelte'
-  import { PRIORITA, popisNazvov, vzorka, type VolbyJazykov, type ZisteneJazyky } from '../lib/jazyky'
+  import { prioritaJazykov, popisNazvov, vzorka, type VolbyJazykov, type ZisteneJazyky } from '../lib/jazyky'
   import type { NazvyVidea } from '../lib/typy'
 
   let { url, jazyky: zaciatok = undefined }: { url: string; jazyky?: VolbyJazykov } = $props()
@@ -39,7 +39,7 @@
   const n = app.nastavenia
   // svelte-ignore state_referenced_locally
   let jazyky = $state<VolbyJazykov>(zaciatok ? { ...zaciatok, poradie: [...zaciatok.poradie], zvuky: { ...zaciatok.zvuky } } : {
-    poradie: [...(app.init?.jazyky_poradie?.length ? app.init.jazyky_poradie : PRIORITA)],
+    poradie: [...(app.init?.jazyky_poradie?.length ? app.init.jazyky_poradie : prioritaJazykov())],
     original: n?.include_original ?? true,
     zvuk: n?.audio_mode ?? 'oboje',
     zvuky: {},

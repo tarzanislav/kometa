@@ -200,32 +200,8 @@ const SCHEMA_ROL: &str = "urn:mpeg:dash:role:2011";
 
 const MATICA: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
 
-/// ISO 639-2/B → /T pre mdhd (napr. cze → ces).
-fn jazyk_t(b: &str) -> String {
-    match b {
-        "cze" => "ces",
-        "slo" => "slk",
-        "ger" => "deu",
-        "fre" => "fra",
-        "dut" => "nld",
-        "rum" => "ron",
-        "gre" => "ell",
-        "chi" => "zho",
-        "per" => "fas",
-        "alb" => "sqi",
-        "arm" => "hye",
-        "baq" => "eus",
-        "bur" => "mya",
-        "geo" => "kat",
-        "ice" => "isl",
-        "mac" => "mkd",
-        "may" => "msa",
-        "wel" => "cym",
-        "tib" => "bod",
-        x => x,
-    }
-    .to_string()
-}
+// ISO 639-2/B → /T pre mdhd (napr. cze → ces) – z registra jazykov.
+use crate::jazyk::iso639_2t as jazyk_t;
 
 fn zbal_jazyk(t: &str) -> u16 {
     let b = t.as_bytes();

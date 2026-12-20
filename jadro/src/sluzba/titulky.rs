@@ -16,6 +16,7 @@
 //! Pri každom chýbajúcom jazyku sa zistí **dôvod** (napr. „YouTube odmietol preklad (HTTP 429)“,
 //! „YouTube poslal prázdnu odpoveď“, „video nemá titulky“) – ukáže sa pri položke a v zázname.
 
+use crate::jazyk::zaklad;
 use serde_json::Value;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -23,7 +24,8 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Jazyky titulkov, ktoré sa dajú vybrať (v tomto poradí); k nim voliteľne originál.
-pub const JAZYKY: [&str; 3] = ["cs", "sk", "en"];
+/// Naše jazyky z registra ([`crate::jazyk::NASE`]).
+pub const JAZYKY: [&str; 3] = crate::jazyk::NASE;
 
 /// Vybrané jazyky v pevnom poradí CZ → SK → EN, bez neznámych a opakovaní.
 pub fn ocisti(v: &[String]) -> Vec<String> {
@@ -32,13 +34,6 @@ pub fn ocisti(v: &[String]) -> Vec<String> {
         .filter(|j| v.iter().any(|x| x.trim().eq_ignore_ascii_case(j)))
         .map(|j| j.to_string())
         .collect()
-}
-
-fn zaklad(kod: &str) -> String {
-    kod.split(['-', '_'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase()
 }
 
 /// Odkiaľ titulky sú.

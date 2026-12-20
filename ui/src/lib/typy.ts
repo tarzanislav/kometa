@@ -474,6 +474,12 @@ export interface Init {
   jazyky_poradie: string[]
   /** jazyky, ktoré sa dajú vybrať pre názvy videí z YouTube */
   nazvy_podporovane?: string[]
+  /** predvolené poradie jazykov názvov (z registra jazykov jadra) */
+  nazvy_predvolene?: string[]
+  /** poradie jazykových stôp CZ, SK, EN, PL, HU, RU (z registra jazykov jadra) */
+  jazyky_priorita?: string[]
+  /** ponuka jazykov [kód, slovenský názov] (z registra jazykov jadra) */
+  jazyky_bezne?: [string, string][]
   formaty: { id: string; nazov: string }[]
   prehliadace: string[]
   zvuk: Record<string, string>

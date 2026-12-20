@@ -2,9 +2,9 @@
   // Jazykové stopy pre viac videí naraz (playlist, kanál). Každé video dostane tie z jazykov,
   // ktoré má – v tomto poradí, so zvukom podľa voľby pri jazyku.
   import {
-    BEZNE,
     KVALITY,
     ZVUKY,
+    bezneJazyky,
     nazovJazyka,
     vlozJazyk,
     type VolbyJazykov,
@@ -52,7 +52,7 @@
   }
 
   let novy = $state('')
-  const ponuka = $derived(BEZNE.filter(([k]) => !volby.poradie.includes(k)))
+  const ponuka = $derived(bezneJazyky().filter(([k]) => !volby.poradie.includes(k)))
   const mp4 = $derived(volby.kontajner === 'mp4')
   const zvukJazyka = (kod: string): Zvuk => (mp4 ? 'aac' : (volby.zvuky[kod] ?? volby.zvuk))
 

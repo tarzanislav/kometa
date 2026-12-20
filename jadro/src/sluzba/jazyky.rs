@@ -3,7 +3,6 @@
 //! a spája vlastné spájanie – aj zvuk Opus z WebM, bez FFmpeg.
 //!
 
-use super::nastavenia::PREDVOLENE_JAZYKY;
 use super::nazvy_yt::{self, NazvyVidea, Volba};
 use super::titulky::{self, Pokus, Zdroj};
 use super::ytdlp::{self, FormatNa, Spolocne};
@@ -11,6 +10,7 @@ use super::zdroje::bezpecny_nazov;
 use super::Vnutro;
 use crate::chyba::{Chyba, Vysledok};
 use crate::http::{self, Moznosti};
+use crate::jazyk::{zaklad as zakladny, PRIORITA as PREDVOLENE_JAZYKY};
 use crate::klient::{self, Nastavenia};
 use crate::spajanie::{self, Vstup};
 use crate::stream;
@@ -21,109 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-/// Slovenské názvy jazykov podľa kódu.
-const NAZVY: &[(&str, &str)] = &[
-    ("en", "Angličtina"),
-    ("en-us", "Angličtina (USA)"),
-    ("en-gb", "Angličtina (Británia)"),
-    ("en-in", "Angličtina (India)"),
-    ("en-au", "Angličtina (Austrália)"),
-    ("en-ca", "Angličtina (Kanada)"),
-    ("cs", "Čeština"),
-    ("sk", "Slovenčina"),
-    ("pl", "Poľština"),
-    ("hu", "Maďarčina"),
-    ("ru", "Ruština"),
-    ("uk", "Ukrajinčina"),
-    ("be", "Bieloruština"),
-    ("de", "Nemčina"),
-    ("fr", "Francúzština"),
-    ("fr-ca", "Francúzština (Kanada)"),
-    ("es", "Španielčina"),
-    ("es-419", "Španielčina (Latinská Amerika)"),
-    ("es-us", "Španielčina (USA)"),
-    ("es-es", "Španielčina (Španielsko)"),
-    ("es-mx", "Španielčina (Mexiko)"),
-    ("it", "Taliančina"),
-    ("pt", "Portugalčina"),
-    ("pt-br", "Portugalčina (Brazília)"),
-    ("pt-pt", "Portugalčina (Portugalsko)"),
-    ("nl", "Holandčina"),
-    ("ro", "Rumunčina"),
-    ("bg", "Bulharčina"),
-    ("hr", "Chorvátčina"),
-    ("sr", "Srbčina"),
-    ("sl", "Slovinčina"),
-    ("el", "Gréčtina"),
-    ("tr", "Turečtina"),
-    ("ar", "Arabčina"),
-    ("he", "Hebrejčina"),
-    ("fa", "Perzština"),
-    ("hi", "Hindčina"),
-    ("bn", "Bengálčina"),
-    ("ur", "Urdčina"),
-    ("ta", "Tamilčina"),
-    ("te", "Telugčina"),
-    ("ml", "Malajálamčina"),
-    ("mr", "Maráthčina"),
-    ("id", "Indonézština"),
-    ("ms", "Malajčina"),
-    ("fil", "Filipínčina"),
-    ("th", "Thajčina"),
-    ("vi", "Vietnamčina"),
-    ("ja", "Japončina"),
-    ("ko", "Kórejčina"),
-    ("zh", "Čínština"),
-    ("zh-hans", "Čínština (zjednodušená)"),
-    ("zh-hant", "Čínština (tradičná)"),
-    ("zh-cn", "Čínština (Čína)"),
-    ("zh-tw", "Čínština (Taiwan)"),
-    ("sv", "Švédčina"),
-    ("da", "Dánčina"),
-    ("no", "Nórčina"),
-    ("nb", "Nórčina"),
-    ("fi", "Fínčina"),
-    ("lt", "Litovčina"),
-    ("lv", "Lotyština"),
-    ("et", "Estónčina"),
-    ("kk", "Kazaština"),
-];
-
-fn nazov_kodu(k: &str) -> Option<&'static str> {
-    NAZVY.iter().find(|(x, _)| *x == k).map(|(_, n)| *n)
-}
-
-/// Pekný slovenský názov jazyka (napr. „en-US“ → „Angličtina (USA)“).
-pub fn nazov_jazyka(kod: &str, zo_zdroja: &str) -> String {
-    if kod.is_empty() {
-        return if zo_zdroja.is_empty() {
-            "Pôvodná stopa".into()
-        } else {
-            zo_zdroja.into()
-        };
-    }
-    let mut c = kod.to_lowercase();
-    let mut pripona = "";
-    if let Some(z) = c.strip_suffix("-desc") {
-        c = z.to_string();
-        pripona = " – zvukový popis";
-    }
-    let meno = nazov_kodu(&c).map(str::to_string).or_else(|| {
-        let (zaklad, region) = c.split_once('-')?;
-        Some(format!(
-            "{} ({})",
-            nazov_kodu(zaklad)?,
-            region.to_uppercase()
-        ))
-    });
-    meno.unwrap_or_else(|| {
-        if zo_zdroja.is_empty() {
-            kod.to_string()
-        } else {
-            zo_zdroja.to_string()
-        }
-    }) + pripona
-}
+/// Pekný slovenský názov jazyka (napr. „en-US“ → „Angličtina (USA)“) – z registra jazykov.
+pub use crate::jazyk::nazov as nazov_jazyka;
 
 /// Jedna jazyková stopa videa.
 #[derive(Clone, Debug)]
@@ -433,7 +332,7 @@ fn nazvy_z_info(info: &Value, st: &[Stopa], ulozene: Option<NazvyVidea>) -> Nazv
                 .find_map(|k| k.strip_suffix("-orig").map(str::to_string))
         });
     if let Some(j) = jazyk {
-        n.jazyk_originalu = j.split('-').next().unwrap_or("").to_lowercase();
+        n.jazyk_originalu = zakladny(&j);
     }
     n
 }
@@ -489,7 +388,7 @@ pub async fn nazvy_videi(v: &Arc<Vnutro>, polozky: Vec<Value>, jazyk_kanala: &st
                 n.kandidati = k;
             }
             if n.jazyk_originalu.is_empty() {
-                n.jazyk_originalu = jazyk_kanala.split('-').next().unwrap_or("").to_lowercase();
+                n.jazyk_originalu = zakladny(jazyk_kanala);
             }
             Some((id, n))
         })
@@ -568,7 +467,7 @@ pub async fn zisti(v: &Arc<Vnutro>, urls: Vec<String>) -> Vysledok<Value> {
         let st = stopy(&info);
         let mut kody: Vec<(String, bool)> = vec![];
         for t in &st {
-            let z = t.kod.split('-').next().unwrap_or("").to_lowercase();
+            let z = zakladny(&t.kod);
             if z.is_empty() {
                 continue;
             }
@@ -1277,10 +1176,6 @@ fn na(f: &Value, druh: &'static str) -> Vysledok<FormatNa> {
             s(f, "format_id")
         ))
     })
-}
-
-fn zakladny(kod: &str) -> String {
-    kod.split('-').next().unwrap_or("").to_lowercase()
 }
 
 /// Stiahnuté titulky pripravené na vloženie.
