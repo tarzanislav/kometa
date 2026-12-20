@@ -2683,6 +2683,12 @@ def jazyky_titulky(o: Okno, out: Path):
                    ("subtitle", "mov_text", "ces", "Čeština – automatický preklad YouTube", 0),
                    ("subtitle", "mov_text", "rus", "Ruština – automaticky rozpoznané (originál)", 0)]
                and r is not None and "[cs] prvý titulok" in r.stdout, (s, tit))
+    # 2.8.0: pri dabingu (zvuk CZ, originál RU) sa titulky originálu nezapínajú – predtým áno
+    s, f = uloha_url(ru, dict(zaklad, poradie=["cs"], original=True, kontajner="mkv", titulky_jazyky=[]))
+    tit = [x for x in (prud(f) if f else []) if x[0] == "subtitle"]
+    skontroluj("MKV: český dabing → ruské titulky originálu nie sú predvolené",
+               s["text"] == "Hotovo" and tit == [
+                   ("subtitle", "subrip", "rus", "Ruština – automaticky rozpoznané (originál)", 0)], (s, tit))
     CESTY.clear()
     s, f = uloha_url(ru, dict(zaklad, poradie=[], original=True, kontajner="mkv", titulky_srt=True))
     tit = [x for x in (prud(f) if f else []) if x[0] == "subtitle"]

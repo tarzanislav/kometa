@@ -338,6 +338,8 @@ pub struct CitacMkv {
     pripravene: Vec<VecDeque<Vzorka>>,
     dekodovanie: Vec<Dekodovanie>,
     koniec: bool,
+    /// stopy s kodekom, ktorý čítač nepozná (vynechané)
+    nezname: usize,
 }
 
 fn kodek(id: &str) -> Option<Kodek> {
@@ -398,6 +400,7 @@ impl CitacMkv {
             pripravene: vec![],
             dekodovanie: vec![],
             koniec: false,
+            nezname: 0,
         };
         // hlavička segmentu až po prvý zhluk
         let mut prvy_zhluk = None;
@@ -448,6 +451,7 @@ impl CitacMkv {
             let p = prvky(t);
             let najdi = |k: u32| p.iter().find(|(i, _)| *i == k).map(|(_, d)| *d);
             let Some(k) = najdi(0x86).map(text).as_deref().and_then(kodek) else {
+                self.nezname += 1;
                 continue;
             };
             let cislo = najdi(0xD7).map(uint).unwrap_or(0);
@@ -748,6 +752,10 @@ fn rozloz(d: &[u8], druh: u8) -> Vysledok<Vec<&[u8]>> {
 impl super::Citac for CitacMkv {
     fn stopy(&self) -> &[InfoStopy] {
         &self.stopy
+    }
+
+    fn nezname_stopy(&self) -> usize {
+        self.nezname
     }
 
     fn dalsia(&mut self) -> Vysledok<Option<Vzorka>> {

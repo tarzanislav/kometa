@@ -4,7 +4,10 @@
 //!
 
 use super::nazvy_yt::{self, NazvyVidea, Volba};
-use super::titulky::{self, Pokus, Zdroj};
+use super::spracovanie::titulky::vloz::{self, Existujuce};
+use super::spracovanie::titulky::ziskaj::{self, Ciele, Ziadost};
+use super::spracovanie::ulohy::{DoKarty, DoPolozky, Hlasenie};
+use super::titulky;
 use super::ytdlp::{self, FormatNa, Spolocne};
 use super::zdroje::bezpecny_nazov;
 use super::Vnutro;
@@ -292,8 +295,16 @@ impl Jazyky {
         f(&mut self.stav.lock().unwrap());
     }
 
-    fn zapis(&self, t: impl Into<String>) {
+    pub(crate) fn zapis(&self, t: impl Into<String>) {
         self.uprav(|s| s.log.push(t.into()));
+    }
+
+    /// Priebeh úlohy na karte (podiel 0–1 a text kroku).
+    pub(crate) fn priebeh(&self, podiel: f64, text: &str) {
+        self.uprav(|s| {
+            s.frac = podiel;
+            s.text = text.to_string();
+        });
     }
 
     pub fn zrus(&self) {
@@ -1017,73 +1028,6 @@ pub fn po_polozke(v: &Vnutro, p: &super::fronta::Polozka) {
         .oznam_so_strankou("Kometa – jazykové stopy", &t, "jazyky");
 }
 
-/// Kam úloha jazykov hlási priebeh a záznam: karta Jazykové stopy alebo položka frontu.
-pub trait Hlasenie: Send + Sync {
-    fn priebeh(&self, podiel: f64, text: &str, rychlost: f64);
-    fn zapis(&self, t: String);
-    /// titulky, ktoré chýbajú (prázdne = všetky sú), a prečo (napr. „CS – YouTube odmietol…“)
-    fn titulky_chybaju(&self, _kody: &[String], _dovod: &str) {}
-}
-
-/// Karta Jazykové stopy.
-struct DoKarty(std::sync::Weak<Vnutro>);
-
-impl Hlasenie for DoKarty {
-    fn priebeh(&self, podiel: f64, text: &str, _rychlost: f64) {
-        if let Some(v) = self.0.upgrade() {
-            v.jazyky.uprav(|s| {
-                s.frac = podiel;
-                s.text = text.to_string();
-            });
-        }
-    }
-    fn zapis(&self, t: String) {
-        if let Some(v) = self.0.upgrade() {
-            v.jazyky.zapis(t);
-        }
-    }
-}
-
-/// Položka frontu (playlist, kanál alebo bežné sťahovanie s jazykmi).
-struct DoPolozky {
-    v: std::sync::Weak<Vnutro>,
-    id: String,
-    nazov: String,
-}
-
-impl Hlasenie for DoPolozky {
-    fn priebeh(&self, podiel: f64, text: &str, rychlost: f64) {
-        if let Some(v) = self.v.upgrade() {
-            let mut f = v.fronta.lock().unwrap();
-            f.uprav(&self.id, |x| {
-                x.podiel = Some(podiel);
-                x.krok = text.trim_end_matches('…').to_string();
-                x.rychlost = rychlost;
-            });
-            f.uloz(false);
-        }
-    }
-    fn titulky_chybaju(&self, kody: &[String], dovod: &str) {
-        if let Some(v) = self.v.upgrade() {
-            v.fronta.lock().unwrap().uprav(&self.id, |x| {
-                x.titulky_chybaju = kody.join(", ");
-                x.titulky_dovod = dovod.to_string();
-            });
-        }
-    }
-    fn zapis(&self, t: String) {
-        if let Some(v) = self.v.upgrade() {
-            if !t.starts_with('⬇') && !t.starts_with('⇒') {
-                v.zapis(format!(
-                    "{} – {}",
-                    self.nazov,
-                    t.trim_start_matches(['ℹ', '↻', ' '])
-                ));
-            }
-        }
-    }
-}
-
 /// Priebeh celej úlohy: kroky (sťahovania + spojenie) a podiel v aktuálnom kroku.
 struct Priebeh {
     krokov: f64,
@@ -1178,126 +1122,53 @@ fn na(f: &Value, druh: &'static str) -> Vysledok<FormatNa> {
     })
 }
 
-/// Stiahnuté titulky pripravené na vloženie.
-struct Titulky {
-    kod: String,
-    cesta: PathBuf,
-    zdroj: Zdroj,
-    original: bool,
-}
-
-/// Stiahne titulky podľa voľby. Čo chýba, zapíše s dôvodom do záznamu aj k položke – video sa
-/// uloží aj bez nich.
+/// Získa titulky podľa voľby (vrstva titulkov). Čo chýba, zapíše s dôvodom do záznamu aj
+/// k položke – video sa uloží aj bez nich.
 async fn stiahni_titulky(
     u: &Uloha,
     jazyky: &[(Stopa, Vec<(PathBuf, &'static str)>)],
     tmp: &Path,
     z: &CancellationToken,
     r: &Arc<dyn Hlasenie>,
-) -> Vysledok<Vec<Titulky>> {
-    // chýbajúce titulky: (kód, dôvod)
-    let mut chyba: Vec<(String, String)> = vec![];
-    let ciele: Vec<titulky::Ciel> = if u.titulky == "vybrane" {
-        let (c, ch) = titulky::vyber(
-            &u.info,
-            &u.titulky_jazyky,
-            u.titulky_original,
-            u.original.as_ref().map(|o| o.kod.as_str()),
-            u.titulky_auto,
-        );
-        chyba.extend(ch);
-        c
-    } else {
-        let mut c = vec![];
-        for (t, _) in jazyky {
-            if t.kod.is_empty() {
-                continue;
+) -> Vysledok<Vec<ziskaj::Stopa>> {
+    let zvuky: Vec<(String, bool)> = jazyky
+        .iter()
+        .map(|(t, _)| (t.kod.clone(), t.original))
+        .collect();
+    let ziadost = Ziadost {
+        info: &u.info,
+        nacitane: u.nacitane,
+        ciele: if u.titulky == "vybrane" {
+            Ciele::Vybrane {
+                jazyky: &u.titulky_jazyky,
+                s_originalom: u.titulky_original,
             }
-            match titulky::k_zvuku(
-                &u.info,
-                &t.kod,
-                t.original,
-                u.original.as_ref().map(|o| o.kod.as_str()),
-                u.titulky_auto,
-            ) {
-                Some(Ok(x)) => c.push(x),
-                Some(Err(d)) => chyba.push((t.kod.clone(), d)),
-                // k tomuto jazyku sa titulky nevkladajú (len CZ, SK, EN a originál)
-                None => {}
-            }
-        }
-        c
+        } else {
+            Ciele::KZvuku(&zvuky)
+        },
+        zvuk_originalu: u.original.as_ref().map(|o| o.kod.as_str()),
+        auto: u.titulky_auto,
+        uz_ma: &[],
+        prekladac: None,
     };
-    let mut out = vec![];
-    for (i, c) in ciele.iter().enumerate() {
-        if z.is_cancelled() {
-            return Err(Chyba::Pauza);
-        }
-        let cesta = tmp.join(format!("t{:02}_{}.srt", i + 1, bezpecny_nazov(&c.kod, 20)));
-        let mut vysledok = None;
-        let mut posledny: Option<Pokus> = None;
-        for m in &c.moznosti {
-            let pokus = tokio::select! {
-                _ = z.cancelled() => return Err(Chyba::Pauza),
-                p = titulky::stiahni(m, &cesta, u.nacitane) => p,
-            };
-            match pokus {
-                Pokus::Ok(_) => {
-                    vysledok = Some(m.zdroj);
-                    break;
-                }
-                // odmietnutý preklad: ďalší zdroj (tiež preklad) sa nepýta
-                p @ (Pokus::Odmietnute(_) | Pokus::Pozastavene) => {
-                    posledny = Some(p);
-                    break;
-                }
-                p => posledny = Some(p),
-            }
-        }
-        match vysledok {
-            Some(zdroj) => out.push(Titulky {
-                kod: c.kod.clone(),
-                cesta,
-                zdroj,
-                original: c.original,
-            }),
-            None => chyba.push((
-                c.kod.clone(),
-                posledny.map(|p| p.dovod()).unwrap_or_default(),
-            )),
-        }
-    }
-    if !out.is_empty() {
+    let vysledok = ziskaj::ziskaj(&ziadost, tmp, z).await?;
+    if !vysledok.stopy.is_empty() {
         r.zapis(format!(
             "💬 Titulky: {}",
-            out.iter()
-                .map(|t| format!(
-                    "{}{}",
-                    t.kod.to_uppercase(),
-                    match (t.zdroj, t.original) {
-                        (Zdroj::Autor, _) => "",
-                        (Zdroj::Rozpoznane, true) => " (automatické, originál)",
-                        (Zdroj::Rozpoznane, false) => " (automatické)",
-                        (Zdroj::Preklad, _) => " (preklad YouTube)",
-                    }
-                ))
+            vysledok
+                .stopy
+                .iter()
+                .map(|t| format!("{}{}", t.kod.to_uppercase(), t.povod.popis(t.original)))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
     }
-    titulky::zorad(&mut chyba);
-    let dovod = titulky::zhrn(&chyba);
-    let mut kody: Vec<String> = vec![];
-    for k in chyba.iter().map(|x| x.0.to_uppercase()) {
-        if !kody.contains(&k) {
-            kody.push(k);
-        }
-    }
-    r.titulky_chybaju(&kody, &dovod);
-    if !chyba.is_empty() {
+    let dovod = vysledok.dovod();
+    r.titulky_chybaju(&vysledok.kody(), &dovod);
+    if !vysledok.chybaju.is_empty() {
         r.zapis(format!("ℹ Bez titulkov {dovod} (video sa uloží bez nich)"));
     }
-    Ok(out)
+    Ok(vysledok.stopy)
 }
 
 /// Voľný názov, ktorý si hneď zaberie (prázdny súbor) – dve súbežné úlohy si nevyberú ten istý.
@@ -1331,23 +1202,7 @@ fn rezervuj(p: PathBuf) -> PathBuf {
     p
 }
 
-fn jedinecna(p: PathBuf) -> PathBuf {
-    if !p.exists() {
-        return p;
-    }
-    let kmen = p
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let pr = p
-        .extension()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    (2..)
-        .map(|i| p.with_file_name(format!("{kmen} ({i}).{pr}")))
-        .find(|c| !c.exists())
-        .unwrap_or(p)
-}
+use vloz::jedinecna;
 
 async fn na_aac(v: &Vnutro, zdroj: &Path, ciel: &Path) -> Option<PathBuf> {
     let ff = v.nastroje.ffmpeg()?;
@@ -1539,7 +1394,7 @@ async fn prace(
             return Err(Chyba::Pauza);
         }
         // titulky (len CZ, SK, EN a originál): k jazykom zvuku alebo vybrané jazyky
-        let mut titulky: Vec<Titulky> = vec![];
+        let mut titulky: Vec<ziskaj::Stopa> = vec![];
         if u.titulky != "vypnute" {
             krok(&r, &p, "Sťahujem titulky…".into());
             titulky = stiahni_titulky(&u, &jazyky, &tmp, z, &r).await?;
@@ -1672,31 +1527,20 @@ async fn prace(
             });
         }
         {
-            // titulky ako samostatné stopy – v MKV aj v MP4 (tx3g) s jazykom a názvom; prvé sa
-            // zapnú len vtedy, keď predvolený (prvý) zvuk nie je v jazyku žiadnych titulkov
+            // titulky ako samostatné stopy – v MKV aj v MP4 (tx3g) s jazykom a názvom; ktoré sa
+            // zapnú, určí jedno pravidlo vo vrstve titulkov (podľa predvoleného – prvého – zvuku)
             let zvuk = jazyky
                 .first()
                 .map(|(t, _)| zakladny(&t.kod))
                 .unwrap_or_default();
-            // (titulky originálu sa nerátajú – pri ruskom zvuku sa zapnú české, nie ruské)
-            let zapnut = titulky.first().is_some_and(|t| zakladny(&t.kod) != zvuk)
-                && !titulky
-                    .iter()
-                    .any(|t| !t.original && zakladny(&t.kod) == zvuk);
+            let orig = u.original.as_ref().map(|o| zakladny(&o.kod));
+            let zoznam: Vec<(String, bool)> = titulky
+                .iter()
+                .map(|t| (zakladny(&t.kod), t.original))
+                .collect();
+            let predvolena = vloz::predvolene_titulky(&zvuk, orig.as_deref(), &zoznam);
             for (i, t) in titulky.iter().enumerate() {
-                vstupy.push(Vstup {
-                    cesta: t.cesta.clone(),
-                    druh: "titulky".into(),
-                    jazyk: Some(t.kod.clone()),
-                    nazov: Some(titulky::nazov_stopy(
-                        &nazov_jazyka(&t.kod, ""),
-                        t.zdroj,
-                        t.original,
-                    )),
-                    povodny: t.original.then_some(true),
-                    predvolena: zapnut && i == 0,
-                    prepis: vec![],
-                });
+                vstupy.push(vloz::vstup(t, predvolena == Some(i)));
             }
         }
         let volby = super::doplnky::Volby::z_nastaveni(&v.nastavenia.lock().unwrap());
@@ -1730,18 +1574,11 @@ async fn prace(
         };
         // „aj samostatne“ alebo „titulky aj ako .srt“: titulky aj vedľa súboru
         if u.samostatne || u.titulky_srt {
-            let kmen = out
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            for t in &titulky {
-                let c = jedinecna(u.priecinok.join(format!("{kmen}.{}.srt", zakladny(&t.kod))));
-                if tokio::fs::copy(&t.cesta, &c).await.is_ok() {
-                    r.zapis(format!(
-                        "   ↳ {}",
-                        c.file_name().unwrap_or_default().to_string_lossy()
-                    ));
-                }
+            for c in vloz::uloz_vedla(&out, &titulky, Existujuce::Vedla).await {
+                r.zapis(format!(
+                    "   ↳ {}",
+                    c.file_name().unwrap_or_default().to_string_lossy()
+                ));
             }
         }
         if u.samostatne {
