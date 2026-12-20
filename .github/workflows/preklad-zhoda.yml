@@ -1,0 +1,73 @@
+name: Preklad – zhoda s IRIS
+
+# Prekladač Komety (jadro/src/preklad) proti IRIS 0.6.2 na skutočných modeloch: 120 vymyslených
+# ruských viet RU→CS, RU→SK, RU→EN, greedy aj lúč, `iris lines --no-memory --no-glossary` proti
+# `kometa preloz` (tests/preklad_zhoda.py). Brána: x64 aspoň 99 % rovnakých textov (čaká sa 100 %),
+# macOS ARM aspoň 97 % (IRIS tam počíta inou aritmetikou), Kometa spolu najviac 1,1 × čas IRIS.
+# Modely (~680 MB) a program IRIS sa sťahujú z vydania IRIS 0.6.2 so SHA-256 pripnutými v skripte.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'jadro/src/preklad/**'
+      - 'tests/preklad_zhoda.py'
+      - 'tests/preklad_zhoda_vety.json'
+      - '.github/workflows/preklad-zhoda.yml'
+  pull_request:
+    paths:
+      - 'jadro/src/preklad/**'
+      - 'tests/preklad_zhoda.py'
+      - 'tests/preklad_zhoda_vety.json'
+      - '.github/workflows/preklad-zhoda.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  zhoda:
+    name: Zhoda s IRIS 0.6.2 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            iris: iris-0.6.2-linux-x64.tar.gz
+            brana: 99
+          - os: windows-2025
+            iris: iris-0.6.2-win-x64.zip
+            brana: 99
+          - os: macos-15
+            iris: iris-0.6.2-osx-arm64.tar.gz
+            brana: 97
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Modely a program IRIS z vyrovnávacej pamäte
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .preklad-zhoda
+          key: preklad-zhoda-iris-0.6.2-${{ matrix.iris }}-1
+      - name: Stiahnutie modelov a IRIS (SHA-256 pripnuté)
+        run: python tests/preklad_zhoda.py stiahni --ciel .preklad-zhoda --iris ${{ matrix.iris }}
+      - name: Zostavenie Komety (release)
+        run: cargo build --release --locked -p kometa-jadro
+      - name: Procesor
+        shell: bash
+        run: |
+          .preklad-zhoda/iris/iris version || .preklad-zhoda/iris/iris.exe version
+          python -c "import os, platform; print(platform.machine(), platform.processor(), os.cpu_count(), 'jadier')"
+      - name: Porovnanie prekladov a rýchlosti
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then iris=.preklad-zhoda/iris/iris.exe; kometa=target/release/kometa.exe
+          else iris=.preklad-zhoda/iris/iris; kometa=target/release/kometa; fi
+          python tests/preklad_zhoda.py porovnaj --iris "$iris" --kometa "$kometa" \
+            --modely .preklad-zhoda/modely --brana ${{ matrix.brana }} --max-pomer 1.1

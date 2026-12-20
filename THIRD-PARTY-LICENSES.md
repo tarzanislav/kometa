@@ -30,6 +30,12 @@ Modul `jadro/src/preklad` je prepis prekladača [IRIS](https://github.com/tarzan
 Komety pod licenciou MIT. Skúšobné modely SentencePiece v `jadro/testdata/preklad/tokenizer` sú zo
 skúšok IRIS (natrénované na vymyslenom texte), malé modely `.iris` tam vyrobil kód IRIS z náhodných čísel.
 
+Funkcia e^x log-softmaxu v `jadro/src/preklad/jadra/exp.rs` je prepis `VectorMath.ExpSingle` z
+[.NET](https://github.com/dotnet/runtime) (© .NET Foundation and Contributors, **MIT**), ktorý
+vychádza z `vrs4_expf` knižnice [AMD aocl-libm-ose](https://github.com/amd/aocl-libm-ose)
+(© 2019-2022 Advanced Micro Devices, Inc., **BSD-3-Clause**) – aby preklad vyšiel na bit ako v IRIS.
+Plné znenia: [`licencie/dotnet-ExpSingle.txt`](licencie/dotnet-ExpSingle.txt).
+
 Prekladové modely (súbory `.iris` z vydaní IRIS, napr. OPUS-MT tc-big a MultiSlav) nie sú v
 repozitári ani v inštalátoroch. Ich licencie sú v `NOTICE.txt` a `packs.json` každého vydania IRIS:
 tc-big a MultiSlav **CC BY 4.0**, ostatné modely OPUS-MT Apache-2.0. Ak ich bude Kometa šíriť, pri

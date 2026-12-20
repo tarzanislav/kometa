@@ -16,7 +16,9 @@ nie sú.
 | `marian.json` | tokenizér Marian: id zdroja, id cieľa, dekódovanie (malé modely a tokenizér NFKC so značkou aj bez nej) | generátor |
 | `vety.json` | delenie viet (skratky, ruské skratky, „>>“ titulkov, úvodzovky, konce riadkov, zriedkavé znaky) | generátor |
 | `znaky.json` | triedy znakov UTF-16 v .NET (`char.IsWhiteSpace`, `IsUpper`, `IsLetter`, `IsDigit`) a porovnanie bez veľkosti písmen | generátor |
-| `preklady.json` | **pre krok I2:** preklady malých modelov v IRIS (greedy a lúč, skóre, logity prvého kroku, text s príliš dlhou vetou) | generátor |
+| `preklady.json` | preklady malých modelov v IRIS (greedy a lúč, skóre, logity prvého kroku, text s príliš dlhou vetou) | generátor |
+| `jadra-a.json` | výpočtové jadrá IRIS na pevných vstupoch (husté vrstvy float32 a int8, `Dot`, LayerNorm, softmax, log-softmax, e^x, SiLU, ReLU, pozície) a malé modely (logity, kľúče kódera, greedy a lúč) v **aritmetike A** – IRIS s AVX2 + FMA | generátor (príkaz `jadra`) |
+| `jadra-b.json` | to isté v **aritmetike B** – IRIS s `DOTNET_EnableAVX2=0` (4 dráhy, bez FMA, ako IRIS -compat) | generátor (príkaz `jadra`) |
 | `skutocne.json` | **ručná skúška:** tokenizácia a údaje troch skutočných modelov z vydania IRIS 0.6.2 | generátor (príkaz `skutocne`) |
 
 Malé modely a zlaté súbory vyrobil kód IRIS 0.6.2 (licencia Apache-2.0, autor dovolil použitie
@@ -35,7 +37,14 @@ G=bin/Release/net10.0/Iris.Tests
 $G zlate ..                              # malé modely a *.json (výsledok je vždy rovnaký)
 $G znaky ../../../src/preklad/znaky.rs   # tabuľky písmen a číslic pre delenie viet
 $G skutocne /priečinok/s/modelmi ../skutocne.json
+$G jadra .. ../jadra-a.json                          # na procesore s AVX2 + FMA
+DOTNET_EnableAVX2=0 $G jadra .. ../jadra-b.json      # aritmetika B (príkaz overí, ktorá beží)
 ```
+
+Vstupy jadier vyrába celočíselný generátor (LCG) – tie isté čísla počíta skúška v Ruste
+(`preklad::skusky_i2`), takže v JSON sú len výsledky. Čo nezávisí od knižnice libm, sa porovnáva na
+bit na každom systéme; softmax, log-softmax, pozície a logity (volajú `expf`, `log`, `sin`, `cos`,
+`pow`) na bit na Linuxe x64, inde s toleranciou 1e-5 – tokeny sa musia zhodovať všade.
 
 Ručná skúška so skutočnými modelmi (`opus-mt-tc-big-zle-zlw-ru-cs-int8.iris`,
 `multislav-bidi-ces-slk-cs-sk-int8.iris`, `opus-mt-tc-big-zle-en-ru-en-int8.iris` z
@@ -44,3 +53,16 @@ Ručná skúška so skutočnými modelmi (`opus-mt-tc-big-zle-zlw-ru-cs-int8.iri
 ```sh
 KOMETA_MODELY_IRIS=/priečinok/s/modelmi cargo test --release -p kometa-jadro skutocne_modely -- --ignored
 ```
+
+Zhoda celých prekladov s IRIS na skutočných modeloch (120 vymyslených ruských viet RU→CS, RU→SK,
+RU→EN, greedy aj lúč) beží vo workflow `.github/workflows/preklad-zhoda.yml` (ručne alebo pri zmene
+`jadro/src/preklad`); lokálne:
+
+```sh
+python3 tests/preklad_zhoda.py stiahni --ciel /tmp/zhoda --iris iris-0.6.2-linux-x64.tar.gz
+cargo build --release -p kometa-jadro
+python3 tests/preklad_zhoda.py porovnaj --iris /tmp/zhoda/iris/iris --kometa target/release/kometa --modely /tmp/zhoda/modely
+```
+
+Cestu výpočtových jadier vynúti premenná `KOMETA_PREKLAD_JADRA=a|b|ref` (A cez AVX2/NEON, B, A
+bez intrinsík).

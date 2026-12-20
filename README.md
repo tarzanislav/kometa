@@ -261,6 +261,7 @@ kometa spoj -o film.mkv video.ts "cs.ts#zvuk#cs#Čeština" "sk.ts#zvuk#sk#Sloven
 kometa spoj -o film.mp4 video.mp4 "sk.m4a#zvuk#sk#Slovenčina#dabing" "en.webm#zvuk#en#English#povodny" \
    "sk.srt#titulky#sk#Slovenčina" --kapitola "0=Úvod" --kapitola "95=Druhá časť" --obal nahlad.jpg \
    -t "Názov" --autor "Kanál" --datum 2024-05-17 --zdroj https://…   # titulky, kapitoly, údaje a obrázok
+kometa preloz --models MODELY --from ru --to sk < riadky.json   # offline preklad riadkov modelmi IRIS (JSON ako iris lines)
 kometa licencie                                    # licencia Komety a cudzích súčastí (--rust: knižnice v Ruste, HTML)
 ```
 
