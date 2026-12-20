@@ -19,6 +19,7 @@ pub mod kusky;
 pub mod kvalita;
 pub mod licencie;
 pub mod media;
+pub mod preklad;
 pub mod sluzba;
 pub mod spajanie;
 pub mod stream;

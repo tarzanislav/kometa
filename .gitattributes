@@ -2,3 +2,6 @@
 *.ico binary
 *.png binary
 *.rar binary
+*.iris binary
+*.model binary
+*.bin binary
