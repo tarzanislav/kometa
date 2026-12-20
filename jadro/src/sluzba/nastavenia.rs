@@ -41,7 +41,7 @@ pub const ZVUK: [(&str, &str); 3] = [
 ];
 
 /// Kľúče, ktoré smie meniť okno.
-pub const KLUCE_OKNA: [&str; 46] = [
+pub const KLUCE_OKNA: [&str; 50] = [
     "outdir",
     "konverzia_priecinok",
     "dl_preset",
@@ -88,6 +88,10 @@ pub const KLUCE_OKNA: [&str; 46] = [
     "linka_noc",
     "linka_kapacita",
     "linka_merat_v_noci",
+    "preklad_zapnute",
+    "preklad_rezim",
+    "preklad_priecinok",
+    "preklad_vlakna",
 ];
 
 /// Domovský priečinok používateľa.
@@ -503,6 +507,12 @@ fn predvolene() -> Map<String, Value> {
         ("linka_noc", json!(100)),
         ("linka_kapacita", json!(0.0)),
         ("linka_merat_v_noci", json!(false)),
+        // offline preklad titulkov (IRIS): zapnutý, presný (lúč) / rýchly (greedy), priečinok
+        // prekladov (prázdny = <priečinok sťahovania>/Preklady), vlákna (0 = polovica jadier)
+        ("preklad_zapnute", json!(true)),
+        ("preklad_rezim", json!("presny")),
+        ("preklad_priecinok", json!("")),
+        ("preklad_vlakna", json!(0)),
     ] {
         m.insert(k.into(), h);
     }
@@ -556,7 +566,7 @@ pub fn over(k: &str, v: &Value) -> Option<Value> {
         "autoresume" | "include_original" | "keep_separate" | "rozbalovat" | "strazca"
         | "strazca_ukazat" | "titulky_auto" | "titulky_original" | "titulky_srt"
         | "vlozit_udaje" | "vlozit_kapitoly" | "vlozit_obal" | "aktualizacie" | "kurzy_setrne"
-        | "linka_zapnute" | "linka_merat_v_noci" => {
+        | "linka_zapnute" | "linka_merat_v_noci" | "preklad_zapnute" => {
             json!(v.as_bool()?)
         }
         "titulky" => jedno_z(v, &["vypnute", "jazyky", "vybrane"], "vypnute"),
@@ -594,6 +604,10 @@ pub fn over(k: &str, v: &Value) -> Option<Value> {
         "linka_mbs" => json!(desatinne(v)?.clamp(0.1, 1000.0)),
         "linka_kapacita" => json!(desatinne(v)?.clamp(0.0, 100_000.0)),
         "linka_den_od" | "linka_den_do" => json!(cas_dna(v)?),
+        "preklad_rezim" => jedno_z(v, &["presny", "rychly"], "presny"),
+        // prázdny = predvolený priečinok prekladov (v priečinku sťahovania)
+        "preklad_priecinok" => json!(v.as_str()?.trim()),
+        "preklad_vlakna" => json!(cele(v)?.clamp(0, 256)),
         _ => return None,
     })
 }
@@ -644,6 +658,43 @@ mod testy {
         assert_eq!(over("linka_den_do", &json!("25:00")), None);
         assert_eq!(over("linka_rezim", &json!("iny")), Some(json!("podiel")));
         assert_eq!(over("linka_zapnute", &json!(true)), Some(json!(true)));
+        // preklad titulkov
+        assert_eq!(over("preklad_zapnute", &json!(false)), Some(json!(false)));
+        assert_eq!(over("preklad_zapnute", &json!("nie")), None);
+        assert_eq!(
+            over("preklad_rezim", &json!("rychly")),
+            Some(json!("rychly"))
+        );
+        assert_eq!(over("preklad_rezim", &json!("iny")), Some(json!("presny")));
+        assert_eq!(
+            over("preklad_priecinok", &json!("  /data/Preklady ")),
+            Some(json!("/data/Preklady"))
+        );
+        assert_eq!(over("preklad_vlakna", &json!(-3)), Some(json!(0)));
+        assert_eq!(over("preklad_vlakna", &json!("6")), Some(json!(6)));
+        assert_eq!(over("preklad_vlakna", &json!(9999)), Some(json!(256)));
+    }
+
+    #[test]
+    fn preklad_predvolene() {
+        let d = std::env::temp_dir().join(format!("kometa_nast_preklad_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("nastavenia.json"),
+            r#"{"outdir":"/data/Videa/Kometa"}"#,
+        )
+        .unwrap();
+        let n = Nastavenia::nacitaj(&d);
+        assert!(n.ano("preklad_zapnute", false));
+        assert_eq!(n.text("preklad_rezim"), "presny");
+        assert_eq!(
+            super::super::preklad::priecinok_prekladov(&n),
+            Path::new("/data/Videa/Kometa").join("Preklady")
+        );
+        let v = super::super::preklad::vlakna(&n);
+        assert!(v >= 1 && v <= super::super::preklad::jadra());
+        assert_eq!(n.pre_okno()["preklad_vlakna"], json!(0));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

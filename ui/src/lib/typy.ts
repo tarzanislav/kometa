@@ -372,7 +372,59 @@ export interface StavLinky {
   merania: { cas: number; hodina: number; bps: number; zdroj: string; mb: number }[]
 }
 
+/** Prekladový model IRIS (Nastavenia → Preklad titulkov). */
+export interface ModelPrekladu {
+  par: string
+  /** „RU → CS“ */
+  nazov: string
+  subor: string
+  velkost: number
+  /** autor („Helsinki-NLP“, „Allegro“) */
+  od: string
+  licencia: string
+  /** veta s licenciou pri prvom stiahnutí */
+  veta: string
+  nainstalovany: boolean
+  /** použitý na mieste z priečinka aplikácie IRIS (Kometa ho nemaže) */
+  z_iris: boolean
+  cesta: string
+  stahuje: boolean
+  caka: boolean
+  overuje: boolean
+  stiahnute: number
+  rozpracovane: number
+  chyba: string
+}
+
+export interface JazykPrekladu {
+  kod: string
+  nazov: string
+  modely: string[]
+  pripraveny: boolean
+  /** chýbajúce modely */
+  chyba: string[]
+  velkost_chyba: number
+  /** jazyk je zapnutý v titulkoch */
+  zapnuty: boolean
+  stahuje: boolean
+}
+
+export interface StavPrekladu {
+  modely: ModelPrekladu[]
+  jazyky: JazykPrekladu[]
+  bezi: boolean
+  zistuje: boolean
+  text: string
+  /** platný priečinok prekladov */
+  priecinok: string
+  /** priečinok prekladov je na inom disku než priečinok sťahovania */
+  iny_disk: boolean
+  vlakna: number
+}
+
 export interface Stav {
+  /** offline preklad titulkov: modely */
+  preklad?: StavPrekladu
   /** nová verzia Komety */
   aktualizacia?: StavAktualizacie
   /** strážca schránky: zachytené odkazy (len aplikácia) */
@@ -465,6 +517,14 @@ export interface Nastavenia {
   linka_kapacita?: number
   /** merať linku samo v noci */
   linka_merat_v_noci?: boolean
+  /** offline preklad titulkov (IRIS) zapnutý */
+  preklad_zapnute?: boolean
+  /** presný (hľadanie lúčom) alebo rýchly (greedy) preklad */
+  preklad_rezim?: 'presny' | 'rychly'
+  /** priečinok prekladov ('' = <priečinok sťahovania>/Preklady) */
+  preklad_priecinok?: string
+  /** vlákna prekladu (0 = polovica jadier) */
+  preklad_vlakna?: number
 }
 
 export interface Init {
@@ -489,6 +549,14 @@ export interface Init {
   jadro?: 'rust'
   okno?: 'aplikacia' | 'prehliadac'
   funkcie?: Funkcie
+  /** offline preklad titulkov: vydanie IRIS, počet jadier, jazyky a ich modely */
+  preklad?: {
+    vydanie: string
+    jadra: number
+    vlakna_predvolene: number
+    jazyky: { kod: string; nazov: string; modely: string[] }[]
+    upravy: string
+  }
 }
 
 /** Čo vie toto jadro. */
@@ -508,6 +576,8 @@ export interface Funkcie {
   kurzy?: boolean
   /** napaľovanie diskov */
   napalovanie?: boolean
+  /** offline preklad titulkov (modely IRIS) */
+  preklad?: boolean
 }
 
 export interface StavNastrojov {

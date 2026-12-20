@@ -36,10 +36,9 @@ vychádza z `vrs4_expf` knižnice [AMD aocl-libm-ose](https://github.com/amd/aoc
 (© 2019-2022 Advanced Micro Devices, Inc., **BSD-3-Clause**) – aby preklad vyšiel na bit ako v IRIS.
 Plné znenia: [`licencie/dotnet-ExpSingle.txt`](licencie/dotnet-ExpSingle.txt).
 
-Prekladové modely (súbory `.iris` z vydaní IRIS, napr. OPUS-MT tc-big a MultiSlav) nie sú v
-repozitári ani v inštalátoroch. Ich licencie sú v `NOTICE.txt` a `packs.json` každého vydania IRIS:
-tc-big a MultiSlav **CC BY 4.0**, ostatné modely OPUS-MT Apache-2.0. Ak ich bude Kometa šíriť, pri
-modeloch pod CC BY 4.0 uvedie autorov podľa `NOTICE.txt`.
+Prekladové modely (súbory `.iris` z vydaní IRIS) nie sú v repozitári ani v inštalátoroch – Kometa
+si ich stiahne na požiadanie; autori a licencie sú v časti
+[Prekladové modely](#prekladové-modely-ktoré-si-kometa-stiahne-nie-sú-jej-súčasťou).
 
 ### Knižnice v Ruste
 
@@ -85,6 +84,27 @@ SHA-256 a spúšťa ako samostatné programy.
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | oficiálne vydania `github.com/yt-dlp/yt-dlp/releases` (`yt-dlp.exe`, `yt-dlp_macos`, `yt-dlp_linux`) | vlastný kód Unlicense; oficiálne spustiteľné súbory ako celok **GPLv3+** (pozri `THIRD_PARTY_LICENSES.txt` v yt-dlp) |
 | [Deno](https://deno.com) | oficiálne vydania `github.com/denoland/deno/releases` | MIT |
 | [FFmpeg](https://ffmpeg.org) | zostavenia [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) („gpl“, Windows a Linux); v macOS cez Homebrew | **GPL-3.0-or-later**; zdrojový kód na <https://ffmpeg.org> a v BtbN/FFmpeg-Builds |
+
+## Prekladové modely, ktoré si Kometa stiahne (nie sú jej súčasťou)
+
+Offline preklad titulkov používa modely z [vydania IRIS v0.6.2](https://github.com/tarzanislav/iris/releases/tag/v0.6.2).
+Kometa ich nepribaľuje: na požiadanie (Nastavenia → Preklad titulkov) ich stiahne do
+`~/.kometa/preklad/modely`, overí veľkosť a súčet SHA-256 podľa `packs.json` vydania, alebo použije
+rovnaký súbor (zhodný SHA-256) z priečinka aplikácie IRIS – len na čítanie. Autori a licencie podľa
+`NOTICE.txt` vydania:
+
+| model (súbor) | pôvodný model | autori | licencia |
+|---|---|---|---|
+| RU → CS (`opus-mt-tc-big-zle-zlw-ru-cs-int8.iris`) | OPUS-MT (Tatoeba Challenge) [Helsinki-NLP/opus-mt-tc-big-zle-zlw](https://huggingface.co/Helsinki-NLP/opus-mt-tc-big-zle-zlw/tree/e14020b99526d830084be270a1051dca51090eeb), revízia `e14020b` | Jörg Tiedemann and the Language Technology Research Group at the University of Helsinki (Helsinki-NLP) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| CS → SK (`multislav-bidi-ces-slk-cs-sk-int8.iris`) | MultiSlav [allegro/BiDi-ces-slk](https://huggingface.co/allegro/BiDi-ces-slk/tree/5589b9319b612f1875fd82a18d4474e1def186e4), revízia `5589b93` | Machine Learning Research at Allegro.com (Artur Kot, Mikołaj Koszowski, Wojciech Chojnowski, Mieszko Rutkowski) and Laniqo.com (Artur Nowakowski, Kamil Guttmann, Mikołaj Pokrywka) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| RU → EN (`opus-mt-tc-big-zle-en-ru-en-int8.iris`) | OPUS-MT (Tatoeba Challenge) [Helsinki-NLP/opus-mt-tc-big-zle-en](https://huggingface.co/Helsinki-NLP/opus-mt-tc-big-zle-en/tree/09a40f722d6d8b76aaad6fe51a06c914622a13d1), revízia `09a40f7` | Jörg Tiedemann and the Language Technology Research Group at the University of Helsinki (Helsinki-NLP) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+
+**Upravené:** prevod do formátu IRIS (vlastné mená tenzorov, váhy nezmenené) a kvantovanie int8
+(jedna mierka na riadok) – zmeny pôvodných modelov. Modely sú poskytnuté tak, ako sú, bez záruk,
+ako hovoria ich licencie; ich autori Kometu ani IRIS nepodporujú. Citácie: OPUS-MT – Tiedemann
+a kol. 2023 (*Democratizing neural machine translation with OPUS-MT*), Tiedemann a Thottingal 2020,
+Tiedemann 2020 (*The Tatoeba Translation Challenge*); MultiSlav – Kot a kol. 2025
+(arXiv:2502.14509).
 
 ## Systémové nástroje a služby
 
