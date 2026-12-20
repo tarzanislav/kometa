@@ -23,6 +23,7 @@ Kód Komety je vlastný (MIT). Cudzie súčasti majú vlastné licencie: väčš
 | Rust: [sevenz-rust2](https://github.com/hasenbanck/sevenz-rust2) | Apache-2.0 | jadro v Ruste | rozbaľovanie 7z (aj AES) |
 | Rust: [unrar](https://github.com/muja/unrar.rs) + knižnica UnRAR (RARLAB) | unrar: MIT/Apache-2.0 (upravená kópia `vendor/unrar`); UnRAR 7.21: licencia UnRAR – nie open-source, len na rozbaľovanie, nie na tvorbu RAR ([plné znenie](../licencie/UnRAR.txt)) | jadro v Ruste | rozbaľovanie RAR; skúšobný archív `jadro/testdata/zaheslovany.rar` je z balíka unrar |
 | [tauri-plugin-notification](https://github.com/tauri-apps/plugins-workspace) | MIT / Apache-2.0 | aplikácia | oznámenie, keď strážca schránky zachytí odkaz |
+| Prekladač [IRIS](https://github.com/tarzanislav/iris) 0.6.2 – prepis do Rustu | pôvodne Apache-2.0, autor dovolil MIT | jadro v Ruste (`jadro/src/preklad`) | offline preklad titulkov; modely `.iris` z vydaní IRIS (tc-big, MultiSlav CC BY 4.0, ostatné OPUS-MT Apache-2.0) nie sú súčasťou Komety |
 
 Pravidlá pre nové súčasti: len licencie, ktoré dovoľujú použitie v projekte pod MIT (výnimka:
 UnRAR, len na rozbaľovanie); súčasť musí byť nahraditeľná a zapísaná v tejto tabuľke aj

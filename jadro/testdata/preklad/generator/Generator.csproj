@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Generátor zlatých súborov pre jadro/src/preklad (prepis IRIS 0.6.2). Len ručne, v CI sa nestavia.
+    Potrebuje klon IRIS na značke v0.6.2 (zostaví sa bez internetu, IRIS nemá balíky NuGet):
+      dotnet run -c Release -p:IrisZdroj=/cesta/k/iris (pozri ../README.md)
+    AssemblyName Iris.Tests: IRIS púšťa k vnútorným častiam (InternalsVisibleTo) len svoje skúšky.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Iris.Tests</AssemblyName>
+    <RootNamespace>Generator</RootNamespace>
+    <NuGetAudit>false</NuGetAudit>
+    <IrisZdroj Condition="'$(IrisZdroj)' == ''">$(MSBuildThisFileDirectory)../../../../../iris</IrisZdroj>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(IrisZdroj)/src/Iris.Core/Iris.Core.csproj" />
+  </ItemGroup>
+</Project>

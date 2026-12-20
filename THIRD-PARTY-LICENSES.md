@@ -23,6 +23,18 @@ separate form or as a part of other software is permitted, provided that full te
 paragraph, starting from "UnRAR source code" words, is included in license, or in documentation
 if license is not available, and in source code comments of resulting package."*
 
+### Prekladač titulkov (prepis IRIS)
+
+Modul `jadro/src/preklad` je prepis prekladača [IRIS](https://github.com/tarzanislav/iris) 0.6.2
+(© 2026 tarzanislav) z C# do Rustu. IRIS je pod licenciou Apache-2.0; autor dovolil kód prevziať do
+Komety pod licenciou MIT. Skúšobné modely SentencePiece v `jadro/testdata/preklad/tokenizer` sú zo
+skúšok IRIS (natrénované na vymyslenom texte), malé modely `.iris` tam vyrobil kód IRIS z náhodných čísel.
+
+Prekladové modely (súbory `.iris` z vydaní IRIS, napr. OPUS-MT tc-big a MultiSlav) nie sú v
+repozitári ani v inštalátoroch. Ich licencie sú v `NOTICE.txt` a `packs.json` každého vydania IRIS:
+tc-big a MultiSlav **CC BY 4.0**, ostatné modely OPUS-MT Apache-2.0. Ak ich bude Kometa šíriť, pri
+modeloch pod CC BY 4.0 uvedie autorov podľa `NOTICE.txt`.
+
 ### Knižnice v Ruste
 
 Jadro a aplikácia používajú knižnice z [crates.io](https://crates.io) – napr. tokio, reqwest,
