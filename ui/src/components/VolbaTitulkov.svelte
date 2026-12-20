@@ -1,5 +1,7 @@
 <script lang="ts">
-  // Titulky: vypnuté, k jazykom zvuku, alebo vybrané jazyky (len CZ, SK, EN a originál).
+  // Titulky: vypnuté, k jazykom zvuku, alebo vybrané jazyky (len CZ, SK, EN a originál); zdroje
+  // od autora → rozpoznaná reč → strojový preklad IRIS (offline) → preklad YouTube.
+  import { app } from '../lib/app.svelte'
   import Prepinac from './Prepinac.svelte'
   import Segment from './Segment.svelte'
 
@@ -10,9 +12,25 @@
     jazyky = $bindable<string[]>(['cs', 'sk', 'en']),
     original = $bindable(true),
     srt = $bindable(false),
+    iris = $bindable(true),
     mp4 = false,
-  }: { titulky?: Rezim; auto?: boolean; jazyky?: string[]; original?: boolean; srt?: boolean; mp4?: boolean } =
-    $props()
+  }: {
+    titulky?: Rezim
+    auto?: boolean
+    jazyky?: string[]
+    original?: boolean
+    srt?: boolean
+    iris?: boolean
+    mp4?: boolean
+  } = $props()
+
+  // offline preklad: zapnutý v Nastaveniach a modely pre zvolené jazyky
+  const prekladZapnuty = $derived(app.nastavenia?.preklad_zapnute !== false)
+  const chybaModel = $derived(
+    (app.stav?.preklad?.jazyky ?? []).filter(
+      (j) => (titulky !== 'vybrane' || jazyky.includes(j.kod)) && !j.pripraveny,
+    ),
+  )
 
   const PONUKA: [string, string][] = [
     ['cs', 'CZ'],
@@ -65,7 +83,8 @@
     <p class="male tlmene">
       Titulky v týchto jazykoch, vložené do súboru ako samostatné stopy s jazykom{mp4
         ? ' (titulky MP4 – prehrajú ich aj telefóny a televízory)'
-        : ''}. Najprv od autora videa, inak automatický preklad YouTube; jazyk originálu sa neprekladá.
+        : ''}. Najprv od autora videa, inak strojový preklad IRIS (offline) alebo automatický preklad YouTube; jazyk
+      originálu sa neprekladá.
       Keď zvuk nie je v jazyku titulkov, prvé titulky sa v prehrávači zapnú samy.
     </p>
   {:else if titulky === 'jazyky'}
@@ -76,6 +95,19 @@
     </p>
   {/if}
   {#if titulky !== 'vypnute'}
+    <Prepinac
+      nazov="Strojový preklad IRIS (offline)"
+      bind:zapnute={iris}
+      popis="Keď autor titulky v jazyku nedal, Kometa ich preloží sama z titulkov originálu (RU → CZ, SK, EN) – bez YouTube. Video počká v priečinku prekladov („2 Prekladá sa“) a po preklade sa presunie do „3 Preložené“."
+    />
+    {#if iris && !prekladZapnuty}
+      <p class="male tlmene">Offline preklad je vypnutý v Nastaveniach → Preklad titulkov.</p>
+    {:else if iris && chybaModel.length}
+      <p class="male tlmene">
+        Chýba model IRIS pre {chybaModel.map((j) => j.nazov.toLowerCase()).join(', ')} – stiahneš ho v Nastaveniach →
+        Preklad titulkov.
+      </p>
+    {/if}
     <Prepinac
       nazov="Aj automatické titulky"
       bind:zapnute={auto}

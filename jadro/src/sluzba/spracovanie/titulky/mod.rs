@@ -2,9 +2,10 @@
 //! jazyky získajú ([`ziskaj`]) a ako sa dostanú do súboru ([`vloz`]).
 //!
 //! Poradie zdrojov pre jeden jazyk: titulky autora → rozpoznaná reč v tom jazyku → strojový
-//! preklad v Komete (IRIS, cez [`ziskaj::Prekladac`] – zatiaľ ho nikto nedodáva) → preklad
+//! preklad v Komete (IRIS, cez [`ziskaj::Prekladac`] – [`iris::IrisPrekladac`]) → preklad
 //! YouTube. Sťahovanie z YouTube (šetrnosť, pauza po odmietnutí) je v
-//! [`crate::sluzba::titulky`].
+//! [`crate::sluzba::titulky`]; rad prekladov a priečinok prekladov v [`crate::sluzba::preklady`].
 
+pub mod iris;
 pub mod vloz;
 pub mod ziskaj;

@@ -2,9 +2,15 @@
 //! niektoré chýbajú. Jedna cesta pre kartu Jazykové stopy, frontu aj doplnenie titulkov.
 //!
 //! Poradie zdrojov pre jeden jazyk: titulky autora → rozpoznaná reč v tom jazyku → strojový
-//! preklad IRIS ([`Prekladac`], zatiaľ ho nikto nedodáva – vtedy sa krok preskočí) → preklad
-//! YouTube. Pri origináli sa nič neprekladá. Keď YouTube preklad odmietne, ďalší preklad
-//! YouTube sa pri tom jazyku už nepýta (šetrnosť, pozri [`crate::sluzba::titulky`]).
+//! preklad IRIS ([`Prekladac`]; bez neho sa krok preskočí) → preklad YouTube. Pri origináli sa
+//! nič neprekladá. Keď YouTube preklad odmietne, ďalší preklad YouTube sa pri tom jazyku už
+//! nepýta (šetrnosť, pozri [`crate::sluzba::titulky`]).
+//!
+//! IRIS prekladá všetky jazyky, ktoré naň čakajú, naraz po vetách
+//! ([`crate::preklad::titulky::preloz_titulky_viac`] – slovenčina z celých českých viet).
+//! Podkladom sú titulky originálu (autora, inak rozpoznaná reč – nikdy preklad YouTube), stiahnuté
+//! raz. Pri sťahovaní z frontu sa preklad **odloží** ([`Ziadost::odlozit_iris`]): výsledok povie,
+//! čo a z čoho preložiť ([`Odlozene`]), a preloží to rad prekladov – sťahovanie na výpočet nečaká.
 
 use crate::chyba::{Chyba, Vysledok};
 use crate::jazyk::zaklad;
@@ -31,7 +37,7 @@ pub trait Prekladac: Send + Sync {
         do_: &str,
         texty: &[String],
         zrus: &CancellationToken,
-        priebeh: &dyn Fn(usize, usize),
+        priebeh: &(dyn Fn(usize, usize) + Sync),
     ) -> Vysledok<Vec<String>>;
 }
 
@@ -62,6 +68,33 @@ pub struct Ziadost<'a> {
     pub uz_ma: &'a [String],
     /// strojový prekladač (IRIS); `None` = krok sa preskočí
     pub prekladac: Option<Arc<dyn Prekladac>>,
+    /// preklad IRIS neprekladať hneď, len povedať čo a z čoho ([`Ziskane::odlozene`])
+    pub odlozit_iris: bool,
+    /// priebeh prekladu IRIS (text, napr. „Prekladám titulky IRIS: CS 132/310“)
+    pub priebeh: Option<Priebeh>,
+}
+
+/// Kam hlásiť priebeh prekladu IRIS.
+pub type Priebeh = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Text priebehu prekladu: „Prekladám titulky IRIS: CS 132/310“.
+pub fn text_priebehu(jazyk: &str, hotovo: usize, spolu: usize) -> String {
+    format!(
+        "Prekladám titulky IRIS: {} {hotovo}/{spolu}",
+        zaklad(jazyk).to_uppercase()
+    )
+}
+
+/// Preklad IRIS odložený do radu prekladov: z čoho a do ktorých jazykov.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Odlozene {
+    /// jazyk zdroja (originálu), napr. „ru“
+    pub z: &'static str,
+    /// ciele (kódy ako v cieľoch) v poradí CZ, SK, EN
+    pub ciele: Vec<String>,
+    /// titulky originálu – podklad prekladu
+    pub zdroj: Vec<Titulok>,
+    pub povod: Povod,
 }
 
 /// Získaná stopa titulkov (súbor SRT v dočasnom priečinku).
@@ -79,6 +112,8 @@ pub struct Stopa {
 pub struct Ziskane {
     pub stopy: Vec<Stopa>,
     pub chybaju: Vec<(String, String)>,
+    /// preklad IRIS na neskôr (len pri [`Ziadost::odlozit_iris`])
+    pub odlozene: Option<Odlozene>,
 }
 
 impl Ziskane {
@@ -156,7 +191,8 @@ fn kroky(c: &Ciel, iris: bool) -> Vec<Krok> {
     out
 }
 
-/// Preloží titulky prekladačom (časy ostanú, prázdne preklady sa vynechajú).
+/// Preloží titulky prekladačom po titulkoch (časy ostanú, prázdne preklady sa vynechajú). Pre
+/// titulky videí sa používa preklad po vetách [`preloz_iris`]; toto je pre krátke texty.
 pub fn preloz_titulky(
     p: &dyn Prekladac,
     z: &str,
@@ -182,6 +218,44 @@ pub fn preloz_titulky(
             text: text.trim().to_string(),
         })
         .filter(|t| !t.text.is_empty())
+        .collect())
+}
+
+/// Preloží titulky originálu `zdroj` (jazyk `z`) naraz do všetkých `ciele` po vetách
+/// ([`crate::preklad::titulky::preloz_titulky_viac`]: vety sa stavajú raz, slovenčina z celých
+/// českých viet, 2 × 42 znakov, časy sa nemenia). Vráti (kód cieľa, titulky) v poradí `ciele`.
+/// Počíta – volaj mimo vlákien async. `priebeh(jazyk, hotovo, spolu)` po vetách.
+pub fn preloz_iris(
+    p: &dyn Prekladac,
+    zdroj: &[Titulok],
+    z: &str,
+    ciele: &[String],
+    zrus: &CancellationToken,
+    priebeh: &(dyn Fn(&str, usize, usize) + Sync),
+) -> Vysledok<Vec<(String, Vec<Titulok>)>> {
+    use crate::preklad::titulky::{preloz_titulky_viac, Volby};
+    let z = zaklad(z);
+    let mut zaklady: Vec<String> = vec![];
+    for c in ciele {
+        let c = zaklad(c);
+        if !zaklady.contains(&c) {
+            zaklady.push(c);
+        }
+    }
+    let odkazy: Vec<&str> = zaklady.iter().map(String::as_str).collect();
+    let mut preloz = |zo: &str, do_: &str, vety: &[String]| -> Vysledok<Vec<String>> {
+        if zrus.is_cancelled() {
+            return Err(Chyba::Pauza);
+        }
+        p.preloz(zo, do_, vety, zrus, &|h, s| priebeh(do_, h, s))
+    };
+    let hotove = preloz_titulky_viac(zdroj, &z, &odkazy, &mut preloz, &Volby::default())?;
+    Ok(ciele
+        .iter()
+        .filter_map(|c| {
+            let t = hotove.iter().find(|h| h.jazyk == zaklad(c))?;
+            Some((c.clone(), t.titulky.clone()))
+        })
         .collect())
 }
 
@@ -223,29 +297,36 @@ impl Iris<'_> {
         Ok(out)
     }
 
+    /// Preloží zdroj do jazykov `ciele` naraz. Vonkajšia chyba = zrušenie; vnútorná = dôvod
+    /// (platí pre všetky ciele).
     async fn preloz(
         &mut self,
-        do_: &str,
+        ciele: &[String],
         zrus: &CancellationToken,
-    ) -> Vysledok<Result<Vec<Titulok>, Pokus>> {
+    ) -> Vysledok<Result<Vec<(String, Vec<Titulok>)>, Pokus>> {
         let Some((_, zdroj)) = self.zdroj(zrus).await? else {
-            return Ok(Err(Pokus::Chyba(
-                "strojový preklad IRIS nemá z čoho prekladať (titulky originálu chýbajú)".into(),
-            )));
+            return Ok(Err(bez_zdroja_iris()));
         };
-        let (p, z, do_, zr) = (
+        let (p, z, ciele2, zr) = (
             self.prekladac.clone(),
             self.z.to_string(),
-            zaklad(do_),
+            ciele.to_vec(),
             zrus.clone(),
         );
-        let r = tokio::task::spawn_blocking(move || preloz_titulky(&*p, &z, &do_, &zdroj, &zr))
-            .await
-            .map_err(|e| Chyba::Ine(format!("preklad sa prerušil: {e}")))?;
+        let hlas = self.ziadost.priebeh.clone();
+        let r = tokio::task::spawn_blocking(move || {
+            preloz_iris(&*p, &zdroj, &z, &ciele2, &zr, &|j, h, s| {
+                if let Some(f) = &hlas {
+                    f(&text_priebehu(j, h, s));
+                }
+            })
+        })
+        .await
+        .map_err(|e| Chyba::Ine(format!("preklad sa prerušil: {e}")))?;
         Ok(match r {
             _ if zrus.is_cancelled() => return Err(Chyba::Pauza),
-            Ok(t) if !t.is_empty() => Ok(t),
-            Ok(_) => Err(Pokus::Chyba("strojový preklad IRIS je prázdny".into())),
+            Err(Chyba::Pauza) => return Err(Chyba::Pauza),
+            Ok(t) => Ok(t),
             Err(e) => Err(Pokus::Chyba(format!(
                 "strojový preklad IRIS zlyhal: {}",
                 e.to_string().lines().next().unwrap_or("")
@@ -254,8 +335,70 @@ impl Iris<'_> {
     }
 }
 
+fn bez_zdroja_iris() -> Pokus {
+    Pokus::Chyba("strojový preklad IRIS nemá z čoho prekladať (titulky originálu chýbajú)".into())
+}
+
+/// Stav jedného cieľa počas získavania.
+struct Rozpracovany {
+    vysledok: Option<Povod>,
+    posledny: Option<Pokus>,
+    /// kroky po IRIS (preklad YouTube) – záloha, keď IRIS nevyjde
+    po_iris: Vec<Krok>,
+    caka_na_iris: bool,
+}
+
+/// Skúša kroky (možnosti zo zdroja) cieľa `c`, kým jeden nevyjde; pri kroku IRIS zastaví a vráti
+/// zvyšné kroky. Výsledok uloží do `cesta`.
+async fn skusaj(
+    z: &Ziadost<'_>,
+    c: &Ciel,
+    kroky: &[Krok],
+    cesta: &Path,
+    orig_uz: Option<&(Povod, Vec<Titulok>)>,
+    zrus: &CancellationToken,
+    r: &mut Rozpracovany,
+) -> Vysledok<Option<Vec<Titulok>>> {
+    for (n, k) in kroky.iter().enumerate() {
+        let m = match k {
+            Krok::Iris => {
+                r.caka_na_iris = true;
+                r.po_iris = kroky[n + 1..].to_vec();
+                return Ok(None);
+            }
+            Krok::Moznost(i) => &c.moznosti[*i],
+        };
+        // titulky originálu už stiahnuté pre IRIS sa nesťahujú znova
+        let pokus = match orig_uz {
+            Some((p, t)) if c.original && *p == m.povod => Ok(t.clone()),
+            _ => tokio::select! {
+                _ = zrus.cancelled() => return Err(Chyba::Pauza),
+                p = titulky::stiahni(m, z.nacitane) => p,
+            },
+        };
+        match pokus {
+            Ok(t) => match titulky::uloz_srt(&t, cesta).await {
+                Ok(()) => {
+                    r.vysledok = Some(m.povod);
+                    return Ok(Some(t));
+                }
+                Err(p) => r.posledny = Some(p),
+            },
+            // odmietnutý preklad: ďalší zdroj (tiež preklad) sa nepýta
+            Err(p @ (Pokus::Odmietnute(_) | Pokus::Pozastavene)) => {
+                r.posledny = Some(p);
+                return Ok(None);
+            }
+            Err(p) => r.posledny = Some(p),
+        }
+    }
+    Ok(None)
+}
+
 /// Získa titulky: pre každý cieľ skúša zdroje v poradí, uloží SRT do `tmp` a pri chýbajúcich
-/// zistí dôvod. Zrušenie = `Chyba::Pauza`.
+/// zistí dôvod. Jazyky, ktoré prídu na rad pri IRIS, sa preložia naraz (alebo sa odložia,
+/// [`Ziadost::odlozit_iris`]); keď IRIS nevyjde, skúsi sa preklad YouTube. Zrušenie =
+/// `Chyba::Pauza`.
 pub async fn ziskaj(z: &Ziadost<'_>, tmp: &Path, zrus: &CancellationToken) -> Vysledok<Ziskane> {
     let (mut ciele, mut chyba) = ciele(z);
     let orig = titulky::jazyk_originalu(z.info, z.zvuk_originalu);
@@ -294,70 +437,128 @@ pub async fn ziskaj(z: &Ziadost<'_>, tmp: &Path, zrus: &CancellationToken) -> Vy
             });
         }
     }
-    let mut stopy = vec![];
+    let cesty: Vec<PathBuf> = ciele
+        .iter()
+        .enumerate()
+        .map(|(i, c)| tmp.join(format!("t{:02}_{}.srt", i + 1, bezpecny_nazov(&c.kod, 20))))
+        .collect();
+    // 1. zdroje pred IRIS (autor, rozpoznaná reč); originál – aby sa pre IRIS nesťahoval znova
+    let mut stav: Vec<Rozpracovany> = vec![];
     for (i, c) in ciele.iter().enumerate() {
         if zrus.is_cancelled() {
             return Err(Chyba::Pauza);
         }
-        let cesta = tmp.join(format!("t{:02}_{}.srt", i + 1, bezpecny_nazov(&c.kod, 20)));
-        let mut vysledok = None;
-        let mut posledny: Option<Pokus> = None;
         let s_iris = iris.as_ref().is_some_and(|x| x.vie(&c.kod));
-        for k in kroky(c, s_iris) {
-            let (povod, pokus) = match k {
-                Krok::Moznost(n) => {
-                    let m = &c.moznosti[n];
-                    // titulky originálu už stiahnuté pre IRIS sa nesťahujú znova
-                    let uz = match (&iris, c.original) {
-                        (
-                            Some(Iris {
-                                zdroj: Some(Some((p, t))),
-                                ..
-                            }),
-                            true,
-                        ) if *p == m.povod => Some(t.clone()),
-                        _ => None,
-                    };
-                    let pokus = match uz {
-                        Some(t) => Ok(t),
-                        None => tokio::select! {
-                            _ = zrus.cancelled() => return Err(Chyba::Pauza),
-                            p = titulky::stiahni(m, z.nacitane) => p,
-                        },
-                    };
-                    (m.povod, pokus)
-                }
-                Krok::Iris => {
-                    let i = iris.as_mut().expect("krok IRIS len s prekladačom");
-                    (Povod::PrekladIris { z: i.z }, i.preloz(&c.kod, zrus).await?)
-                }
-            };
-            match pokus {
-                Ok(t) => match titulky::uloz_srt(&t, &cesta).await {
-                    Ok(()) => {
-                        vysledok = Some(povod);
-                        break;
-                    }
-                    Err(p) => posledny = Some(p),
-                },
-                // odmietnutý preklad: ďalší zdroj (tiež preklad) sa nepýta
-                Err(p @ (Pokus::Odmietnute(_) | Pokus::Pozastavene)) => {
-                    posledny = Some(p);
-                    break;
-                }
-                Err(p) => posledny = Some(p),
+        let mut r = Rozpracovany {
+            vysledok: None,
+            posledny: None,
+            po_iris: vec![],
+            caka_na_iris: false,
+        };
+        let uz = iris.as_ref().and_then(|x| x.zdroj.clone().flatten());
+        let t = skusaj(
+            z,
+            c,
+            &kroky(c, s_iris),
+            &cesty[i],
+            uz.as_ref(),
+            zrus,
+            &mut r,
+        )
+        .await?;
+        if let (Some(i), Some(t), Some(p)) = (iris.as_mut(), t, r.vysledok) {
+            if c.original && zaklad(&c.kod) == i.z && i.zdroj.is_none() {
+                i.zdroj = Some(Some((p, t)));
             }
         }
-        match vysledok {
+        stav.push(r);
+    }
+    // 2. IRIS: všetky čakajúce jazyky naraz (alebo odložiť)
+    let cakaju: Vec<usize> = (0..ciele.len()).filter(|&i| stav[i].caka_na_iris).collect();
+    let mut odlozene = None;
+    if let (false, Some(i)) = (cakaju.is_empty(), iris.as_mut()) {
+        let kody: Vec<String> = cakaju.iter().map(|&k| ciele[k].kod.clone()).collect();
+        if z.odlozit_iris {
+            match i.zdroj(zrus).await? {
+                Some((povod, zdroj)) => {
+                    odlozene = Some(Odlozene {
+                        z: i.z,
+                        ciele: kody,
+                        zdroj,
+                        povod,
+                    });
+                    for &k in &cakaju {
+                        stav[k].caka_na_iris = false;
+                        stav[k].po_iris.clear();
+                    }
+                }
+                None => {
+                    for &k in &cakaju {
+                        stav[k].posledny = Some(bez_zdroja_iris());
+                    }
+                }
+            }
+        } else {
+            match i.preloz(&kody, zrus).await? {
+                Ok(hotove) => {
+                    for &k in &cakaju {
+                        let t = hotove
+                            .iter()
+                            .find(|(kod, _)| *kod == ciele[k].kod)
+                            .map(|(_, t)| t.clone())
+                            .unwrap_or_default();
+                        if t.is_empty() {
+                            stav[k].posledny =
+                                Some(Pokus::Chyba("strojový preklad IRIS je prázdny".into()));
+                            continue;
+                        }
+                        match titulky::uloz_srt(&t, &cesty[k]).await {
+                            Ok(()) => stav[k].vysledok = Some(Povod::PrekladIris { z: i.z }),
+                            Err(p) => stav[k].posledny = Some(p),
+                        }
+                    }
+                }
+                Err(p) => {
+                    for &k in &cakaju {
+                        stav[k].posledny = Some(p.clone());
+                    }
+                }
+            }
+        }
+    }
+    // 3. kde IRIS nevyšiel: preklad YouTube (zvyšné kroky)
+    for &k in &cakaju {
+        if stav[k].vysledok.is_some() || stav[k].po_iris.is_empty() {
+            continue;
+        }
+        let kroky = std::mem::take(&mut stav[k].po_iris);
+        let mut r = Rozpracovany {
+            vysledok: None,
+            posledny: stav[k].posledny.take(),
+            po_iris: vec![],
+            caka_na_iris: false,
+        };
+        skusaj(z, &ciele[k], &kroky, &cesty[k], None, zrus, &mut r).await?;
+        stav[k].vysledok = r.vysledok;
+        stav[k].posledny = r.posledny;
+    }
+    let mut stopy = vec![];
+    let odlozene_kody: Vec<String> = odlozene
+        .as_ref()
+        .map(|o: &Odlozene| o.ciele.clone())
+        .unwrap_or_default();
+    for ((c, r), cesta) in ciele.iter().zip(stav).zip(cesty) {
+        match r.vysledok {
             Some(povod) => stopy.push(Stopa {
                 kod: c.kod.clone(),
                 cesta,
                 povod,
                 original: c.original,
             }),
+            None if odlozene_kody.contains(&c.kod) => {}
             None => chyba.push((
                 c.kod.clone(),
-                posledny.map(|p| p.dovod()).unwrap_or_default(),
+                r.posledny.map(|p| p.dovod()).unwrap_or_default(),
             )),
         }
     }
@@ -365,6 +566,7 @@ pub async fn ziskaj(z: &Ziadost<'_>, tmp: &Path, zrus: &CancellationToken) -> Vy
     Ok(Ziskane {
         stopy,
         chybaju: chyba,
+        odlozene,
     })
 }
 
@@ -423,7 +625,7 @@ mod testy {
             do_: &str,
             texty: &[String],
             _zrus: &CancellationToken,
-            priebeh: &dyn Fn(usize, usize),
+            priebeh: &(dyn Fn(usize, usize) + Sync),
         ) -> Vysledok<Vec<String>> {
             priebeh(texty.len(), texty.len());
             Ok(texty
@@ -474,6 +676,8 @@ mod testy {
             auto: true,
             uz_ma: &["sk".to_string()],
             prekladac: None,
+            odlozit_iris: false,
+            priebeh: None,
         };
         let r = ziskaj(&z, &tmp, &CancellationToken::new()).await.unwrap();
         assert!(r.stopy.is_empty());
@@ -511,5 +715,160 @@ mod testy {
                 "video nemá titulky (ani automatické)".to_string()
             )]
         );
+    }
+
+    /// Napodobený server titulkov: na každú požiadavku vráti `telo` (json3) a zapíše cestu.
+    async fn server(telo: &'static str, cesty: Arc<std::sync::Mutex<Vec<String>>>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let adresa = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let cesty = cesty.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let mut prijate = vec![];
+                    while !prijate.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match s.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => prijate.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let riadok = String::from_utf8_lossy(&prijate);
+                    let cesta = riadok.split_whitespace().nth(1).unwrap_or("").to_string();
+                    cesty.lock().unwrap().push(cesta);
+                    let hlava = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        telo.len()
+                    );
+                    let _ = s.write_all(hlava.as_bytes()).await;
+                    let _ = s.write_all(telo.as_bytes()).await;
+                    let _ = s.shutdown().await;
+                });
+            }
+        });
+        adresa
+    }
+
+    const RU: &str = r#"{"events":[{"tStartMs":0,"dDurationMs":1500,"segs":[{"utf8":"привет мир"}]},
+        {"tStartMs":3500,"dDurationMs":1500,"segs":[{"utf8":"как дела"}]}]}"#;
+
+    #[tokio::test]
+    async fn iris_naraz_pre_vsetky_jazyky_aj_odlozene() {
+        let cesty = Arc::new(std::sync::Mutex::new(vec![]));
+        let a = server(RU, cesty.clone()).await;
+        // ruské video: rozpoznaná reč RU, preklad YouTube do CS (tlang) – IRIS ide pred ním
+        let info = json!({"automatic_captions": {
+            "ru-orig": [{"ext": "json3", "url": format!("{a}/tt?lang=ru&fmt=json3")}],
+            "cs": [{"ext": "json3", "url": format!("{a}/tt?lang=ru&fmt=json3&tlang=cs")}]}});
+        let jazyky: Vec<String> = vec!["cs".into(), "sk".into()];
+        let tmp = std::env::temp_dir().join(format!("kometa-ziskaj-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let hlasene = Arc::new(std::sync::Mutex::new(vec![]));
+        let h2 = hlasene.clone();
+        let z = Ziadost {
+            info: &info,
+            nacitane: Instant::now(),
+            ciele: Ciele::Vybrane {
+                jazyky: &jazyky,
+                s_originalom: true,
+            },
+            zvuk_originalu: Some("ru"),
+            auto: true,
+            uz_ma: &[],
+            prekladac: Some(Arc::new(Velke)),
+            odlozit_iris: false,
+            priebeh: Some(Arc::new(move |t: &str| {
+                h2.lock().unwrap().push(t.to_string())
+            })),
+        };
+        let r = ziskaj(&z, &tmp, &CancellationToken::new()).await.unwrap();
+        let povody: Vec<(String, Povod)> =
+            r.stopy.iter().map(|s| (s.kod.clone(), s.povod)).collect();
+        assert_eq!(
+            povody,
+            vec![
+                ("cs".into(), Povod::PrekladIris { z: "ru" }),
+                ("sk".into(), Povod::PrekladIris { z: "ru" }),
+                ("ru".into(), Povod::Rozpoznane),
+            ]
+        );
+        assert!(r.chybaju.is_empty() && r.odlozene.is_none());
+        let c = cesty.lock().unwrap().clone();
+        assert_eq!(
+            c.len(),
+            1,
+            "originál sa stiahne raz, preklad YouTube sa nepýta: {c:?}"
+        );
+        assert!(!c[0].contains("tlang"));
+        let srt = std::fs::read_to_string(&r.stopy[1].cesta).unwrap();
+        // SK sa prekladá z českých viet (reťaz RU → CS → SK)
+        assert!(srt.contains("[sk] [CS] ПРИВЕТ МИР"), "{srt}");
+        assert!(hlasene
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "Prekladám titulky IRIS: CS 2/2"));
+        // odložené: nič sa neprekladá, výsledok povie z čoho a do čoho
+        cesty.lock().unwrap().clear();
+        let z = Ziadost {
+            odlozit_iris: true,
+            ciele: Ciele::Vybrane {
+                jazyky: &jazyky,
+                s_originalom: false,
+            },
+            ..z
+        };
+        let r = ziskaj(&z, &tmp, &CancellationToken::new()).await.unwrap();
+        assert!(r.stopy.is_empty() && r.chybaju.is_empty());
+        let o = r.odlozene.expect("odložené");
+        assert_eq!(
+            (o.z, o.ciele.clone(), o.povod),
+            ("ru", jazyky.clone(), Povod::Rozpoznane)
+        );
+        assert_eq!(o.zdroj.len(), 2);
+        assert_eq!(
+            cesty.lock().unwrap().len(),
+            1,
+            "titulky originálu ako podklad (bez tlang)"
+        );
+        // IRIS zlyhá → záloha preklad YouTube
+        struct Zly;
+        impl Prekladac for Zly {
+            fn cesta(&self, _z: &str, _do: &str) -> Option<Vec<(String, String)>> {
+                Some(vec![])
+            }
+            fn preloz(
+                &self,
+                _z: &str,
+                _do: &str,
+                _t: &[String],
+                _zr: &CancellationToken,
+                _p: &(dyn Fn(usize, usize) + Sync),
+            ) -> Vysledok<Vec<String>> {
+                Err(Chyba::Ine("model sa nedá načítať".into()))
+            }
+        }
+        let z = Ziadost {
+            odlozit_iris: false,
+            prekladac: Some(Arc::new(Zly)),
+            priebeh: None,
+            ..z
+        };
+        crate::sluzba::titulky::vynuluj_pauzu();
+        let r = ziskaj(&z, &tmp, &CancellationToken::new()).await.unwrap();
+        let povody: Vec<(String, Povod)> =
+            r.stopy.iter().map(|s| (s.kod.clone(), s.povod)).collect();
+        assert_eq!(
+            povody,
+            vec![
+                ("cs".into(), Povod::PrekladZdroja),
+                ("sk".into(), Povod::PrekladZdroja)
+            ],
+            "SK odvodené z reči originálu (tlang)"
+        );
+        assert!(r.chybaju.is_empty());
+        assert!(cesty.lock().unwrap().iter().any(|c| c.contains("tlang=sk")));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -72,6 +72,8 @@ export interface VolbyJazykov {
   titulky_original?: boolean
   /** titulky aj ako .srt vedľa videa */
   titulky_srt?: boolean
+  /** zdroj titulkov aj strojový preklad IRIS (offline) */
+  titulky_iris?: boolean
 }
 
 /** Výsledok zistenia jazykov vo viacerých videách (jazyky_zistit). */

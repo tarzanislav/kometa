@@ -239,6 +239,7 @@
         bind:jazyky={volby.titulky_jazyky}
         bind:original={volby.titulky_original}
         bind:srt={volby.titulky_srt}
+        bind:iris={volby.titulky_iris}
         mp4={volby.kontajner === 'mp4'}
       />
     </div>

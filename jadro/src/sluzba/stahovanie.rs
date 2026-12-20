@@ -125,6 +125,17 @@ pub async fn prace(v: Arc<Vnutro>, id: String, zrusenie: CancellationToken) {
         });
         f.uloz(true);
     }
+    // video čaká na preklad titulkov IRIS: do radu prekladov až teraz (položka je hotová)
+    let preklad = v
+        .fronta
+        .lock()
+        .unwrap()
+        .najdi(&id)
+        .and_then(|x| x.preklad.clone())
+        .filter(|x| x.stav == "caka" && !x.uloha.is_empty());
+    if let (Ok(Koniec::Subor(_)), Some(x)) = (&vysledok, preklad) {
+        super::preklady::spusti(&v, &x.uloha);
+    }
     if let Ok(Koniec::Subor(c)) = &vysledok {
         if !p.lekcia.is_empty() {
             super::prehlad::po_stiahnuti(&p, c, dlzka_polozky(&v, &id));
@@ -1352,7 +1363,9 @@ fn zapis_vysledok(
 }
 
 /// Stiahnuté súbory položiek (všetkých, ak `ids` je None), ktoré ešte sú na disku, a ich veľkosť.
+/// Položky, ktoré čakajú na preklad, a súbory v priečinku prekladov sa nemažú (ochrana prekladov).
 pub fn stiahnute_subory(v: &Vnutro, ids: Option<&[String]>) -> (Vec<PathBuf>, u64) {
+    let koren = super::preklady::koren(v);
     let f = v.fronta.lock().unwrap();
     let mut out: Vec<PathBuf> = vec![];
     let mut spolu = 0;
@@ -1360,10 +1373,14 @@ pub fn stiahnute_subory(v: &Vnutro, ids: Option<&[String]>) -> (Vec<PathBuf>, u6
         if ids.is_some_and(|ids| !ids.contains(&p.id))
             || p.stav != Stav::Hotovo
             || p.subor.is_empty()
+            || p.chranena()
         {
             continue;
         }
         let c = PathBuf::from(&p.subor);
+        if super::preklady::v_prekladoch(&koren, &c) {
+            continue;
+        }
         if let Ok(m) = std::fs::metadata(&c) {
             if m.is_file() && !out.contains(&c) {
                 spolu += m.len();
@@ -1431,7 +1448,13 @@ pub async fn zmaz_stiahnute(v: &Arc<Vnutro>, ids: Option<&[String]>) -> Value {
     for c in &chyby {
         v.zapis(format!("Nepodarilo sa presunúť do Koša – {c}"));
     }
-    json!({"zmazane": zmazane.len(), "chyby": chyby})
+    // položky, ktoré čakajú na preklad, ostali (kľúč len vtedy, aby tvar ostal ako doteraz)
+    let chranene = v.fronta.lock().unwrap().chranene(ids);
+    let mut o = json!({"zmazane": zmazane.len(), "chyby": chyby});
+    if chranene > 0 {
+        o["chranene"] = json!(chranene);
+    }
+    o
 }
 
 #[cfg(test)]

@@ -28,6 +28,7 @@
   let titulkyJazyky = $state<string[]>([...(n.titulky_jazyky ?? ['cs', 'sk', 'en'])])
   let titulkyOriginal = $state(n.titulky_original ?? true)
   let titulkySrt = $state(n.titulky_srt ?? false)
+  let titulkyIris = $state(n.titulky_iris ?? true)
   let subor = $state('')
   let zaznam = $state(false)
   let tahany = $state<number | null>(null)
@@ -77,6 +78,7 @@
       titulky_jazyky: [...titulkyJazyky],
       titulky_original: titulkyOriginal,
       titulky_srt: titulkySrt,
+      titulky_iris: titulkyIris,
     }
   }
 
@@ -101,8 +103,15 @@
     const ids = frontJazykov.map((p) => p.id)
     if (uloha && !uloha.busy) skrytyVysledok = uloha.rev
     if (!ids.length) return
-    await skus('odstranit', ids)
-    toast(`Z frontu odstránené: ${pocet(ids.length, 'video', 'videá', 'videí')} s jazykovými stopami. Stiahnuté súbory ostali na disku.`, 'ok')
+    const r = await skus<{ odstranene?: number; chranene?: number } | null>('odstranit', ids)
+    const n = r?.odstranene ?? ids.length
+    toast(
+      `Z frontu odstránené: ${pocet(n, 'video', 'videá', 'videí')} s jazykovými stopami. Stiahnuté súbory ostali na disku.` +
+        (r?.chranene
+          ? ` ${pocet(r.chranene, 'Video čaká', 'Videá čakajú', 'Videí čaká')} na preklad titulkov – ostali (odstráni ich len „Zrušiť preklad“).`
+          : ''),
+      'ok',
+    )
   }
 
   async function nacitat() {
@@ -197,6 +206,7 @@
       titulky_jazyky: titulkyJazyky,
       titulky_original: titulkyOriginal,
       titulky_srt: titulkySrt,
+      titulky_iris: titulkyIris,
       kvalita,
       kontajner,
       zvuk: zvukVsetky,
@@ -531,6 +541,7 @@
             bind:jazyky={titulkyJazyky}
             bind:original={titulkyOriginal}
             bind:srt={titulkySrt}
+            bind:iris={titulkyIris}
             mp4={kontajner === 'mp4'}
           />
           {#if titulky === 'vybrane' && video}

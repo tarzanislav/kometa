@@ -4,8 +4,10 @@
 //!
 
 use super::nazvy_yt::{self, NazvyVidea, Volba};
+use super::preklady::{self, DoplnkyListka, Listok, StopaListka};
+use super::spracovanie::titulky::iris::{self, IrisPrekladac};
 use super::spracovanie::titulky::vloz::{self, Existujuce};
-use super::spracovanie::titulky::ziskaj::{self, Ciele, Ziadost};
+use super::spracovanie::titulky::ziskaj::{self, Ciele, Odlozene, Prekladac, Ziadost};
 use super::spracovanie::ulohy::{DoKarty, DoPolozky, Hlasenie};
 use super::titulky;
 use super::ytdlp::{self, FormatNa, Spolocne};
@@ -613,6 +615,12 @@ struct Uloha {
     titulky_original: bool,
     /// titulky aj ako .srt vedľa videa
     titulky_srt: bool,
+    /// zdroj titulkov aj strojový preklad IRIS (offline)
+    titulky_iris: bool,
+    /// položka frontu: preklad IRIS sa odloží do radu prekladov (karta prekladá hneď)
+    polozka: Option<String>,
+    /// kanál/playlist: podpriečinok v priečinku sťahovania (prázdny = jednotlivé video)
+    kanal: String,
 }
 
 fn rezim_titulkov(t: &str) -> String {
@@ -670,6 +678,11 @@ pub fn stiahni(v: &Arc<Vnutro>, volby: &Map<String, Value>) -> Vysledok<()> {
         .filter(|z| matches!(z.as_str(), "oboje" | "aac" | "opus"))
         .unwrap_or_else(|| "oboje".into());
     let mp4 = t("kontajner") == "mp4";
+    // staršie okno voľbu neposiela – predvolene áno
+    let titulky_iris = volby
+        .get("titulky_iris")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let titulky_jazyky = titulky::ocisti(
         &volby
             .get("titulky_jazyky")
@@ -701,6 +714,7 @@ pub fn stiahni(v: &Arc<Vnutro>, volby: &Map<String, Value>) -> Vysledok<()> {
         z.insert("titulky_jazyky".into(), json!(titulky_jazyky));
         z.insert("titulky_original".into(), json!(b("titulky_original")));
         z.insert("titulky_srt".into(), json!(b("titulky_srt")));
+        z.insert("titulky_iris".into(), json!(titulky_iris));
         n.zmen(&z);
     }
     let uloha = Uloha {
@@ -737,6 +751,9 @@ pub fn stiahni(v: &Arc<Vnutro>, volby: &Map<String, Value>) -> Vysledok<()> {
         titulky_jazyky,
         titulky_original: b("titulky_original"),
         titulky_srt: b("titulky_srt"),
+        titulky_iris,
+        polozka: None,
+        kanal: String::new(),
     };
     let z = CancellationToken::new();
     *v.jazyky.zrusenie.lock().unwrap() = z.clone();
@@ -881,8 +898,22 @@ pub async fn z_frontu(
         titulky_jazyky: titulky::ocisti(&o.titulky_jazyky),
         titulky_original: o.titulky_original,
         titulky_srt: o.titulky_srt,
+        titulky_iris: o.titulky_iris,
+        polozka: Some(p.id.clone()),
+        kanal: kanal_polozky(v, p),
     };
     prace(v, uloha, z, r).await
+}
+
+/// Kanál alebo playlist položky: podpriečinok v priečinku sťahovania (prázdny = jednotlivé video).
+fn kanal_polozky(v: &Vnutro, p: &super::fronta::Polozka) -> String {
+    let vystup = PathBuf::from(v.priecinok_vystupu());
+    Path::new(&p.priecinok)
+        .strip_prefix(&vystup)
+        .ok()
+        .filter(|r| !r.as_os_str().is_empty())
+        .map(|r| r.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Krátky popis volieb pre okno (napr. „CZ, SK, EN · AAC + Opus · MKV“).
@@ -1009,7 +1040,21 @@ pub fn po_polozke(v: &Vnutro, p: &super::fronta::Polozka) {
                 .is_some_and(|j| j.titulky != "vypnute" && !j.titulky.is_empty())
         })
         .count();
-    if s_titulkami > 0 {
+    // videá, ktoré čakajú na preklad IRIS (titulky ešte nie sú úplné)
+    let prekladaju = hotove.iter().filter(|x| x.chranena()).count();
+    if s_titulkami > 0 && prekladaju > 0 {
+        let chybaju = hotove
+            .iter()
+            .filter(|x| !x.titulky_chybaju.is_empty() && !x.chranena())
+            .count();
+        let uplne = s_titulkami.saturating_sub(chybaju + prekladaju);
+        t.push_str(&format!(
+            ", titulky úplné pri {uplne}, preklad titulkov IRIS čaká pri {prekladaju}"
+        ));
+        if chybaju > 0 {
+            t.push_str(&format!(", chýbajú pri {chybaju}"));
+        }
+    } else if s_titulkami > 0 {
         let chybaju = hotove
             .iter()
             .filter(|x| !x.titulky_chybaju.is_empty())
@@ -1130,7 +1175,9 @@ async fn stiahni_titulky(
     tmp: &Path,
     z: &CancellationToken,
     r: &Arc<dyn Hlasenie>,
-) -> Vysledok<Vec<ziskaj::Stopa>> {
+    iris: Result<Arc<dyn Prekladac>, String>,
+    priebeh: ziskaj::Priebeh,
+) -> Vysledok<ziskaj::Ziskane> {
     let zvuky: Vec<(String, bool)> = jazyky
         .iter()
         .map(|(t, _)| (t.kod.clone(), t.original))
@@ -1149,7 +1196,9 @@ async fn stiahni_titulky(
         zvuk_originalu: u.original.as_ref().map(|o| o.kod.as_str()),
         auto: u.titulky_auto,
         uz_ma: &[],
-        prekladac: None,
+        prekladac: iris.as_ref().ok().cloned(),
+        odlozit_iris: u.polozka.is_some(),
+        priebeh: Some(priebeh),
     };
     let vysledok = ziskaj::ziskaj(&ziadost, tmp, z).await?;
     if !vysledok.stopy.is_empty() {
@@ -1163,12 +1212,155 @@ async fn stiahni_titulky(
                 .join(", ")
         ));
     }
+    if let Some(o) = &vysledok.odlozene {
+        r.zapis(format!(
+            "💬 Titulky {}: strojový preklad IRIS z {} – video čaká na preklad v „{}“",
+            o.ciele
+                .iter()
+                .map(|c| c.to_uppercase())
+                .collect::<Vec<_>>()
+                .join(", "),
+            o.z.to_uppercase(),
+            preklady::PREKLADA_SA
+        ));
+    }
     let dovod = vysledok.dovod();
     r.titulky_chybaju(&vysledok.kody(), &dovod);
     if !vysledok.chybaju.is_empty() {
         r.zapis(format!("ℹ Bez titulkov {dovod} (video sa uloží bez nich)"));
+        // IRIS by pomohol, len chýba model
+        if let Err(d) = &iris {
+            let kody: Vec<String> = vysledok
+                .chybaju
+                .iter()
+                .filter(|(k, _)| IrisPrekladac::prekladany_jazyk(k))
+                .map(|(k, _)| k.to_uppercase())
+                .collect();
+            if d == iris::CHYBA_MODEL && !kody.is_empty() {
+                r.zapis(format!(
+                    "ℹ Strojový preklad IRIS ({}): {d}",
+                    kody.join(", ")
+                ));
+            }
+        }
     }
-    Ok(vysledok.stopy)
+    Ok(vysledok)
+}
+
+/// Prekladač IRIS pre úlohu (zapnutý v nastaveniach aj pri sťahovaní, modely nainštalované),
+/// inak dôvod.
+async fn prekladac_ulohy(
+    v: &Vnutro,
+    u: &Uloha,
+    jazyky: &[(Stopa, Vec<(PathBuf, &'static str)>)],
+) -> Result<Arc<dyn Prekladac>, String> {
+    if !u.titulky_iris {
+        return Err(String::new());
+    }
+    let ciele: Vec<String> = if u.titulky == "vybrane" {
+        u.titulky_jazyky.clone()
+    } else {
+        jazyky.iter().map(|(t, _)| t.kod.clone()).collect()
+    };
+    let orig = titulky::jazyk_originalu(&u.info, u.original.as_ref().map(|o| o.kod.as_str()));
+    let volby = iris::volby(&v.nastavenia.lock().unwrap());
+    tokio::task::spawn_blocking(move || {
+        IrisPrekladac::z_volieb(volby, orig.as_deref(), &ciele)
+            .map(|p| Arc::new(p) as Arc<dyn Prekladac>)
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()))
+}
+
+/// Video čaká na preklad: titulky vedľa neho ako .srt (aj titulky originálu – podklad), obrázok
+/// a lístok úlohy (vedľa videa aj v rade). Vráti lístok.
+#[allow(clippy::too_many_arguments)]
+async fn zaloz_listok(
+    u: &Uloha,
+    video: &Path,
+    titul: &str,
+    titulky: &[ziskaj::Stopa],
+    odl: &Odlozene,
+    doplnky: &crate::media::Doplnky,
+    koren: &Path,
+    cast: &str,
+) -> Vysledok<Listok> {
+    let dir = video.parent().unwrap_or(Path::new("."));
+    let kmen = video
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let meno = |p: &Path| {
+        p.file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let mut stopy = vec![];
+    for t in titulky {
+        let c = vloz::jedinecna(dir.join(format!("{kmen}.{}.srt", zakladny(&t.kod))));
+        tokio::fs::copy(&t.cesta, &c).await?;
+        stopy.push(StopaListka::z_povodu(
+            &t.kod,
+            &meno(&c),
+            t.povod,
+            t.original,
+            true,
+        ));
+    }
+    let zdroj = match stopy
+        .iter()
+        .find(|t| t.original && zakladny(&t.kod) == odl.z)
+    {
+        Some(t) => t.subor.clone(),
+        None => {
+            // titulky originálu sa nevkladajú (Originál nie je zvolený) – len podklad prekladu
+            let c = vloz::jedinecna(dir.join(format!("{kmen}.{}.srt", odl.z)));
+            tokio::fs::write(&c, crate::media::srt::na_srt(&odl.zdroj)).await?;
+            stopy.push(StopaListka::z_povodu(
+                odl.z,
+                &meno(&c),
+                odl.povod,
+                true,
+                false,
+            ));
+            meno(&c)
+        }
+    };
+    let mut obal = String::new();
+    if let Some(o) = &doplnky.obal {
+        let c = vloz::jedinecna(dir.join(format!("{kmen}.obal.{}", o.pripona())));
+        if tokio::fs::write(&c, &o.data).await.is_ok() {
+            obal = meno(&c);
+        }
+    }
+    let (velkost, zmenene_ms) =
+        preklady::odtlacok(video).ok_or_else(|| Chyba::Ine("video na preklad zmizlo".into()))?;
+    let l = Listok {
+        verzia: 1,
+        id: super::fronta::nove_id(),
+        polozka: u.polozka.clone().unwrap_or_default(),
+        nazov: titul.to_string(),
+        video: video.to_string_lossy().into_owned(),
+        velkost,
+        zmenene_ms,
+        z: odl.z.to_string(),
+        ciele: odl.ciele.clone(),
+        zdroj,
+        titulky: stopy,
+        aj_srt: u.titulky_srt,
+        orig: u.original.as_ref().map(|o| zakladny(&o.kod)),
+        doplnky: Some(DoplnkyListka::z_doplnkov(doplnky, &obal)),
+        koren: koren.to_string_lossy().into_owned(),
+        cast: cast.to_string(),
+        skupina: String::new(),
+        len_titulky: false,
+        vlozene: false,
+        stav: "caka".into(),
+        dovod: String::new(),
+        vytvorene: super::fronta::teraz(),
+    };
+    preklady::uloz_listok(&l)?;
+    Ok(l)
 }
 
 /// Voľný názov, ktorý si hneď zaberie (prázdny súbor) – dve súbežné úlohy si nevyberú ten istý.
@@ -1395,11 +1587,50 @@ async fn prace(
         }
         // titulky (len CZ, SK, EN a originál): k jazykom zvuku alebo vybrané jazyky
         let mut titulky: Vec<ziskaj::Stopa> = vec![];
+        let mut odlozene: Option<Odlozene> = None;
         if u.titulky != "vypnute" {
             krok(&r, &p, "Sťahujem titulky…".into());
-            titulky = stiahni_titulky(&u, &jazyky, &tmp, z, &r).await?;
+            let iris = prekladac_ulohy(v, &u, &jazyky).await;
+            let (r2, p2) = (r.clone(), p.clone());
+            let priebeh: ziskaj::Priebeh = Arc::new(move |t: &str| {
+                let frac = {
+                    let p = p2.lock().unwrap();
+                    p.krok / p.krokov
+                };
+                r2.priebeh(frac, t, 0.0);
+            });
+            let mut ziskane = stiahni_titulky(&u, &jazyky, &tmp, z, &r, iris, priebeh).await?;
+            odlozene = ziskane.odlozene.take();
+            titulky = ziskane.stopy;
             dalsi(&p);
         }
+        // preklad IRIS: video do priečinka prekladov – čaká na preklad („2 Prekladá sa“) alebo
+        // je už preložené („3 Preložené“, karta prekladá hneď); kanál do podpriečinka kanála,
+        // jednotlivé video do priečinka s názvom videa
+        let s_iris = titulky
+            .iter()
+            .any(|t| matches!(t.povod, titulky::Povod::PrekladIris { .. }));
+        let preklady_koren = (odlozene.is_some() || s_iris).then(|| preklady::koren(v));
+        let cast = if u.kanal.is_empty() {
+            bezpecny_nazov(&titul, 140)
+        } else {
+            u.kanal.clone()
+        };
+        let cielovy = match &preklady_koren {
+            Some(k) => {
+                preklady::priprav(k)?;
+                let d = k
+                    .join(if odlozene.is_some() {
+                        preklady::PREKLADA_SA
+                    } else {
+                        preklady::PRELOZENE
+                    })
+                    .join(&cast);
+                tokio::fs::create_dir_all(&d).await?;
+                d
+            }
+            None => u.priecinok.clone(),
+        };
         krok(&r, &p, "Spájam stopy do jedného súboru…".into());
         r.zapis("⇒ Spájam stopy…".into());
         let kody: Vec<String> = jazyky
@@ -1439,7 +1670,7 @@ async fn prace(
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                u.priecinok.join(format!(
+                cielovy.join(format!(
                     "{} [{znacka}].{pripona}",
                     bezpecny_nazov(&kmen, 140)
                 ))
@@ -1454,13 +1685,13 @@ async fn prace(
                     predvolena: false,
                     prepis: vec![],
                 });
-                u.priecinok.join(format!(
+                cielovy.join(format!(
                     "{}{} [{znacka}].{pripona}",
                     u.predpona,
                     bezpecny_nazov(&titul, 140)
                 ))
             }
-            _ => u.priecinok.join(format!(
+            _ => cielovy.join(format!(
                 "{}{} [{znacka}].{pripona}",
                 u.predpona,
                 bezpecny_nazov(&titul, 140)
@@ -1539,8 +1770,12 @@ async fn prace(
                 .map(|t| (zakladny(&t.kod), t.original))
                 .collect();
             let predvolena = vloz::predvolene_titulky(&zvuk, orig.as_deref(), &zoznam);
-            for (i, t) in titulky.iter().enumerate() {
-                vstupy.push(vloz::vstup(t, predvolena == Some(i)));
+            // pri odloženom preklade sa titulky vložia všetky naraz po preklade (správne poradie
+            // CZ, SK, EN, originál a predvolené titulky)
+            if odlozene.is_none() {
+                for (i, t) in titulky.iter().enumerate() {
+                    vstupy.push(vloz::vstup(t, predvolena == Some(i)));
+                }
             }
         }
         let volby = super::doplnky::Volby::z_nastaveni(&v.nastavenia.lock().unwrap());
@@ -1572,8 +1807,12 @@ async fn prace(
                 return Err(e);
             }
         };
+        if let (Some(o), Some(k)) = (&odlozene, &preklady_koren) {
+            let l = zaloz_listok(&u, &out, &titul, &titulky, o, &doplnky, k, &cast).await?;
+            r.preklad_caka(&l.id, &l.ciele);
+        }
         // „aj samostatne“ alebo „titulky aj ako .srt“: titulky aj vedľa súboru
-        if u.samostatne || u.titulky_srt {
+        if (u.samostatne || u.titulky_srt) && odlozene.is_none() {
             for c in vloz::uloz_vedla(&out, &titulky, Existujuce::Vedla).await {
                 r.zapis(format!(
                     "   ↳ {}",
@@ -1587,7 +1826,7 @@ async fn prace(
                 .filter_map(|(t, s)| s.first().map(|(c, k)| (t, c, k)))
             {
                 let p = if *kodek == "aac" { "m4a" } else { "mka" };
-                let c = jedinecna(u.priecinok.join(format!(
+                let c = jedinecna(cielovy.join(format!(
                     "{}{} [{}].{p}",
                     u.predpona,
                     bezpecny_nazov(&titul, 140),
@@ -1614,6 +1853,12 @@ async fn prace(
     }
     .await;
     let _ = tokio::fs::remove_dir_all(&tmp).await;
+    // video išlo do priečinka prekladov: prázdny priečinok kanála v priečinku sťahovania preč
+    if let Ok(out) = &vysledok {
+        if !out.starts_with(&u.priecinok) && u.priecinok != Path::new(&v.priecinok_vystupu()) {
+            let _ = std::fs::remove_dir(&u.priecinok);
+        }
+    }
     vysledok
 }
 

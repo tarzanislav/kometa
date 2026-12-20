@@ -62,6 +62,39 @@ pub struct VolbyJazykov {
     /// titulky aj ako .srt vedľa videa
     #[serde(default)]
     pub titulky_srt: bool,
+    /// zdroj titulkov: strojový preklad IRIS (offline) – keď autor ani rozpoznaná reč titulky
+    /// v jazyku nedali, pred prekladom YouTube
+    #[serde(default = "ano")]
+    pub titulky_iris: bool,
+}
+
+/// Preklad titulkov IRIS pri položke frontu (video čaká v „2 Prekladá sa“).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct PrekladPolozky {
+    /// caka | bezi | hotovo | chyba | zastavene | zrusene
+    pub stav: String,
+    /// id úlohy (lístka) v rade prekladov
+    #[serde(default)]
+    pub uloha: String,
+    /// cieľové jazyky
+    #[serde(default)]
+    pub jazyky: Vec<String>,
+    /// dôvod chyby alebo zastavenia
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dovod: String,
+    /// priebeh, napr. „Prekladám titulky IRIS: CS 132/310“
+    #[serde(skip)]
+    pub text: String,
+    #[serde(skip)]
+    pub podiel: Option<f64>,
+}
+
+impl PrekladPolozky {
+    /// Položka čaká na preklad (alebo sa prekladá, alebo preklad zlyhal a dá sa skúsiť znova) –
+    /// hromadné mazanie a čistenie frontu ju nezoberie, len „Zrušiť preklad“.
+    pub fn chraneny(&self) -> bool {
+        matches!(self.stav.as_str(), "caka" | "bezi" | "chyba")
+    }
 }
 
 fn titulky_predvolene() -> Vec<String> {
@@ -154,12 +187,20 @@ pub struct Polozka {
     /// prečo titulky chýbajú (napr. „CS, SK – YouTube odmietol preklad (HTTP 429)…“)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub titulky_dovod: String,
+    /// preklad titulkov IRIS (video v priečinku prekladov)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preklad: Option<PrekladPolozky>,
 }
 
 impl Polozka {
     /// Položka patrí do fronty YouTube (vlastné sloty súbežnosti).
     pub fn je_youtube(&self) -> bool {
         self.zdroj == "YouTube"
+    }
+
+    /// Čaká na preklad titulkov – chránená pred hromadným mazaním (pozri [`PrekladPolozky::chraneny`]).
+    pub fn chranena(&self) -> bool {
+        self.preklad.as_ref().is_some_and(PrekladPolozky::chraneny)
     }
 }
 
@@ -432,6 +473,7 @@ impl Fronta {
                 predpona: n.predpona,
                 titulky_chybaju: String::new(),
                 titulky_dovod: String::new(),
+                preklad: None,
             });
             pridane.push(id);
         }
@@ -551,10 +593,16 @@ impl Fronta {
     }
 
     /// Odstráni položky z frontu; vráti ich spolu s úlohami, ktoré ešte bežia (na dobehnutie).
+    /// Položky, ktoré čakajú na preklad ([`Polozka::chranena`]), ostanú – tie odstráni len
+    /// „Zrušiť preklad“.
     pub fn odstran(&mut self, ids: &[String]) -> Vec<(Polozka, Option<JoinHandle<()>>)> {
         let mut out = vec![];
         for id in ids {
-            let Some(i) = self.polozky.iter().position(|p| &p.id == id) else {
+            let Some(i) = self
+                .polozky
+                .iter()
+                .position(|p| &p.id == id && !p.chranena())
+            else {
                 continue;
             };
             let p = self.polozky.remove(i);
@@ -568,9 +616,19 @@ impl Fronta {
         out
     }
 
+    /// Hotové preč; tie, čo čakajú na preklad, ostanú.
     pub fn vycisti_hotove(&mut self) {
-        self.polozky.retain(|p| p.stav != Stav::Hotovo);
+        self.polozky
+            .retain(|p| p.stav != Stav::Hotovo || p.chranena());
         self.uloz(true);
+    }
+
+    /// Koľko z položiek `ids` (všetkých pri None) čaká na preklad (hromadné mazanie ich nezoberie).
+    pub fn chranene(&self, ids: Option<&[String]>) -> usize {
+        self.polozky
+            .iter()
+            .filter(|p| ids.is_none_or(|i| i.contains(&p.id)) && p.chranena())
+            .count()
     }
 
     pub fn ids(&self) -> Vec<String> {
@@ -761,6 +819,57 @@ mod testy {
         let s: Vec<String> = f.na_spustenie(1, 2).into_iter().map(|x| x.0).collect();
         assert_eq!(s, vec![yt[0].clone(), yt[1].clone(), ine[0].clone()]);
         assert!(f.na_spustenie(1, 2).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn polozky_cakajuce_na_preklad_su_chranene() {
+        let d = std::env::temp_dir().join(format!("kometa_fronta_ochrana_{}", std::process::id()));
+        let mut f = Fronta::nacitaj(&d, true);
+        let ids = f.pridaj(
+            (1..=4)
+                .map(|i| nova(&format!("https://a.sk/{i}.mp4")))
+                .collect(),
+        );
+        for (id, stav) in ids.iter().zip(["caka", "chyba", "hotovo", "bezi"]) {
+            f.uprav(id, |x| {
+                x.stav = Stav::Hotovo;
+                x.preklad = Some(PrekladPolozky {
+                    stav: stav.into(),
+                    uloha: "u1".into(),
+                    ..Default::default()
+                });
+            });
+        }
+        assert_eq!(f.chranene(None), 3);
+        f.vycisti_hotove();
+        let zostali: Vec<String> = f.polozky.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(
+            zostali,
+            vec![ids[0].clone(), ids[1].clone(), ids[3].clone()]
+        );
+        let vsetky = f.ids();
+        assert!(
+            f.odstran(&vsetky).is_empty(),
+            "vyčistiť front ich nezoberie"
+        );
+        assert_eq!(f.polozky.len(), 3);
+        // po „Zrušiť preklad“ sa dá položka odstrániť
+        f.uprav(&ids[0], |x| {
+            x.preklad.as_mut().unwrap().stav = "zrusene".into()
+        });
+        assert_eq!(f.odstran(&vsetky).len(), 1);
+        // uložené a znova načítané: ochrana trvá (aj starý front bez poľa sa načíta)
+        f.uloz(true);
+        let f2 = Fronta::nacitaj(&d, true);
+        assert_eq!(f2.chranene(None), 2);
+        std::fs::write(
+            d.join("fronta-jadro.json"),
+            r#"{"polozky":[{"id":"a","url":"https://a.sk/x","zdroj":"Web","format":"video","priecinok":"/tmp","stav":"hotovo"}]}"#,
+        )
+        .unwrap();
+        let f3 = Fronta::nacitaj(&d, true);
+        assert!(f3.polozky.len() == 1 && f3.polozky[0].preklad.is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 

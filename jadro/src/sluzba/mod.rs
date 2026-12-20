@@ -25,6 +25,7 @@ pub mod osnova;
 pub mod pomocnici;
 pub mod prehlad;
 pub mod preklad;
+pub mod preklady;
 pub mod prostredie;
 pub mod proxy;
 pub mod server;
@@ -159,6 +160,13 @@ pub const METODY: &[&str] = &[
     "preklad_zrusit",
     "preklad_odstranit",
     "preklad_priecinok_vybrat",
+    "preklad_uloha_zrusit",
+    "preklad_uloha_znova",
+    "preklady_vycistit",
+    "preklady_priecinok_otvorit",
+    "preklady_vybrat",
+    "preklady_nacitaj",
+    "preklady_pridat",
 ];
 
 /// Graf rýchlosti: jeden bod za sekundu, posledných 90 s.
@@ -211,6 +219,8 @@ pub struct Vnutro {
     pub linka: linka::Linka,
     /// offline preklad titulkov: modely (stav, sťahovanie)
     pub preklad: Mutex<preklad::StavPrekladu>,
+    /// rad prekladov titulkov IRIS (úlohy pre okno)
+    pub preklady: Mutex<preklady::StavPrekladov>,
     /// karta, ktorú má okno ukázať (po kliknutí na oznámenie) – okno si ju vezme pri ďalšom stave
     ukaz_stranku: Mutex<Option<String>>,
     rt: tokio::runtime::Handle,
@@ -351,6 +361,7 @@ impl Sluzba {
             cd: Mutex::new(Default::default()),
             napalovanie: Mutex::new(Default::default()),
             preklad: Mutex::new(Default::default()),
+            preklady: Mutex::new(Default::default()),
             ukaz_stranku: Mutex::new(None),
             z_prehliadaca: Mutex::new(Default::default()),
             aktualizacia: Mutex::new(aktualizacie::StavAktualizacie::default()),
@@ -374,6 +385,7 @@ impl Sluzba {
         pomocnici::spusti(&s.v);
         aktualizacie::spusti(&s.v);
         preklad::spusti(&s.v);
+        preklady::obnov(&s.v);
         s
     }
 
@@ -1198,31 +1210,44 @@ impl Sluzba {
                 json!(v.fronta.lock().unwrap().presun(&arg::<Vec<String>>(a, 0)?, &kam))
             }
             "odstranit" => {
+                // položky, ktoré čakajú na preklad, ostanú (len „Zrušiť preklad“)
                 let ids = arg::<Vec<String>>(a, 0)?;
-                let odstranene = v.fronta.lock().unwrap().odstran(&ids);
+                let (odstranene, chranene) = {
+                    let mut f = v.fronta.lock().unwrap();
+                    let chranene = f.chranene(Some(&ids));
+                    (f.odstran(&ids), chranene)
+                };
+                let n = odstranene.len();
                 for (p, uloha) in odstranene {
                     v.rt.spawn(stahovanie::uprac(p, uloha));
                 }
                 v.naplanuj();
-                Value::Null
+                json!({"odstranene": n, "chranene": chranene})
             }
             "vycistit_hotove" => {
-                v.fronta.lock().unwrap().vycisti_hotove();
-                Value::Null
+                let mut f = v.fronta.lock().unwrap();
+                f.vycisti_hotove();
+                json!({"chranene": f.chranene(None)})
             }
             "vycistit_front" => {
-                // všetko z frontu preč; stiahnuté súbory ostanú, rozpracované sa uprace
+                // všetko z frontu preč (okrem položiek, ktoré čakajú na preklad); stiahnuté
+                // súbory ostanú, rozpracované sa uprace
                 let mut f = v.fronta.lock().unwrap();
                 let ids = f.ids();
                 for (p, uloha) in f.odstran(&ids) {
                     v.rt.spawn(stahovanie::uprac(p, uloha));
                 }
-                Value::Null
+                json!({"chranene": f.chranene(None)})
             }
             "subory_na_zmazanie" => {
                 let ids = arg::<Option<Vec<String>>>(a, 0)?;
                 let (subory, velkost) = stahovanie::stiahnute_subory(v, ids.as_deref());
-                json!({"pocet": subory.len(), "velkost": velkost})
+                let chranene = v.fronta.lock().unwrap().chranene(ids.as_deref());
+                let mut o = json!({"pocet": subory.len(), "velkost": velkost});
+                if chranene > 0 {
+                    o["chranene"] = json!(chranene);
+                }
+                o
             }
             "zmazat_subory" => {
                 let ids = arg::<Option<Vec<String>>>(a, 0)?;
@@ -1340,6 +1365,48 @@ impl Sluzba {
                 Value::Null
             }
             "preklad_odstranit" => preklad::odstran(v, &arg::<String>(a, 0)?)?,
+            // rad prekladov titulkov IRIS: „Zrušiť preklad“ (id úlohy alebo položky frontu),
+            // skúsiť znova, vyčistiť skončené, otvoriť priečinok prekladov
+            "preklad_uloha_zrusit" => {
+                let id = self.id_ulohy_prekladu(&arg::<String>(a, 0)?);
+                json!(preklady::zrus(v, &id))
+            }
+            "preklad_uloha_znova" => {
+                let id = self.id_ulohy_prekladu(&arg::<String>(a, 0)?);
+                json!(preklady::znova(v, &id))
+            }
+            "preklady_vycistit" => {
+                preklady::vycisti(v);
+                Value::Null
+            }
+            // karta Titulky a preklad: výber súborov či priečinkov (predvolene „1 Na preklad“),
+            // nájdenie titulkov, zaradenie do radu
+            "preklady_vybrat" => {
+                let priecinky = arg::<bool>(a, 0)?;
+                let start = preklady::priprav(&preklady::koren(v))
+                    .map(|p| p[0].to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| v.priecinok_vystupu());
+                json!(self.blokujuco(move |v| v.prostredie.vyber_na_preklad(priecinky, &start)).await)
+            }
+            "preklady_nacitaj" => {
+                let cesty: Vec<PathBuf> = arg::<Vec<String>>(a, 0)?.into_iter().map(PathBuf::from).collect();
+                preklady::nacitaj(v, cesty).await
+            }
+            "preklady_pridat" => {
+                preklady::pridaj(v, arg::<Vec<preklady::NaPreklad>>(a, 0)?, arg::<Vec<String>>(a, 1)?).await?
+            }
+            "preklady_priecinok_otvorit" => {
+                let koren = preklady::koren(v);
+                let p = preklady::priprav(&koren).map_err(|e| chyba(format!("Priečinok prekladov sa nedá vytvoriť: {e}")))?;
+                let d = match arg::<String>(a, 0)?.as_str() {
+                    "1" => p[0].clone(),
+                    "2" => p[1].clone(),
+                    "3" => p[2].clone(),
+                    _ => koren,
+                };
+                self.blokujuco(move |v| v.prostredie.otvor(&d, None)).await;
+                Value::Null
+            }
             "preklad_priecinok_vybrat" => {
                 let start = preklad::priecinok_prekladov(&v.nastavenia.lock().unwrap());
                 // dialóg začne v priečinku prekladov, ak už je, inak v priečinku sťahovania
@@ -1442,6 +1509,7 @@ impl Sluzba {
             "graf": graf,
             "linka": linka::pre_okno(&self.v),
             "preklad": preklad::pre_okno(&self.v),
+            "preklady": preklady::pre_okno(&self.v),
             "jazyky": self.v.jazyky.stav(),
             "ucty": self.v.ucty.stav(),
             "aktualizacia": *self.v.aktualizacia.lock().unwrap(),
@@ -1553,6 +1621,19 @@ impl Sluzba {
         nove.len()
     }
 
+    /// Id úlohy prekladu: priamo id úlohy, alebo id položky frontu, ktorá na preklad čaká.
+    fn id_ulohy_prekladu(&self, id: &str) -> String {
+        self.v
+            .fronta
+            .lock()
+            .unwrap()
+            .najdi(id)
+            .and_then(|p| p.preklad.as_ref())
+            .map(|p| p.uloha.clone())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| id.to_string())
+    }
+
     /// Jazyky podľa nastavení (karta Jazykové stopy si ich pamätá).
     fn jazyky_z_nastaveni(&self) -> fronta::VolbyJazykov {
         let n = self.v.nastavenia.lock().unwrap();
@@ -1570,6 +1651,7 @@ impl Sluzba {
             titulky_jazyky: n.jazyky_titulkov(),
             titulky_original: n.ano("titulky_original", true),
             titulky_srt: n.ano("titulky_srt", false),
+            titulky_iris: n.ano("titulky_iris", true),
         }
     }
 
@@ -1790,6 +1872,10 @@ fn polozka_pre_okno(p: &Polozka) -> Value {
         "titulky": p.jazyky.as_ref().is_some_and(|j| matches!(j.titulky.as_str(), "jazyky" | "vybrane")),
         "titulky_chybaju": p.titulky_chybaju,
         "titulky_dovod": p.titulky_dovod,
+        "preklad": p.preklad.as_ref().map(|x| json!({
+            "stav": x.stav, "uloha": x.uloha, "jazyky": x.jazyky, "dovod": x.dovod,
+            "text": x.text, "podiel": x.podiel, "chraneny": x.chraneny(),
+        })),
         "davka": p.priecinok,
         "treba_heslo": p.treba_heslo,
         "s_heslom": !p.heslo.is_empty(),

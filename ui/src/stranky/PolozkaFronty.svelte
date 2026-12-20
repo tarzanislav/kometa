@@ -70,6 +70,18 @@
     return !d.includes('; ') && d.startsWith(predpona) ? d.slice(predpona.length) : d
   }
 
+  // preklad titulkov IRIS: položka čaká na preklad – chránená pred hromadným mazaním
+  const pr = $derived(p.preklad && p.preklad.stav !== 'zrusene' ? p.preklad : null)
+  const chraneny = $derived(!!pr?.chraneny)
+  const kodyPrekladu = $derived((pr?.jazyky ?? []).map((k) => k.toUpperCase()).join(', '))
+  let potvrditZrusenie = $state(false)
+
+  async function zrusitPreklad() {
+    potvrditZrusenie = false
+    const ok = await skus<boolean>('preklad_uloha_zrusit', p.id)
+    if (ok) toast('Preklad je zrušený. Video a titulky ostali v priečinku „2 Prekladá sa“.', 'ok')
+  }
+
   async function kopirovat() {
     try {
       await navigator.clipboard.writeText(p.url)
@@ -210,6 +222,35 @@
     {:else if p.stav === 'rozbalene'}
       <p class="male tlmene">Na stránke bolo viac videí – každé je vo fronte samostatne.</p>
     {/if}
+    {#if p.stav === 'hotovo' && pr}
+      <div class="preklad male {pr.stav}" role="status" aria-label="Preklad titulkov IRIS">
+        <Ikona meno="jazyky" velkost={15} />
+        {#if pr.stav === 'caka'}
+          <span>Čaká na preklad titulkov IRIS ({kodyPrekladu}) – video je v „2 Prekladá sa“</span>
+        {:else if pr.stav === 'bezi'}
+          <span>{pr.text || 'Prekladám titulky IRIS…'}</span>
+          <div class="priebeh-prekladu"><Kometa hodnota={pr.podiel ?? null} stav="bezi" popis="Priebeh prekladu titulkov" /></div>
+        {:else if pr.stav === 'hotovo'}
+          <span>Titulky IRIS {kodyPrekladu} sú vložené – video je v „3 Preložené“</span>
+        {:else if pr.stav === 'chyba'}
+          <span class="chyba">Preklad sa nepodaril: {pr.dovod}</span>
+          <button class="tl male-tl" onclick={() => skus('preklad_uloha_znova', p.id)}>Skúsiť preklad znova</button>
+        {:else if pr.stav === 'zastavene'}
+          <span class="tlmene">Preklad zastavený: {pr.dovod}</span>
+        {/if}
+        {#if chraneny}
+          {#if potvrditZrusenie}
+            <span class="potvrdenie" role="alertdialog" aria-label="Zrušiť preklad">
+              <span>Zrušiť preklad? Video a titulky ostanú v „2 Prekladá sa“, zruší sa len úloha.</span>
+              <button class="tl male-tl nebezpecne" onclick={zrusitPreklad}>Áno, zrušiť preklad</button>
+              <button class="tl male-tl tiche" onclick={() => (potvrditZrusenie = false)}>Nie</button>
+            </span>
+          {:else}
+            <button class="tl male-tl" onclick={() => (potvrditZrusenie = true)}>Zrušiť preklad</button>
+          {/if}
+        {/if}
+      </div>
+    {/if}
   </div>
 
   <div class="vpravo">
@@ -225,6 +266,10 @@
       <span class="male tlmene cisla">ešte {Math.ceil(prestavka)} s</span>
     {:else if p.stav === 'caka'}
       <span class="stav">Čaká</span>
+    {:else if p.stav === 'hotovo' && pr?.stav === 'bezi'}
+      <span class="stav">Prekladá sa</span>
+    {:else if p.stav === 'hotovo' && chraneny}
+      <span class="stav" title="Hromadné mazanie a čistenie frontu túto položku nezoberú">{pr?.stav === 'chyba' ? 'Preklad zlyhal' : 'Čaká na preklad'}</span>
     {:else if p.stav === 'hotovo'}
       <span class="stav ok"><Ikona meno="fajka" velkost={16} /> Hotovo</span>
     {:else if p.stav === 'chyba'}
@@ -265,7 +310,9 @@
     <button class="tl ikona" title="Kopírovať odkaz" aria-label="Kopírovať odkaz" onclick={kopirovat}>
       <Ikona meno="kopirovat" />
     </button>
-    {#if p.stav === 'hotovo'}
+    {#if chraneny}
+      <!-- čaká na preklad: odstrániť sa dá len cez „Zrušiť preklad“ -->
+    {:else if p.stav === 'hotovo'}
       <Menu
         popis="Odstrániť"
         ikona="kos"
@@ -326,6 +373,27 @@
   .male-tl {
     height: 28px;
     padding: 0 var(--s3);
+  }
+  .preklad {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s2);
+    margin-top: var(--s2);
+    color: var(--ink-2);
+  }
+  .preklad.hotovo {
+    color: var(--ok);
+  }
+  .preklad .potvrdenie {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s2);
+  }
+  .priebeh-prekladu {
+    flex: 1;
+    min-width: 160px;
   }
   .setrne,
   .fronta-yt {

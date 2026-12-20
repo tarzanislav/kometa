@@ -5,7 +5,17 @@
   import type { Polozka } from '../lib/typy'
   import Ikona from './Ikona.svelte'
 
-  type Davka = { kluc: string; nazov: string; spolu: number; hotove: number; caka: number; chyba: Polozka[]; doplna: number }
+  type Davka = {
+    kluc: string
+    nazov: string
+    spolu: number
+    hotove: number
+    caka: number
+    chyba: Polozka[]
+    doplna: number
+    /** preklad IRIS: čaká, prekladá sa, preložené, zlyhal */
+    preklad: { caka: number; bezi: number; hotove: number; chyba: number }
+  }
 
   const davky = $derived.by(() => {
     const m = new Map<string, Polozka[]>()
@@ -18,14 +28,17 @@
     for (const [kluc, pp] of m) {
       const hotovo = pp.filter((p) => p.stav === 'hotovo')
       const chyba = hotovo.filter((p) => !!p.titulky_chybaju)
+      const pr = (s: string) => pp.filter((p) => p.preklad?.stav === s).length
       out.push({
         kluc,
         nazov: kluc.split(/[\\/]/).filter(Boolean).pop() || 'Jazykové stopy',
         spolu: pp.length,
-        hotove: hotovo.length - chyba.length,
+        // čakajúce na preklad IRIS ešte nemajú všetky titulky
+        hotove: hotovo.length - chyba.length - pr('caka') - pr('bezi') - pr('chyba'),
         caka: pp.filter((p) => p.stav !== 'hotovo' && p.stav !== 'chyba').length,
         chyba,
         doplna: pp.filter((p) => !!p.krok && p.stav === 'hotovo').length,
+        preklad: { caka: pr('caka'), bezi: pr('bezi'), hotove: pr('hotovo'), chyba: pr('chyba') },
       })
     }
     return out
@@ -44,7 +57,15 @@
     <span
       ><strong>Titulky{davky.length > 1 ? ` – ${d.nazov}` : ''}: {d.hotove}/{d.spolu}</strong>
       <span class="tlmene">
-        {[d.caka && `čaká ${d.caka}`, d.chyba.length && `chýba ${d.chyba.length}`, d.doplna && `dopĺňa sa ${d.doplna}`]
+        {[
+          d.caka && `čaká ${d.caka}`,
+          d.chyba.length && `chýba ${d.chyba.length}`,
+          d.doplna && `dopĺňa sa ${d.doplna}`,
+          d.preklad.bezi && `prekladá IRIS ${d.preklad.bezi}`,
+          d.preklad.caka && `čaká na preklad ${d.preklad.caka}`,
+          d.preklad.hotove && `preložené ${d.preklad.hotove}`,
+          d.preklad.chyba && `preklad zlyhal ${d.preklad.chyba}`,
+        ]
           .filter(Boolean)
           .join(' · ')}</span
       ></span

@@ -52,6 +52,7 @@
     titulky_jazyky: [...(n?.titulky_jazyky ?? ['cs', 'sk', 'en'])],
     titulky_original: n?.titulky_original ?? true,
     titulky_srt: n?.titulky_srt ?? false,
+    titulky_iris: n?.titulky_iris ?? true,
   })
   const sJazykmi = $derived(format === 'jazyky')
   const youtube = $derived(/(^|\.|\/\/)(youtube\.com|youtu\.be)\//.test(adresa))

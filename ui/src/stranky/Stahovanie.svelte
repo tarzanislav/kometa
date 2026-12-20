@@ -124,8 +124,22 @@
   }
 
   async function hromadne(metoda: 'pozastavit' | 'spustit' | 'odstranit') {
-    await skus(metoda, oznacene)
+    const r = await skus<{ chranene?: number } | null>(metoda, oznacene)
     if (metoda === 'odstranit') vybrane = []
+    if (r?.chranene) toastChranene(r.chranene)
+  }
+
+  /** Položky, ktoré čakajú na preklad, hromadné mazanie nezoberie – povedať to. */
+  function toastChranene(n: number) {
+    toast(
+      `${pocet(n, 'položka čaká', 'položky čakajú', 'položiek čaká')} na preklad titulkov – ostali. Odstráni ich len „Zrušiť preklad“.`,
+      'ok',
+    )
+  }
+
+  async function vycistitHotove() {
+    const r = await skus<{ chranene?: number } | null>('vycistit_hotove')
+    if (r?.chranene) toastChranene(r.chranene)
   }
 
   // poradie: v časti „V poradí“ je to aj poradie sťahovania
@@ -336,7 +350,7 @@
           <button class="tl tiche" onclick={() => skus('spustit_vsetko')}><Ikona meno="play" velkost={16} /> Spustiť všetko</button>
         {/if}
         {#if skupiny.hotove.length}
-          <button class="tl tiche" onclick={() => skus('vycistit_hotove')}><Ikona meno="vycistit" velkost={16} /> Vyčistiť hotové</button>
+          <button class="tl tiche" onclick={vycistitHotove}><Ikona meno="vycistit" velkost={16} /> Vyčistiť hotové</button>
         {/if}
         <button class="tl tiche" onclick={() => skus('otvorit')}><Ikona meno="priecinok" velkost={16} /> Priečinok</button>
         <Menu
@@ -347,7 +361,12 @@
               ikona: 'vycistit',
               akcia: () => {
                 if (aktivnych) app.dialog = { druh: 'zmazat', co: 'front' }
-                else skus('vycistit_front').then(() => toast('Front je prázdny. Stiahnuté súbory ostali na disku.', 'ok'))
+                else
+                  skus<{ chranene?: number } | null>('vycistit_front').then((r) =>
+                    r?.chranene
+                      ? toastChranene(r.chranene)
+                      : toast('Front je prázdny. Stiahnuté súbory ostali na disku.', 'ok'),
+                  )
               },
             },
             {

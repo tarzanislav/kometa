@@ -11,6 +11,7 @@
   import Skener from './dialogy/Skener.svelte'
   import Zmazat from './dialogy/Zmazat.svelte'
   import Jazyky from './stranky/Jazyky.svelte'
+  import TitulkyPreklad from './stranky/TitulkyPreklad.svelte'
   import Konverzia from './stranky/Konverzia.svelte'
   import KonverziaZvuku from './stranky/KonverziaZvuku.svelte'
   import HudobneCD from './stranky/HudobneCD.svelte'
@@ -115,6 +116,8 @@
         <Kurzy />
       {:else if app.stranka === 'jazyky'}
         <Jazyky />
+      {:else if app.stranka === 'preklady'}
+        <TitulkyPreklad />
       {:else if app.stranka === 'konverzia'}
         <Konverzia />
       {:else if app.stranka === 'zvuk'}

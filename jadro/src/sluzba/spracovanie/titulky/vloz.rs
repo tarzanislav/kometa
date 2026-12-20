@@ -144,6 +144,159 @@ pub async fn stopy_suboru(cesta: &Path) -> Vysledok<StopySuboru> {
     .map_err(|e| Chyba::Ine(format!("čítanie súboru sa prerušilo: {e}")))?
 }
 
+/// Titulky zo stopy `index` hotového súboru (MKV S_TEXT/UTF8, MP4 tx3g, SRT). Číta celý súbor –
+/// volaj mimo vlákien async.
+pub fn titulky_zo_stopy(cesta: &Path, index: usize) -> Vysledok<Vec<crate::media::srt::Titulok>> {
+    use crate::media::srt::Titulok;
+    let mut c = crate::media::otvor(cesta)?;
+    if c.stopy().get(index).map(|s| s.druh()) != Some(Druh::Titulky) {
+        return Err(Chyba::Format("stopa nie sú titulky".into()));
+    }
+    let mut out = vec![];
+    while let Some(v) = c.dalsia()? {
+        if v.stopa != index {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&v.data).trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        let od = v.pts.max(0) / 1_000_000;
+        out.push(Titulok {
+            od,
+            do_: od + (v.trvanie.max(0) / 1_000_000).max(1),
+            text,
+        });
+    }
+    out.sort_by_key(|t| t.od);
+    Ok(out)
+}
+
+/// Stratil by súbor prebalením niečo, čo Kometa nevie preniesť (kapitoly, prílohy a obrázok MKV;
+/// kapitoly, obrázok a údaje MP4)? Pri súboroch odinakiaľ (údaje o videu Kometa nepozná) sa vtedy
+/// titulky nevkladajú, ale uložia vedľa ako .srt. Vráti dôvod pre človeka.
+pub fn straty_pri_prebaleni(cesta: &Path) -> Option<String> {
+    let pripona = cesta
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let co = match pripona.as_str() {
+        "mkv" | "mka" => mkv_kapitoly_prilohy(cesta),
+        "mp4" | "m4a" | "m4v" => crate::media::mp4::prehlad(cesta).ok().and_then(|p| {
+            let mut co = vec![];
+            if !p.kapitoly.is_empty() || p.kapitolova_stopa {
+                co.push("kapitoly");
+            }
+            if p.obal.is_some() {
+                co.push("obrázok");
+            }
+            if p.udaje.keys().any(|k| k != "©too") {
+                co.push("údaje o videu");
+            }
+            (!co.is_empty()).then(|| co.join(", "))
+        }),
+        _ => None,
+    }?;
+    Some(format!(
+        "súbor má {co}, ktoré by sa vložením titulkov stratili – titulky sú vedľa ako .srt, súbor ostal bez zmeny"
+    ))
+}
+
+/// MKV: kapitoly alebo prílohy (obrázok) v segmente – priamo alebo podľa SeekHead.
+fn mkv_kapitoly_prilohy(cesta: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const SEGMENT: u64 = 0x1853_8067;
+    const SEEKHEAD: u64 = 0x114D_9B74;
+    const KAPITOLY: u64 = 0x1043_A770;
+    const PRILOHY: u64 = 0x1941_A469;
+    const ZHLUK: u64 = 0x1F43_B675;
+    let mut f = std::fs::File::open(cesta).ok()?;
+    let dlzka = f.metadata().ok()?.len();
+    // vint: (hodnota, dĺžka); pri ID sa značka nechá
+    fn vint(f: &mut std::fs::File, id: bool) -> Option<(u64, u8)> {
+        let mut b = [0u8; 1];
+        f.read_exact(&mut b).ok()?;
+        let n = b[0].leading_zeros() as u8 + 1;
+        if n > 8 {
+            return None;
+        }
+        let mut x = if id {
+            b[0] as u64
+        } else {
+            (b[0] as u64) & (0xFF >> n)
+        };
+        let mut neznama = x == (0xFF >> n) as u64 && !id;
+        for _ in 1..n {
+            f.read_exact(&mut b).ok()?;
+            x = (x << 8) | b[0] as u64;
+            neznama &= b[0] == 0xFF;
+        }
+        Some((if neznama { u64::MAX } else { x }, n))
+    }
+    // hlavička EBML
+    let (id, _) = vint(&mut f, true)?;
+    if id != 0x1A45_DFA3 {
+        return None;
+    }
+    let (n, _) = vint(&mut f, false)?;
+    f.seek(SeekFrom::Current(n as i64)).ok()?;
+    let (id, _) = vint(&mut f, true)?;
+    if id != SEGMENT {
+        return None;
+    }
+    let (n, _) = vint(&mut f, false)?;
+    let start = f.stream_position().ok()?;
+    let koniec = if n == u64::MAX {
+        dlzka
+    } else {
+        (start + n).min(dlzka)
+    };
+    let mut co: Vec<&str> = vec![];
+    let pridaj = |x: &'static str, co: &mut Vec<&str>| {
+        if !co.contains(&x) {
+            co.push(x);
+        }
+    };
+    let mut poz = start;
+    while poz + 2 < koniec {
+        f.seek(SeekFrom::Start(poz)).ok()?;
+        let Some((id, _)) = vint(&mut f, true) else {
+            break;
+        };
+        let Some((n, _)) = vint(&mut f, false) else {
+            break;
+        };
+        let obsah = f.stream_position().ok()?;
+        match id {
+            KAPITOLY => pridaj("kapitoly", &mut co),
+            PRILOHY => pridaj("prílohy (obrázok)", &mut co),
+            SEEKHEAD if n < 1 << 16 => {
+                let mut b = vec![0u8; n as usize];
+                if f.read_exact(&mut b).is_ok() {
+                    // SeekID (0x53AB) s ID kapitol alebo príloh
+                    for w in b.windows(7) {
+                        if w[0] == 0x53 && w[1] == 0xAB && w[2] == 0x84 {
+                            let x = u32::from_be_bytes([w[3], w[4], w[5], w[6]]) as u64;
+                            if x == KAPITOLY {
+                                pridaj("kapitoly", &mut co);
+                            } else if x == PRILOHY {
+                                pridaj("prílohy (obrázok)", &mut co);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if n == u64::MAX || id == ZHLUK && n == u64::MAX {
+            break;
+        }
+        poz = obsah.saturating_add(n);
+    }
+    (!co.is_empty()).then(|| co.join(", "))
+}
+
 /// Ako titulky skončili.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Vlozenie {
