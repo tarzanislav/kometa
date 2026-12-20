@@ -2,7 +2,7 @@
 //!
 //! Vrstvy: `klient` (HTTP), `http` (súbory po úsekoch s pokračovaním),
 //! `kusky` (zoznamy kúskov streamov), `hls`, `dash`, `media` (vlastné čítanie a zápis MKV/MP4),
-//! `spajanie` (stopy do jedného súboru) a `web` (skener stránok, Vimeo a ďalšie prehrávače).
+//! `spajanie` (stopy do jedného súboru), `jazyk` (register jazykov) a `web` (skener stránok, Vimeo a ďalšie prehrávače).
 //! Šifrovaný obsah (DRM, kľúče v streame) jadro zámerne nesťahuje.
 
 /// Verzia vydania Komety (z `[workspace.package]` v Cargo.toml) – rovnaká v aplikácii aj v programe.
@@ -13,6 +13,7 @@ pub mod chyba;
 pub mod dash;
 pub mod hls;
 pub mod http;
+pub mod jazyk;
 pub mod klient;
 pub mod kusky;
 pub mod kvalita;

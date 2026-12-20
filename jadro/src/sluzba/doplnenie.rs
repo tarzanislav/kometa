@@ -17,7 +17,7 @@ use super::{ytdlp, Vnutro};
 use crate::chyba::{Chyba, Vysledok};
 use crate::media::spajac::PrepisStopy;
 use crate::media::Druh;
-use crate::spajanie::{self, iso639_2, Vstup};
+use crate::spajanie::{self, Vstup};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -153,37 +153,8 @@ async fn pracovnik(v: Arc<Vnutro>) {
     }
 }
 
-/// Dvojpísmenový kód jazyka zo stopy súboru (MKV „cze“, MP4 „ces“, BCP 47 „cs-CZ“…).
-pub fn dvojpismenovy(kod: &str) -> String {
-    let k = kod.trim().to_ascii_lowercase();
-    let k = k.split(['-', '_']).next().unwrap_or("").to_string();
-    if k.len() == 2 || k.is_empty() {
-        return k;
-    }
-    const T: &[(&str, &str)] = &[
-        ("ces", "cs"),
-        ("slk", "sk"),
-        ("deu", "de"),
-        ("fra", "fr"),
-        ("nld", "nl"),
-        ("ron", "ro"),
-        ("ell", "el"),
-        ("zho", "zh"),
-        ("fas", "fa"),
-    ];
-    if let Some((_, d)) = T.iter().find(|(t, _)| *t == k) {
-        return d.to_string();
-    }
-    const DVA: &[&str] = &[
-        "cs", "sk", "en", "ru", "uk", "pl", "hu", "de", "fr", "es", "it", "pt", "nl", "sv", "da",
-        "fi", "no", "ro", "bg", "hr", "sr", "sl", "el", "tr", "ar", "he", "hi", "ja", "ko", "zh",
-        "fa", "id", "vi", "th", "be", "kk", "lt", "lv", "et",
-    ];
-    DVA.iter()
-        .find(|d| k != "und" && iso639_2(d) == k)
-        .map(|d| d.to_string())
-        .unwrap_or(k)
-}
+/// Dvojpísmenový kód jazyka zo stopy súboru (MKV „cze“, MP4 „ces“, BCP 47 „cs-CZ“…) – z registra.
+pub use crate::jazyk::iso639_1 as dvojpismenovy;
 
 /// Výsledok doplnenia jednej položky.
 struct Doplnene {

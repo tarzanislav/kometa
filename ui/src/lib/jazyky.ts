@@ -1,5 +1,7 @@
 // Spoločné pre jazykové stopy: karta Jazyky aj výber pre celý playlist či kanál – názvy, poradie, vkladanie.
 
+import { app } from './app.svelte'
+
 export type Zvuk = 'oboje' | 'aac' | 'opus'
 
 export const ZVUKY: { id: Zvuk; text: string }[] = [
@@ -10,65 +12,36 @@ export const ZVUKY: { id: Zvuk; text: string }[] = [
 
 export const KVALITY = ['Najlepšia', '2160p', '1440p', '1080p', '720p', '480p']
 
-/** Poradie jazykov: CZ, SK, EN, PL, HU, RU – ostatné za nimi. */
-export const PRIORITA = ['cs', 'sk', 'en', 'pl', 'hu', 'ru']
+// Jazyky a ich názvy sú v registri jazykov jadra (jadro/src/jazyk.rs) – okno ich dostane v `init`.
 
-/** Jazyky, v ktorých YouTube najčastejšie dabuje (a naše). */
-export const BEZNE: [string, string][] = [
-  ['cs', 'Čeština'],
-  ['sk', 'Slovenčina'],
-  ['en', 'Angličtina'],
-  ['en-US', 'Angličtina (USA)'],
-  ['en-GB', 'Angličtina (Británia)'],
-  ['pl', 'Poľština'],
-  ['hu', 'Maďarčina'],
-  ['ru', 'Ruština'],
-  ['uk', 'Ukrajinčina'],
-  ['de', 'Nemčina'],
-  ['fr', 'Francúzština'],
-  ['es', 'Španielčina'],
-  ['it', 'Taliančina'],
-  ['pt', 'Portugalčina'],
-  ['pt-BR', 'Portugalčina (Brazília)'],
-  ['nl', 'Holandčina'],
-  ['ro', 'Rumunčina'],
-  ['hr', 'Chorvátčina'],
-  ['sl', 'Slovinčina'],
-  ['sr', 'Srbčina'],
-  ['bg', 'Bulharčina'],
-  ['el', 'Gréčtina'],
-  ['tr', 'Turečtina'],
-  ['ar', 'Arabčina'],
-  ['he', 'Hebrejčina'],
-  ['hi', 'Hindčina'],
-  ['id', 'Indonézština'],
-  ['vi', 'Vietnamčina'],
-  ['th', 'Thajčina'],
-  ['ja', 'Japončina'],
-  ['ko', 'Kórejčina'],
-  ['zh', 'Čínština'],
-  ['sv', 'Švédčina'],
-  ['da', 'Dánčina'],
-  ['no', 'Nórčina'],
-  ['fi', 'Fínčina'],
-]
+/** Poradie jazykov: CZ, SK, EN, PL, HU, RU – ostatné za nimi. */
+export function prioritaJazykov(): string[] {
+  return app.init?.jazyky_priorita ?? []
+}
+
+/** Jazyky, v ktorých YouTube najčastejšie dabuje (a naše): [kód, názov]. */
+export function bezneJazyky(): [string, string][] {
+  return app.init?.jazyky_bezne ?? []
+}
 
 export function nazovJazyka(kod: string): string {
-  return BEZNE.find(([k]) => k.toLowerCase() === kod.toLowerCase())?.[1] ?? kod.toUpperCase()
+  return bezneJazyky().find(([k]) => k.toLowerCase() === kod.toLowerCase())?.[1] ?? kod.toUpperCase()
 }
 
 /** Predvolené poradie jazykov názvov videí z YouTube (za nimi pôvodný názov). */
-export const NAZVY_PREDVOLENE = ['cs', 'sk', 'en']
+export function nazvyPredvolene(): string[] {
+  return app.init?.nazvy_predvolene ?? []
+}
 
 /** Krátky popis poradia názvov, napr. „CZ → SK → EN → originál“. */
 export function popisNazvov(poradie: string[] | undefined): string {
-  const p = poradie ?? NAZVY_PREDVOLENE
+  const p = poradie ?? nazvyPredvolene()
   if (!p.length) return 'vždy pôvodný názov'
   return [...p.map((k) => (k === 'cs' ? 'CZ' : k.toUpperCase())), 'originál'].join(' → ')
 }
 
 export function priorita(kod: string): number {
-  const i = PRIORITA.indexOf(kod.toLowerCase().split('-')[0])
+  const i = prioritaJazykov().indexOf(kod.toLowerCase().split('-')[0])
   return i < 0 ? Infinity : i
 }
 

@@ -1,13 +1,13 @@
 <script lang="ts">
   // Poradie jazykov názvov videí z YouTube: CZ → SK → EN → (vždy) pôvodný názov.
   import { app, nastav } from '../lib/app.svelte'
-  import { NAZVY_PREDVOLENE, nazovJazyka } from '../lib/jazyky'
+  import { nazovJazyka, nazvyPredvolene } from '../lib/jazyky'
   import { kratkyKod } from '../lib/format'
   import Ikona from './Ikona.svelte'
 
   const NAJVIAC = 5
-  const poradie = $derived(app.nastavenia?.nazvy_jazyky ?? NAZVY_PREDVOLENE)
-  const moznosti = $derived((app.init?.nazvy_podporovane ?? NAZVY_PREDVOLENE).filter((k) => !poradie.includes(k)))
+  const poradie = $derived(app.nastavenia?.nazvy_jazyky ?? nazvyPredvolene())
+  const moznosti = $derived((app.init?.nazvy_podporovane ?? nazvyPredvolene()).filter((k) => !poradie.includes(k)))
   let pridat = $state('')
 
   function uloz(p: string[]) {
@@ -22,7 +22,7 @@
     uloz(p)
   }
 
-  const predvolene = $derived(poradie.join(',') === NAZVY_PREDVOLENE.join(','))
+  const predvolene = $derived(poradie.join(',') === nazvyPredvolene().join(','))
 </script>
 
 <div class="poradie-nazvov">
@@ -69,7 +69,7 @@
       </select>
     {/if}
     {#if !predvolene}
-      <button class="tl tiche" onclick={() => uloz([...NAZVY_PREDVOLENE])}>Predvolené</button>
+      <button class="tl tiche" onclick={() => uloz(nazvyPredvolene())}>Predvolené</button>
     {/if}
   </div>
 </div>
