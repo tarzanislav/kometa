@@ -124,6 +124,8 @@ pub struct CitacMp4 {
     /// pozícia ďalšieho boxu na najvyššej úrovni (fragmentované MP4)
     poz: u64,
     fronta: VecDeque<Polozka>,
+    /// stopy (trak), ktoré čítač vynechal – okrem kapitol
+    nezname: usize,
 }
 
 fn dlzka_opisu(d: &[u8], i: &mut usize) -> Option<usize> {
@@ -606,6 +608,7 @@ impl CitacMp4 {
             .map(|b| &moov[b.obsah as usize..b.koniec as usize])
             .collect();
         let kapitolove: Vec<u32> = traky.iter().flat_map(|t| odkazy_chap(t)).collect();
+        let mut nezname = 0usize;
         for t in traky {
             let tkhd = najdi(t, 0, t.len(), b"tkhd").unwrap_or(&[]);
             let id = id_stopy(tkhd);
@@ -613,9 +616,11 @@ impl CitacMp4 {
                 continue; // kapitoly nie sú titulky
             }
             let Some(mdia) = najdi(t, 0, t.len(), b"mdia") else {
+                nezname += 1;
                 continue;
             };
             let Some(mdhd) = najdi(mdia, 0, mdia.len(), b"mdhd") else {
+                nezname += 1;
                 continue;
             };
             let (mierka, jazyk) = if mdhd[0] == 1 {
@@ -624,12 +629,15 @@ impl CitacMp4 {
                 (be32(&mdhd[12..]), be16(&mdhd[20..]))
             };
             let Some(stbl) = vnorene(mdia, &[b"minf", b"stbl"]) else {
+                nezname += 1;
                 continue;
             };
             let Some(stsd) = najdi(stbl, 0, stbl.len(), b"stsd") else {
+                nezname += 1;
                 continue;
             };
             let Some(mut info) = info_stopy(stsd, tkhd)? else {
+                nezname += 1;
                 continue;
             };
             info.jazyk = jazyk_mdhd(jazyk);
@@ -695,6 +703,7 @@ impl CitacMp4 {
             fragmentovane,
             poz: prvy_moof.unwrap_or(dlzka_suboru),
             fronta: VecDeque::new(),
+            nezname,
         })
     }
 
@@ -997,6 +1006,10 @@ impl CitacMp4 {
 impl Citac for CitacMp4 {
     fn stopy(&self) -> &[InfoStopy] {
         &self.stopy_info
+    }
+
+    fn nezname_stopy(&self) -> usize {
+        self.nezname
     }
 
     fn dalsia(&mut self) -> Vysledok<Option<Vzorka>> {

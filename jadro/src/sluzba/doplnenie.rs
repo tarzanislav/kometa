@@ -1,32 +1,31 @@
 //! Doplnenie chýbajúcich titulkov do hotových súborov (MKV, MP4) bez nového sťahovania videa.
 //!
 //! Pri položke z Jazykových stôp, ktorej titulky chýbajú (napr. YouTube odmietol preklad), sa znova
-//! načítajú údaje o videu (adresy titulkov platia len pár hodín), stiahnu sa chýbajúce titulky
-//! v jazykoch CZ, SK, EN a originál – rovnako šetrne ako pri sťahovaní (spoločný rad, odstup,
-//! pauza po odmietnutí) – a súbor sa prebalí vlastným spájaním jadra: všetky stopy sa skopírujú
-//! (nič sa neprekóduje), nové titulky sa pridajú za ostatné. Zapisuje sa do dočasného súboru, ten
-//! sa po zápise skontroluje a až potom nahradí pôvodný (meno aj číslo v názve ostanú).
+//! načítajú údaje o videu (adresy titulkov platia len pár hodín), chýbajúce titulky v jazykoch
+//! CZ, SK, EN a originál sa získajú vrstvou titulkov ([`ziskaj`] – rovnako šetrne ako pri
+//! sťahovaní: spoločný rad, odstup, pauza po odmietnutí) a vložia sa do súboru ([`vloz`]): všetky
+//! stopy sa skopírujú (nič sa neprekóduje), nové titulky sa pridajú za ostatné. Zapisuje sa do
+//! dočasného súboru, ten sa po zápise skontroluje a až potom nahradí pôvodný (meno aj číslo
+//! v názve ostanú).
 //!
-//! Doplnenia idú po jednom (rad); nijako neblokujú bežné sťahovanie.
+//! Doplnenia idú po jednom cez rad úloh spracovania ([`Rad`]); nijako neblokujú bežné sťahovanie.
 
 use super::fronta::Stav;
-use super::jazyky::{nazov_jazyka, stopy};
-use super::titulky::{self, Pokus};
-use super::zdroje::bezpecny_nazov;
+use super::jazyky::stopy;
+use super::spracovanie::titulky::vloz::{self, Vlozenie};
+use super::spracovanie::titulky::ziskaj::{self, Ciele, Ziadost};
+use super::spracovanie::ulohy::Rad;
+use super::titulky;
 use super::{ytdlp, Vnutro};
 use crate::chyba::{Chyba, Vysledok};
-use crate::media::spajac::PrepisStopy;
 use crate::media::Druh;
-use crate::spajanie::{self, Vstup};
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-static RAD: LazyLock<Mutex<VecDeque<String>>> = LazyLock::new(Default::default);
-static BEZI: AtomicBool = AtomicBool::new(false);
+/// Rad doplnení; výsledok úlohy = titulky sú po nej úplné.
+static RAD: LazyLock<Rad<bool>> = LazyLock::new(Rad::default);
 
 const CAKA: &str = "Čaká na doplnenie titulkov";
 
@@ -49,108 +48,107 @@ fn vhodna(p: &super::fronta::Polozka) -> bool {
 
 /// Zaradí položky na doplnenie titulkov; vráti, koľko z nich sa dá doplniť.
 pub fn doplnit(v: &Arc<Vnutro>, ids: &[String]) -> usize {
-    let vhodne: Vec<String> = {
-        let mut f = v.fronta.lock().unwrap();
-        let vhodne: Vec<String> = ids
-            .iter()
-            .filter(|id| f.najdi(id).is_some_and(vhodna))
-            .cloned()
-            .collect();
-        let mut rad = RAD.lock().unwrap();
-        for id in &vhodne {
-            if !rad.contains(id) {
-                rad.push_back(id.clone());
-                f.uprav(id, |x| x.krok = CAKA.into());
-            }
+    let mut f = v.fronta.lock().unwrap();
+    let vhodne: Vec<String> = ids
+        .iter()
+        .filter(|id| f.najdi(id).is_some_and(vhodna))
+        .cloned()
+        .collect();
+    for id in &vhodne {
+        let (v1, v2, id2) = (v.clone(), v.clone(), id.clone());
+        let pridane = RAD.pridaj(
+            id,
+            move |_zrus| async move { uloha(&v1, &id2).await },
+            move |vysledky| suhrn(&v2, &vysledky),
+            |p| v.rt_spawn(p),
+        );
+        if pridane {
+            f.uprav(id, |x| x.krok = CAKA.into());
         }
-        vhodne
-    };
-    if !vhodne.is_empty() && !BEZI.swap(true, Ordering::SeqCst) {
-        let v2 = v.clone();
-        v.rt_spawn(async move { pracovnik(v2).await });
     }
     vhodne.len()
 }
 
-async fn pracovnik(v: Arc<Vnutro>) {
-    let (mut uspech, mut spolu) = (0usize, 0usize);
-    loop {
-        let dalsi = RAD.lock().unwrap().pop_front();
-        let Some(id) = dalsi else {
-            BEZI.store(false, Ordering::SeqCst);
-            // medzitým pribudlo niečo nové – pokračovať (ak už nebeží iný pracovník)
-            if RAD.lock().unwrap().is_empty() || BEZI.swap(true, Ordering::SeqCst) {
-                break;
+/// Jedna úloha radu: doplní titulky položke a zapíše výsledok k nej aj do záznamu.
+async fn uloha(v: &Arc<Vnutro>, id: &str) -> bool {
+    let nazov = v
+        .fronta
+        .lock()
+        .unwrap()
+        .najdi(id)
+        .map(|p| p.nazov.clone())
+        .unwrap_or_default();
+    v.fronta
+        .lock()
+        .unwrap()
+        .uprav(id, |x| x.krok = "Dopĺňam titulky".into());
+    let r = jedna(v, id).await;
+    {
+        let mut f = v.fronta.lock().unwrap();
+        f.uprav(id, |x| {
+            x.krok.clear();
+            match &r {
+                Ok(d) => {
+                    x.titulky_chybaju = d.chybaju.clone();
+                    x.titulky_dovod = d.dovod.clone();
+                }
+                // titulky ostali, ako boli – dôvod je chyba doplnenia
+                Err(e) => {
+                    x.titulky_dovod = format!(
+                        "doplnenie zlyhalo: {}",
+                        e.to_string().lines().next().unwrap_or("")
+                    )
+                }
             }
-            continue;
-        };
-        let nazov = v
-            .fronta
-            .lock()
-            .unwrap()
-            .najdi(&id)
-            .map(|p| p.nazov.clone())
-            .unwrap_or_default();
-        v.fronta
-            .lock()
-            .unwrap()
-            .uprav(&id, |x| x.krok = "Dopĺňam titulky".into());
-        spolu += 1;
-        let r = jedna(&v, &id).await;
-        {
-            let mut f = v.fronta.lock().unwrap();
-            f.uprav(&id, |x| {
-                x.krok.clear();
-                match &r {
-                    Ok(d) => {
-                        x.titulky_chybaju = d.chybaju.clone();
-                        x.titulky_dovod = d.dovod.clone();
-                    }
-                    // titulky ostali, ako boli – dôvod je chyba doplnenia
-                    Err(e) => {
-                        x.titulky_dovod = format!(
-                            "doplnenie zlyhalo: {}",
-                            e.to_string().lines().next().unwrap_or("")
-                        )
-                    }
+        });
+        f.uloz(true);
+    }
+    match r {
+        Ok(d) => {
+            let pridane = d.pridane.join(", ");
+            if let Some(dovod) = &d.vedla {
+                v.zapis(format!(
+                    "ℹ {nazov} – titulky {pridane} nie sú vložené do súboru: {dovod}"
+                ));
+            }
+            v.zapis(match (d.pridane.is_empty(), d.chybaju.is_empty()) {
+                (false, true) => format!("💬 {nazov} – doplnené titulky: {pridane}"),
+                (false, false) => format!(
+                    "💬 {nazov} – doplnené titulky: {pridane}; stále chýbajú {}",
+                    d.dovod
+                ),
+                (true, true) => format!("💬 {nazov} – titulky sú úplné"),
+                (true, false) => {
+                    format!("ℹ {nazov} – titulky sa nepodarilo doplniť: {}", d.dovod)
                 }
             });
-            f.uloz(true);
+            d.chybaju.is_empty()
         }
-        match r {
-            Ok(d) => {
-                if d.chybaju.is_empty() {
-                    uspech += 1;
-                }
-                let pridane = d.pridane.join(", ");
-                v.zapis(match (d.pridane.is_empty(), d.chybaju.is_empty()) {
-                    (false, true) => format!("💬 {nazov} – doplnené titulky: {pridane}"),
-                    (false, false) => format!(
-                        "💬 {nazov} – doplnené titulky: {pridane}; stále chýbajú {}",
-                        d.dovod
-                    ),
-                    (true, true) => format!("💬 {nazov} – titulky sú úplné"),
-                    (true, false) => {
-                        format!("ℹ {nazov} – titulky sa nepodarilo doplniť: {}", d.dovod)
-                    }
-                });
-            }
-            Err(e) => v.zapis(format!(
+        Err(e) => {
+            v.zapis(format!(
                 "✖ {nazov} – doplnenie titulkov: {}",
                 e.to_string().lines().next().unwrap_or("")
-            )),
+            ));
+            false
         }
     }
-    if spolu > 0 {
-        let t = if uspech == spolu {
-            format!("Titulky sú doplnené pri všetkých videách ({spolu}).")
-        } else {
-            format!("Titulky sú úplné pri {uspech} z {spolu} videí.")
-        };
-        v.zapis(format!("🏁 Doplnenie titulkov: {t}"));
-        v.prostredie
-            .oznam_so_strankou("Kometa – titulky", &t, "stahovanie");
+}
+
+/// Súhrn po dávke doplnení (keď sa rad vyprázdni).
+fn suhrn(v: &Vnutro, vysledky: &[bool]) {
+    let spolu = vysledky.len();
+    let uspech = vysledky.iter().filter(|x| **x).count();
+    if spolu == 0 {
+        return;
     }
+    let t = if uspech == spolu {
+        format!("Titulky sú doplnené pri všetkých videách ({spolu}).")
+    } else {
+        format!("Titulky sú úplné pri {uspech} z {spolu} videí.")
+    };
+    v.zapis(format!("🏁 Doplnenie titulkov: {t}"));
+    v.prostredie
+        .oznam_so_strankou("Kometa – titulky", &t, "stahovanie");
 }
 
 /// Dvojpísmenový kód jazyka zo stopy súboru (MKV „cze“, MP4 „ces“, BCP 47 „cs-CZ“…) – z registra.
@@ -164,6 +162,8 @@ struct Doplnene {
     dovod: String,
     /// pridané kódy (veľkými písmenami)
     pridane: Vec<String>,
+    /// titulky sa do súboru nevložili (sú vedľa ako .srt) – prečo
+    vedla: Option<String>,
 }
 
 /// Doplní titulky jednej položke.
@@ -198,118 +198,68 @@ async fn jedna(v: &Arc<Vnutro>, id: &str) -> Vysledok<Doplnene> {
         .find(|s| s.original && !s.kod.is_empty())
         .map(|s| s.kod.clone());
     let orig = titulky::jazyk_originalu(&info, orig_kod.as_deref());
-    // stopy súboru
-    let c2 = cesta.clone();
-    let povodne =
-        tokio::task::spawn_blocking(move || crate::media::otvor(&c2).map(|c| c.stopy().to_vec()))
-            .await
-            .map_err(|e| Chyba::Ine(format!("čítanie súboru sa prerušilo: {e}")))??;
-    let jazyk_stopy =
-        |i: &crate::media::InfoStopy| i.jazyk.as_deref().map(dvojpismenovy).unwrap_or_default();
-    let mame: Vec<String> = povodne
-        .iter()
-        .filter(|s| s.druh() == Druh::Titulky)
-        .map(jazyk_stopy)
+    // stopy súboru: titulky, ktoré už má, sa nepýtajú
+    let povodne = vloz::stopy_suboru(&cesta).await?;
+    let mame = povodne.jazyky(Druh::Titulky);
+    let zvuky: Vec<(String, bool)> = povodne
+        .jazyky(Druh::Zvuk)
+        .into_iter()
+        .map(|j| {
+            let o = orig.as_deref() == Some(j.as_str());
+            (j, o)
+        })
         .collect();
-    // čo do súboru patrí podľa volieb položky; bez zdroja: (kód, dôvod)
-    let (ciele, bez_zdroja): (Vec<titulky::Ciel>, Vec<(String, String)>) = if o.titulky == "vybrane"
-    {
-        titulky::vyber(
-            &info,
-            &o.titulky_jazyky,
-            o.titulky_original,
-            orig_kod.as_deref(),
-            o.titulky_auto,
-        )
-    } else {
-        let mut zvuky: Vec<String> = vec![];
-        for s in povodne.iter().filter(|s| s.druh() == Druh::Zvuk) {
-            let j = jazyk_stopy(s);
-            if !j.is_empty() && !zvuky.contains(&j) {
-                zvuky.push(j);
+    let ziadost = Ziadost {
+        info: &info,
+        nacitane,
+        ciele: if o.titulky == "vybrane" {
+            Ciele::Vybrane {
+                jazyky: &o.titulky_jazyky,
+                s_originalom: o.titulky_original,
             }
-        }
-        let (mut c, mut ch) = (vec![], vec![]);
-        for j in &zvuky {
-            match titulky::k_zvuku(
-                &info,
-                j,
-                orig.as_deref() == Some(j),
-                orig.as_deref(),
-                o.titulky_auto,
-            ) {
-                Some(Ok(x)) => c.push(x),
-                Some(Err(d)) => ch.push((j.clone(), d)),
-                None => {}
-            }
-        }
-        (c, ch)
+        } else {
+            Ciele::KZvuku(&zvuky)
+        },
+        zvuk_originalu: orig_kod.as_deref(),
+        auto: o.titulky_auto,
+        uz_ma: &mame,
+        prekladac: None,
     };
-    // dôvody chýbajúcich (kód dvojpísmenovo, dôvod)
-    let mut dovody: Vec<(String, String)> = bez_zdroja
-        .into_iter()
-        .map(|(k, d)| (dvojpismenovy(&k), d))
-        .filter(|(k, _)| !mame.contains(k))
-        .collect();
-    let ciele: Vec<titulky::Ciel> = ciele
-        .into_iter()
-        .filter(|c| !mame.contains(&dvojpismenovy(&c.kod)))
-        .collect();
     let tmp = cesta
         .parent()
         .unwrap_or(Path::new("."))
         .join(format!(".kometa_titulky_{}", super::server::novy_kluc()));
     tokio::fs::create_dir_all(&tmp).await?;
     let vysledok = async {
-        let mut nove: Vec<(String, PathBuf, titulky::Zdroj, bool)> = vec![];
-        for (i, c) in ciele.iter().enumerate() {
-            let subor = tmp.join(format!("t{:02}_{}.srt", i + 1, bezpecny_nazov(&c.kod, 20)));
-            let mut posledny: Option<Pokus> = None;
-            for m in &c.moznosti {
-                match titulky::stiahni(m, &subor, nacitane).await {
-                    Pokus::Ok(_) => {
-                        nove.push((dvojpismenovy(&c.kod), subor.clone(), m.zdroj, c.original));
-                        posledny = None;
-                        break;
-                    }
-                    p @ (Pokus::Odmietnute(_) | Pokus::Pozastavene) => {
-                        posledny = Some(p);
-                        break;
-                    }
-                    p => posledny = Some(p),
-                }
-            }
-            if let Some(p) = posledny {
-                dovody.push((dvojpismenovy(&c.kod), p.dovod()));
-            }
+        let mut z = ziskaj::ziskaj(&ziadost, &tmp, &CancellationToken::new()).await?;
+        // kódy dvojpísmenovo (ako jazyky stôp súboru)
+        for s in &mut z.stopy {
+            s.kod = dvojpismenovy(&s.kod);
         }
-        titulky::zorad(&mut dovody);
-        let mut chybaju: Vec<String> = vec![];
-        for (k, _) in &dovody {
-            if !chybaju.contains(&k.to_uppercase()) {
-                chybaju.push(k.to_uppercase());
-            }
+        for c in &mut z.chybaju {
+            c.0 = dvojpismenovy(&c.0);
         }
-        let vysledok = Doplnene {
-            chybaju: chybaju.join(", "),
-            dovod: titulky::zhrn(&dovody),
-            pridane: nove.iter().map(|n| n.0.to_uppercase()).collect(),
+        let mut vysledok = Doplnene {
+            chybaju: z.kody().join(", "),
+            dovod: z.dovod(),
+            pridane: z.stopy.iter().map(|n| n.kod.to_uppercase()).collect(),
+            vedla: None,
         };
-        if nove.is_empty() {
+        if z.stopy.is_empty() {
             return Ok(vysledok);
         }
-        prebal(v, &p.nazov, &info, &cesta, &povodne, &nove, orig.as_deref()).await?;
-        if o.titulky_srt {
-            let kmen = cesta
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            for (kod, s, _, _) in &nove {
-                let c = cesta.with_file_name(format!("{kmen}.{kod}.srt"));
-                if !c.exists() {
-                    let _ = tokio::fs::copy(s, &c).await;
-                }
-            }
+        let doplnky = doplnky(v, &p.nazov, &info).await;
+        if let Vlozenie::Vedla(dovod) = vloz::vloz(
+            &cesta,
+            &povodne,
+            &z.stopy,
+            orig.as_deref(),
+            &doplnky,
+            o.titulky_srt,
+        )
+        .await?
+        {
+            vysledok.vedla = Some(dovod);
         }
         Ok(vysledok)
     }
@@ -318,76 +268,9 @@ async fn jedna(v: &Arc<Vnutro>, id: &str) -> Vysledok<Doplnene> {
     vysledok
 }
 
-/// Prebalí súbor s novými titulkami (všetky pôvodné stopy sa skopírujú) cez dočasný súbor.
-async fn prebal(
-    v: &Vnutro,
-    nazov: &str,
-    info: &serde_json::Value,
-    cesta: &Path,
-    povodne: &[crate::media::InfoStopy],
-    nove: &[(String, PathBuf, titulky::Zdroj, bool)],
-    orig: Option<&str>,
-) -> Vysledok<()> {
-    let jazyk =
-        |i: &crate::media::InfoStopy| i.jazyk.as_deref().map(dvojpismenovy).unwrap_or_default();
-    let zvuk = povodne
-        .iter()
-        .find(|s| s.druh() == Druh::Zvuk)
-        .map(jazyk)
-        .unwrap_or_default();
-    // titulky v poradí: pôvodné, potom nové; (jazyk, originál)
-    let mut vsetky: Vec<(String, bool)> = povodne
-        .iter()
-        .filter(|s| s.druh() == Druh::Titulky)
-        .map(|s| {
-            let j = jazyk(s);
-            let o = orig == Some(j.as_str());
-            (j, o)
-        })
-        .collect();
-    vsetky.extend(nove.iter().map(|n| (n.0.clone(), n.3)));
-    // rovnaké pravidlo ako pri sťahovaní: prvé titulky sa zapnú, keď zvuk nie je v ich jazyku
-    let zapnut =
-        vsetky.first().is_some_and(|t| t.0 != zvuk) && !vsetky.iter().any(|t| !t.1 && t.0 == zvuk);
-    let mut prepis = vec![];
-    let mut prve_titulky = true;
-    for (k, s) in povodne.iter().enumerate() {
-        let j = jazyk(s);
-        let povodny = match (s.druh(), orig) {
-            (Druh::Video, _) | (_, None) => None,
-            (_, Some(o)) => Some(j == o),
-        };
-        let predvolena = s.druh() == Druh::Titulky && std::mem::take(&mut prve_titulky) && zapnut;
-        prepis.push(PrepisStopy {
-            stopa: k,
-            jazyk: s.jazyk.clone(),
-            nazov: s.nazov.clone(),
-            povodny,
-            predvolena,
-        });
-    }
-    let mut vstupy = vec![Vstup {
-        cesta: cesta.to_path_buf(),
-        druh: "video+zvuk+titulky".into(),
-        prepis,
-        ..Default::default()
-    }];
-    for (kod, s, zdroj, original) in nove {
-        vstupy.push(Vstup {
-            cesta: s.clone(),
-            druh: "titulky".into(),
-            jazyk: Some(kod.clone()),
-            nazov: Some(titulky::nazov_stopy(
-                &nazov_jazyka(kod, ""),
-                *zdroj,
-                *original,
-            )),
-            povodny: original.then_some(true),
-            predvolena: prve_titulky && zapnut,
-            prepis: vec![],
-        });
-        prve_titulky = false;
-    }
+/// Údaje o videu, kapitoly a obrázok, ktoré sa pri prebalení zapíšu do súboru znova (názov
+/// podľa položky, pôvodný názov z YouTube, keď sa líši).
+async fn doplnky(v: &Vnutro, nazov: &str, info: &serde_json::Value) -> crate::media::Doplnky {
     let volby = super::doplnky::Volby::z_nastaveni(&v.nastavenia.lock().unwrap());
     let mut doplnky = super::doplnky::z_info(info, volby).await;
     let povodny_titul = info
@@ -403,40 +286,7 @@ async fn prebal(
     if !povodny_titul.is_empty() && povodny_titul != doplnky.titul {
         doplnky.povodny_titul = Some(povodny_titul);
     }
-    let pripona = cesta
-        .extension()
-        .map(|e| e.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "mkv".into());
-    let kmen = cesta
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let docasny = cesta.with_file_name(format!(".{kmen}.kometa-titulky.{pripona}"));
-    let _ = tokio::fs::remove_file(&docasny).await;
-    if let Err(e) = spajanie::spoj_s(&vstupy, &docasny, &doplnky).await {
-        let _ = tokio::fs::remove_file(&docasny).await;
-        return Err(e);
-    }
-    // kontrola: rovnaký obraz a zvuk, titulky navyše
-    let d2 = docasny.clone();
-    let vysledne =
-        tokio::task::spawn_blocking(move || crate::media::otvor(&d2).map(|c| c.stopy().to_vec()))
-            .await
-            .map_err(|e| Chyba::Ine(format!("kontrola sa prerušila: {e}")))?;
-    let pocet = |s: &[crate::media::InfoStopy], d: Druh| s.iter().filter(|x| x.druh() == d).count();
-    let v_poriadku = vysledne.as_ref().is_ok_and(|s| {
-        pocet(s, Druh::Video) == pocet(povodne, Druh::Video)
-            && pocet(s, Druh::Zvuk) == pocet(povodne, Druh::Zvuk)
-            && pocet(s, Druh::Titulky) == pocet(povodne, Druh::Titulky) + nove.len()
-    });
-    if !v_poriadku {
-        let _ = tokio::fs::remove_file(&docasny).await;
-        return Err(Chyba::Format(
-            "prebalený súbor nesedí – pôvodný ostal bez zmeny".into(),
-        ));
-    }
-    tokio::fs::rename(&docasny, cesta).await?;
-    Ok(())
+    doplnky
 }
 
 #[cfg(test)]
