@@ -8,6 +8,7 @@ use kometa_jadro::chyba::{Chyba, Vysledok};
 use kometa_jadro::http::{self, Moznosti};
 use kometa_jadro::klient::{self, bezpecny_nazov, volna_cesta, Nastavenia};
 use kometa_jadro::media;
+use kometa_jadro::preklad;
 use kometa_jadro::stream;
 use kometa_jadro::udalosti;
 use kometa_jadro::udalosti::{Hlasic, Udalost};
@@ -92,6 +93,31 @@ enum Prikaz {
         /// Zoznam knižníc v Ruste s textami licencií (HTML)
         #[arg(long)]
         rust: bool,
+    },
+    /// Preloží riadky textu offline modelmi IRIS (.iris) – JSON ako `iris lines` z IRIS 0.6.2
+    ///
+    /// Vstup na stdin: {"lines": ["…", …]}; výstup na stdout: {"format":1,"from","to","route","lines"};
+    /// priebeh na stderr ako {"done":n,"total":m}; chyba ako {"format":1,"error":{"code","message"}}.
+    /// Bez priameho modelu ide preklad cez češtinu, potom cez angličtinu (ru → cs → sk).
+    Preloz {
+        /// Priečinok s modelmi .iris (jeden na smer, napr. z vydania IRIS)
+        #[arg(long = "models")]
+        modely: Option<PathBuf>,
+        /// Zdrojový jazyk (dve písmená, napr. ru)
+        #[arg(long = "from")]
+        z: Option<String>,
+        /// Cieľový jazyk (dve písmená, napr. sk)
+        #[arg(long = "to")]
+        do_jazyka: Option<String>,
+        /// Greedy (rýchlejšie) namiesto hľadania lúčom
+        #[arg(long)]
+        greedy: bool,
+        /// Počet lúčov (predvolene podľa modelu)
+        #[arg(long = "beams")]
+        luce: Option<usize>,
+        /// Počet vlákien (predvolene podľa procesora; výsledok je rovnaký)
+        #[arg(long)]
+        vlakna: Option<usize>,
     },
     /// Stiahne súbor alebo stream (HLS/DASH sa spojí do jedného MKV alebo MP4)
     Stiahni {
@@ -397,6 +423,30 @@ async fn spusti(cli: Cli, zrusenie: CancellationToken) -> Vysledok<()> {
             Ok(())
         }
         Prikaz::Okno { port, bez_okna } => okno(port, bez_okna, zrusenie).await,
+        Prikaz::Preloz {
+            modely,
+            z,
+            do_jazyka,
+            greedy,
+            luce,
+            vlakna,
+        } => {
+            let volby = preklad::prikaz::VolbyPrekladu {
+                modely,
+                z,
+                do_jazyka,
+                greedy,
+                luce,
+                vlakna,
+            };
+            let kod = tokio::task::spawn_blocking(move || preloz_riadky(&volby))
+                .await
+                .map_err(|e| Chyba::Ine(e.to_string()))?;
+            if kod != 0 {
+                std::process::exit(kod);
+            }
+            Ok(())
+        }
         Prikaz::Licencie { rust } => {
             let mut o = std::io::stdout().lock();
             let t = if rust {
@@ -552,9 +602,49 @@ async fn spusti(cli: Cli, zrusenie: CancellationToken) -> Vysledok<()> {
     }
 }
 
+/// `kometa preloz`: výsledok alebo chyba ako JSON na stdout, priebeh na stderr; návratový kód.
+fn preloz_riadky(volby: &preklad::prikaz::VolbyPrekladu) -> i32 {
+    let priebeh = |hotovo: usize, spolu: usize| {
+        let mut e = std::io::stderr().lock();
+        let _ = writeln!(e, "{}", serde_json::json!({"done": hotovo, "total": spolu}));
+    };
+    let (json, kod) = match preklad::prikaz::spusti(volby, std::io::stdin().lock(), &priebeh) {
+        Ok(vystup) => (vystup.json(), 0),
+        Err(e) => (e.json(), e.navratovy_kod()),
+    };
+    let mut o = std::io::stdout().lock();
+    let _ = writeln!(o, "{json}");
+    let _ = o.flush();
+    kod
+}
+
 #[tokio::main]
 async fn main() {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => {
+            // zlé použitie `kometa preloz` je chyba JSON ako v `iris lines` (kód usage)
+            let preloz = std::env::args().nth(1).as_deref() == Some("preloz");
+            let ine = !matches!(
+                e.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            );
+            if preloz && ine {
+                let text = e.render().to_string();
+                let sprava = text.lines().next().unwrap_or_default();
+                let chyba = preklad::prikaz::ChybaPrikazu {
+                    kod: "usage",
+                    sprava: format!(
+                        "{} (kometa preloz --help)",
+                        sprava.trim_start_matches("error: ")
+                    ),
+                };
+                println!("{}", chyba.json());
+                std::process::exit(2);
+            }
+            e.exit();
+        }
+    };
     let json = matches!(&cli.prikaz, Prikaz::Stiahni { json: true, .. });
     let zrusenie = CancellationToken::new();
     let z = zrusenie.clone();

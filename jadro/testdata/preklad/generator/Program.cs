@@ -3,12 +3,19 @@
 //   zlate <jadro/testdata/preklad>               malé modely .iris a zlaté súbory (*.json); vstup: tokenizer/*.model
 //   znaky <jadro/src/preklad/znaky.rs>           tabuľky písmen a číslic UTF-16 podľa .NET (char.IsLetter, IsDigit)
 //   skutocne <priečinok s .iris> <výstup.json>   tokenizácia skutočnými modelmi (ručná skúška, modely nie sú v repozitári)
+//   jadra <jadro/testdata/preklad> <výstup.json> výstupy výpočtových jadier pre pevné vstupy a preklady malých modelov
+//                                                 v aritmetike tohto behu: A (AVX2 + FMA) alebo B (DOTNET_EnableAVX2=0)
+using System.Globalization;
+using System.Numerics;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Iris.Model;
+using Iris.Numerics;
 using Iris.Tokenization;
 using Iris.Translation;
 
@@ -17,12 +24,13 @@ return args switch
     ["zlate", var dir] => Zlate(dir),
     ["znaky", var file] => Znaky(file),
     ["skutocne", var dir, var file] => Skutocne(dir, file),
+    ["jadra", var dir, var file] => Jadra(dir, file),
     _ => Pouzitie(),
 };
 
 static int Pouzitie()
 {
-    Console.Error.WriteLine("použitie: generator zlate <priečinok> | znaky <znaky.rs> | skutocne <priečinok s modelmi> <výstup.json>");
+    Console.Error.WriteLine("použitie: generator zlate <priečinok> | znaky <znaky.rs> | skutocne <priečinok s modelmi> <výstup.json> | jadra <priečinok> <výstup.json>");
     return 2;
 }
 
@@ -531,6 +539,183 @@ static int Skutocne(string dir, string output)
 
     Zapis(output, models);
     return 0;
+}
+
+// Výpočtové jadrá IRIS (Iris.Numerics) na pevných vstupoch z celočíselného generátora (Lcg – tie isté čísla v Ruste,
+// bez libm) a preklady malých modelov – v aritmetike tohto behu. A: bežný beh na procesore s AVX2 + FMA; B: s premennou
+// DOTNET_EnableAVX2=0 (ako IRIS -compat: 4 dráhy, bez FMA). Rust (jadro/src/preklad/skusky_jadra.rs) počíta to isté.
+static int Jadra(string dir, string output)
+{
+    var a = RowKernelsSupported();
+    var info = new JsonObject
+    {
+        ["aritmetika"] = a ? "A" : "B", ["cesta"] = VectorPath.Name, ["vector_float"] = Vector<float>.Count,
+        ["avx2"] = Avx2.IsSupported, ["fma"] = Fma.IsSupported, ["v256"] = Vector256.IsHardwareAccelerated,
+    };
+    if (a != (Avx2.IsSupported && Fma.IsSupported) || Vector<float>.Count != (a ? 8 : 4))
+    {
+        Console.Error.WriteLine($"nečakaná aritmetika: {info.ToJsonString()}");
+        return 1;
+    }
+
+    // husté vrstvy: float32 aj int8, s biasom aj bez, rôzne dĺžky riadku (zvyšok po ôsmich aj štyroch) a počty riadkov x
+    var linear = new JsonArray();
+    var seed = 100u;
+    foreach (var int8 in new[] { false, true })
+    {
+        foreach (var (inputs, outputs) in new[] { (44, 13), (37, 9), (64, 6), (3, 5), (1024, 7) })
+        {
+            foreach (var n in new[] { 1, 2, 3, 4, 5, 9 })
+            {
+                foreach (var bias in new[] { true, false })
+                {
+                    seed++;
+                    var m = Matica(int8, outputs, inputs, seed);
+                    var x = Lcg(n * inputs, seed + 5000, 1.5f);
+                    var b = bias ? Lcg(outputs, seed + 9000, 0.5f) : null;
+                    var y = new float[n * outputs];
+                    m.Linear(x, n, b, y);
+                    linear.Add((JsonNode)new JsonObject
+                    {
+                        ["int8"] = int8, ["vstupy"] = inputs, ["vystupy"] = outputs, ["n"] = n, ["bias"] = bias, ["seed"] = seed, ["y"] = Bity(y),
+                    });
+                }
+            }
+        }
+    }
+
+    var dot = new JsonArray();
+    foreach (var length in new[] { 0, 1, 3, 4, 7, 8, 9, 11, 16, 22, 44, 64, 100 })
+    {
+        var x = Lcg(length, (uint)(300 + length), 2f);
+        var y = Lcg(length, (uint)(700 + length), 2f);
+        dot.Add((JsonNode)new JsonObject { ["dlzka"] = length, ["vysledok"] = BitConverter.SingleToUInt32Bits(Kernels.Dot(x, y)) });
+    }
+
+    var layerNorm = new JsonArray();
+    foreach (var (width, eps) in new[] { (44, 1e-5f), (1024, 1e-5f), (22, 1e-6f) })
+    {
+        var x = Lcg(2 * width, (uint)(1100 + width), 3f);
+        Kernels.LayerNorm(x, 2, width, Lcg(width, 1200, 1f), Lcg(width, 1300, 0.1f), eps);
+        layerNorm.Add((JsonNode)new JsonObject { ["sirka"] = width, ["eps"] = BitConverter.SingleToUInt32Bits(eps), ["y"] = Bity(x) });
+    }
+
+    var softmax = new JsonArray();
+    var logSoftmax = new JsonArray();
+    foreach (var length in new[] { 1, 5, 7, 8, 9, 37, 1000 })
+    {
+        var x = Lcg(length, (uint)(1500 + length), 6f);
+        Kernels.Softmax(x);
+        softmax.Add((JsonNode)new JsonObject { ["dlzka"] = length, ["y"] = Bity(x) });
+        var l = Lcg(length, (uint)(1600 + length), 12f);
+        var lse = Kernels.LogSumExp(l);
+        Kernels.LogSoftmax(l);
+        logSoftmax.Add((JsonNode)new JsonObject
+        {
+            ["dlzka"] = length, ["y"] = Bity(l), ["lse"] = BitConverter.DoubleToUInt64Bits(lse).ToString(CultureInfo.InvariantCulture),
+        });
+    }
+
+    // e^x ako Vector256.Exp (log-softmax) – aj hranice a zvláštne hodnoty
+    float[] exps =
+    [
+        0f, -0f, 1f, -1f, 0.5f, -0.25f, 10f, -10f, -20.5f, -50f, -86.9f, -87f, -87.5f, -100f, -103.9f, -103.98f, -104f, -150f, 87f, 88.7f,
+        88.73f, 89f, 1e-8f, -1e-30f, float.NegativeInfinity, float.PositiveInfinity, float.NaN, float.Epsilon, -3.4e38f, 3.4e38f,
+        .. Lcg(34, 1700, 40f),
+    ];
+    var expOut = new float[exps.Length];
+    Span<float> chunk = stackalloc float[8];
+    for (var i = 0; i < exps.Length; i += 8)
+    {
+        chunk.Clear();
+        exps.AsSpan(i, Math.Min(8, exps.Length - i)).CopyTo(chunk);
+        var e = Vector256.Exp(Vector256.Create<float>(chunk));
+        for (var k = 0; k < 8 && i + k < exps.Length; k++)
+        {
+            expOut[i + k] = e[k];
+        }
+    }
+
+    var act = Lcg(40, 1800, 8f);
+    var silu = (float[])act.Clone();
+    Kernels.Silu(silu);
+    var relu = (float[])act.Clone();
+    Kernels.Relu(relu);
+
+    // malé modely: prvý krok (logity), kľúče krížovej pozornosti prvej vrstvy, greedy a lúč
+    var modely = new JsonArray();
+    foreach (var name in new[] { "mala-int8.iris", "mala-f32.iris" })
+    {
+        using var file = ModelFile.Load(Path.Combine(dir, name));
+        var translator = Translator.Load(file);
+        var source = translator.Tokenizer.Encode("The film premiere is tonight.");
+        var encoded = translator.Model.Encode(source);
+        var session = translator.Model.StartDecoding(encoded, 1);
+        var logits = session.Step([translator.Model.Config.DecoderStartId]);
+        var sentences = new JsonArray();
+        foreach (var text in new[] { "The film premiere is tonight.", "IRIS <film> festival", ">> Доброе утро.", "", "night night night" })
+        {
+            var greedy = translator.RunModel(text, 1);
+            var beam = translator.RunModel(text);
+            sentences.Add((JsonNode)new JsonObject
+            {
+                ["text"] = text,
+                ["greedy"] = new JsonObject { ["ids"] = Cisla(greedy.OutputIds), ["skore"] = BitConverter.SingleToUInt32Bits(greedy.Score) },
+                ["luc"] = new JsonObject { ["ids"] = Cisla(beam.OutputIds), ["skore"] = BitConverter.SingleToUInt32Bits(beam.Score) },
+            });
+        }
+
+        modely.Add((JsonNode)new JsonObject
+        {
+            ["subor"] = name, ["kluce"] = Bity(encoded.Keys[0]), ["logity"] = Bity(logits), ["vety"] = sentences,
+        });
+    }
+
+    Zapis(output, new JsonObject
+    {
+        ["info"] = info, ["linear"] = linear, ["dot"] = dot, ["layer_norm"] = layerNorm, ["softmax"] = softmax, ["log_softmax"] = logSoftmax,
+        ["exp"] = new JsonObject { ["x"] = Bity(exps), ["y"] = Bity(expOut) },
+        ["silu"] = Bity(silu), ["relu"] = Bity(relu), ["aktivacie_x"] = Bity(act),
+        ["pozicie"] = Bity(MarianModel.Positions(12, 44)), ["modely"] = modely,
+    });
+    Console.Error.WriteLine($"{output}: aritmetika {(a ? "A" : "B")} ({VectorPath.Name})");
+    return 0;
+}
+
+static bool RowKernelsSupported() => Avx2.IsSupported && Fma.IsSupported;
+
+// celočíselný generátor (LCG): tie isté čísla v každom jazyku, bez libm
+static float[] Lcg(int n, uint seed, float scale)
+{
+    var x = new float[n];
+    var s = seed;
+    for (var i = 0; i < n; i++)
+    {
+        s = s * 1664525u + 1013904223u;
+        x[i] = ((int)(s >> 8) - (1 << 23)) / (float)(1 << 23) * scale;
+    }
+
+    return x;
+}
+
+// matica váh: float32 z Lcg, alebo int8 (−127 … 127 z Lcg) s mierkami z Lcg
+static Matrix Matica(bool int8, int rows, int columns, uint seed)
+{
+    if (!int8)
+    {
+        return Matrix.FromFloats(Lcg(rows * columns, seed, 0.4f), rows, columns);
+    }
+
+    var values = new sbyte[rows * columns];
+    var s = seed;
+    for (var i = 0; i < values.Length; i++)
+    {
+        s = s * 1664525u + 1013904223u;
+        values[i] = (sbyte)((int)((s >> 8) % 255) - 127);
+    }
+
+    var scales = Lcg(rows, seed + 77, 0.01f).Select(v => Math.Abs(v) + 0.001f).ToArray();
+    return Matrix.FromInt8(values, scales, rows, columns);
 }
 
 static JsonArray Cisla(IEnumerable<int> values) => new([.. values.Select(v => (JsonNode)v)]);

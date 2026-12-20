@@ -1,7 +1,9 @@
 //! Matica váh `[riadky, stĺpce]` – float32 alebo int8 s jednou mierkou na riadok (symetricky, na
-//! výstup). Riadky sú výstupy hustej vrstvy alebo tokeny slovníka. Výpočty (násobenie) pridá krok I2.
+//! výstup). Riadky sú výstupy hustej vrstvy alebo tokeny slovníka; násobenie robia [`jadra`].
 
 use crate::chyba::Chyba;
+
+use super::jadra::{self, Cesta};
 
 /// Hodnoty matice.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +67,12 @@ impl Matica {
 
     pub fn je_int8(&self) -> bool {
         matches!(self.vahy, Vahy::I8 { .. })
+    }
+
+    /// y[t] = x[t] · Mᵀ + bias pre každý z `n` riadkov x (stĺpce hodnôt na riadok x, riadky na
+    /// riadok y) – výpočtovým jadrom cesty `cesta`.
+    pub fn linear(&self, cesta: Cesta, x: &[f32], n: usize, bias: Option<&[f32]>, y: &mut [f32]) {
+        jadra::linear(cesta, x, n, self, bias, y);
     }
 
     /// Jeden riadok ako float32 (vektor tokenu); `vystup` má dĺžku počtu stĺpcov.

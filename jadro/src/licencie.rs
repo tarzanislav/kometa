@@ -11,6 +11,8 @@ pub const UNRAR: &str = include_str!("../../licencie/UnRAR.txt");
 pub const OFL_ATKINSON: &str = include_str!("../../licencie/OFL-AtkinsonHyperlegibleNext.txt");
 /// Písmo nadpisov rozhrania (SIL OFL 1.1).
 pub const OFL_BRICOLAGE: &str = include_str!("../../licencie/OFL-BricolageGrotesque.txt");
+/// e^x prekladača – prepis z .NET (MIT) podľa AMD aocl-libm-ose (BSD-3-Clause).
+pub const DOTNET_EXP: &str = include_str!("../../licencie/dotnet-ExpSingle.txt");
 /// Knižnice v Ruste s textami licencií (HTML, generuje tools/licencie.sh).
 pub const RUST_KNIZNICE_HTML: &str = include_str!("../../licencie/rust-crates.html");
 
@@ -22,6 +24,10 @@ pub fn text() -> String {
         ("UnRAR – licencia UnRAR", UNRAR),
         ("Atkinson Hyperlegible Next – SIL OFL 1.1", OFL_ATKINSON),
         ("Bricolage Grotesque – SIL OFL 1.1", OFL_BRICOLAGE),
+        (
+            "Prekladač: e^x z .NET (MIT) a AMD aocl-libm-ose (BSD-3-Clause)",
+            DOTNET_EXP,
+        ),
     ];
     let mut o = String::new();
     for (nazov, t) in casti {
@@ -40,6 +46,7 @@ mod testy {
         let t = super::text();
         assert!(t.contains("Alexander Roshal") && t.contains("SIL Open Font License"));
         assert!(t.contains("MIT") && t.contains("unrar-ng-sys"));
+        assert!(t.contains("Advanced Micro Devices") && t.contains(".NET Foundation"));
         assert!(super::RUST_KNIZNICE_HTML.contains("tokio"));
     }
 }
