@@ -35,6 +35,7 @@ pub mod prekladac;
 pub mod prikaz;
 pub mod spm;
 pub mod subor;
+pub mod titulky;
 pub mod tokenizer;
 pub mod vety;
 mod znaky;
