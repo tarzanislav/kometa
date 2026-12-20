@@ -1,4 +1,6 @@
-//! Titulky z YouTube: výber zdroja pre každý jazyk, šetrné sťahovanie a názvy stôp.
+//! Titulky z YouTube: výber zdroja pre každý jazyk, šetrné sťahovanie, pôvod ([`Povod`]) a názvy
+//! stôp. Získanie titulkov pre zvolené jazyky a vloženie do súboru je vo vrstve titulkov
+//! ([`super::spracovanie::titulky`]).
 //!
 //! Titulky sa vkladajú len v jazykoch CZ, SK, EN a v pôvodnom jazyku videa – nič iné.
 //!
@@ -17,6 +19,7 @@
 //! „YouTube poslal prázdnu odpoveď“, „video nemá titulky“) – ukáže sa pri položke a v zázname.
 
 use crate::jazyk::zaklad;
+use crate::media::srt::Titulok;
 use serde_json::Value;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -36,15 +39,39 @@ pub fn ocisti(v: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Odkiaľ titulky sú.
+/// Pôvod titulkov (odkiaľ sú) – podľa neho sa volí názov stopy a popis v zázname.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Zdroj {
+pub enum Povod {
     /// od autora videa
     Autor,
-    /// automaticky rozpoznaná reč (pôvodný jazyk)
+    /// automaticky rozpoznaná reč (YouTube, „xx-orig“)
     Rozpoznane,
-    /// preklad YouTube (titulkov autora alebo rozpoznanej reči)
-    Preklad,
+    /// preklad zdroja (YouTube: titulkov autora alebo rozpoznanej reči, parameter `tlang`)
+    PrekladZdroja,
+    /// strojový preklad IRIS v Komete; `z` = kód jazyka, z ktorého sa prekladalo (napr. „ru“)
+    PrekladIris { z: &'static str },
+    /// reč rozpoznaná v Komete (whisper) – pripravuje sa
+    Rec,
+}
+
+impl Povod {
+    /// Preklad zo zdroja (YouTube) – na ten sa vzťahuje šetrnosť a pauza po odmietnutí.
+    pub fn je_preklad_zdroja(self) -> bool {
+        self == Povod::PrekladZdroja
+    }
+
+    /// Krátky popis do záznamu, napr. „ (preklad YouTube)“ (pri titulkoch autora prázdny).
+    pub fn popis(self, original: bool) -> String {
+        match (self, original) {
+            (Povod::Autor, _) => String::new(),
+            (Povod::Rozpoznane, true) => " (automatické, originál)".into(),
+            (Povod::Rozpoznane, false) => " (automatické)".into(),
+            (Povod::PrekladZdroja, _) => " (preklad YouTube)".into(),
+            (Povod::PrekladIris { z }, _) => format!(" (preklad IRIS z {})", z.to_uppercase()),
+            (Povod::Rec, true) => " (rozpoznaná reč, originál)".into(),
+            (Povod::Rec, false) => " (rozpoznaná reč)".into(),
+        }
+    }
 }
 
 /// Jedna možnosť, odkiaľ stiahnuť titulky v jazyku.
@@ -52,7 +79,7 @@ pub enum Zdroj {
 pub struct Moznost {
     pub url: String,
     pub pripona: String,
-    pub zdroj: Zdroj,
+    pub povod: Povod,
 }
 
 /// Titulky, ktoré sa majú do súboru vložiť: jazyk stopy a možnosti v poradí kvality.
@@ -92,13 +119,13 @@ fn formaty(zoznam: &Value) -> Vec<(String, String)> {
 }
 
 /// Všetky formáty ako možnosti (keď prvý nedá titulky, skúsi sa ďalší) – nie pri preklade.
-fn vsetky(zoznam: &Value, zdroj: Zdroj) -> Vec<Moznost> {
+fn vsetky(zoznam: &Value, povod: Povod) -> Vec<Moznost> {
     formaty(zoznam)
         .into_iter()
         .map(|(url, pripona)| Moznost {
             url,
             pripona,
-            zdroj,
+            povod,
         })
         .collect()
 }
@@ -130,7 +157,7 @@ fn od_autora(info: &Value, j: &str) -> Vec<Moznost> {
     };
     kluce_jazyka(m, j)
         .into_iter()
-        .map(|k| vsetky(&m[k], Zdroj::Autor))
+        .map(|k| vsetky(&m[k], Povod::Autor))
         .find(|v| !v.is_empty())
         .unwrap_or_default()
 }
@@ -141,7 +168,7 @@ fn rec_v_jazyku(auto_m: Option<&serde_json::Map<String, Value>>, j: &str) -> Vec
         .into_iter()
         .flat_map(|m| m.iter())
         .filter(|(k, _)| k.strip_suffix("-orig").is_some_and(|z| zaklad(z) == j))
-        .map(|(_, z)| vsetky(z, Zdroj::Rozpoznane))
+        .map(|(_, z)| vsetky(z, Povod::Rozpoznane))
         .find(|v| !v.is_empty())
         .unwrap_or_default()
 }
@@ -185,7 +212,13 @@ pub fn jazyk_originalu(info: &Value, zvuk_originalu: Option<&str>) -> Option<Str
 
 /// Možnosti pre jazyk `j`. `original` = jazyk videa (vtedy sa nič neprekladá), `orig` = kód
 /// pôvodného jazyka videa (ak je známy).
-fn moznosti(info: &Value, j: &str, original: bool, orig: Option<&str>, auto: bool) -> Vec<Moznost> {
+pub fn moznosti(
+    info: &Value,
+    j: &str,
+    original: bool,
+    orig: Option<&str>,
+    auto: bool,
+) -> Vec<Moznost> {
     let autor = od_autora(info, j);
     if !autor.is_empty() {
         // titulky autora sú – preklad sa nepýta
@@ -221,7 +254,7 @@ fn moznosti(info: &Value, j: &str, original: bool, orig: Option<&str>, auto: boo
                 out.push(Moznost {
                     url: u,
                     pripona,
-                    zdroj: Zdroj::Preklad,
+                    povod: Povod::PrekladZdroja,
                 });
             }
         }
@@ -242,7 +275,7 @@ fn moznosti(info: &Value, j: &str, original: bool, orig: Option<&str>, auto: boo
             out.push(Moznost {
                 url,
                 pripona,
-                zdroj: Zdroj::Preklad,
+                povod: Povod::PrekladZdroja,
             });
         }
     }
@@ -385,14 +418,37 @@ pub fn zhrn(chybajuce: &[(String, String)]) -> String {
         .join("; ")
 }
 
-/// Názov stopy titulkov, napr. „Čeština – automatický preklad YouTube“.
-pub fn nazov_stopy(nazov_jazyka: &str, zdroj: Zdroj, original: bool) -> String {
-    match (zdroj, original) {
-        (Zdroj::Autor, true) => format!("{nazov_jazyka} – originál"),
-        (Zdroj::Autor, false) => nazov_jazyka.to_string(),
-        (Zdroj::Rozpoznane, true) => format!("{nazov_jazyka} – automaticky rozpoznané (originál)"),
-        (Zdroj::Rozpoznane, false) => format!("{nazov_jazyka} – automaticky rozpoznané"),
-        (Zdroj::Preklad, _) => format!("{nazov_jazyka} – automatický preklad YouTube"),
+/// Jazyk v 2. páde pre názov stopy prekladu IRIS („z ruštiny“) – len jazyky, z ktorých IRIS
+/// prekladá; ostatné kódom.
+fn z_jazyka(kod: &str) -> String {
+    match zaklad(kod).as_str() {
+        "ru" => "ruštiny".into(),
+        "cs" => "češtiny".into(),
+        "en" => "angličtiny".into(),
+        "sk" => "slovenčiny".into(),
+        "uk" => "ukrajinčiny".into(),
+        "pl" => "poľštiny".into(),
+        "de" => "nemčiny".into(),
+        _ => format!("jazyka {}", kod.to_uppercase()),
+    }
+}
+
+/// Názov stopy titulkov (jediné miesto, kde sa skladá), napr. „Čeština – automatický preklad
+/// YouTube“. `kod` = jazyk stopy (názov z registra jazykov), `original` = titulky v pôvodnom
+/// jazyku videa. Názvy pre IRIS a rozpoznanú reč v Komete sa zatiaľ nepoužívajú.
+pub fn nazov_stopy(kod: &str, povod: Povod, original: bool) -> String {
+    let jazyk = crate::jazyk::nazov(kod, "");
+    match (povod, original) {
+        (Povod::Autor, true) => format!("{jazyk} – originál"),
+        (Povod::Autor, false) => jazyk,
+        (Povod::Rozpoznane, true) => format!("{jazyk} – automaticky rozpoznané (originál)"),
+        (Povod::Rozpoznane, false) => format!("{jazyk} – automaticky rozpoznané"),
+        (Povod::PrekladZdroja, _) => format!("{jazyk} – automatický preklad YouTube"),
+        (Povod::PrekladIris { z }, _) => {
+            format!("{jazyk} – strojový preklad IRIS (z {})", z_jazyka(z))
+        }
+        (Povod::Rec, true) => format!("{jazyk} – rozpoznaná reč (originál)"),
+        (Povod::Rec, false) => format!("{jazyk} – rozpoznaná reč"),
     }
 }
 
@@ -458,11 +514,9 @@ fn je_youtube(url: &str) -> bool {
         .is_some_and(|h| h == "youtube.com" || h.ends_with(".youtube.com"))
 }
 
-/// Výsledok jedného pokusu.
+/// Neúspešný pokus o titulky.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pokus {
-    /// počet uložených titulkov (vždy aspoň jeden)
-    Ok(usize),
     /// YouTube preklad odmietol (stav HTTP) – preklady sa na chvíľu pozastavili
     Odmietnute(u16),
     /// preklady sú pozastavené po nedávnom odmietnutí – YouTube sa nič nepýtalo
@@ -472,10 +526,9 @@ pub enum Pokus {
 }
 
 impl Pokus {
-    /// Dôvod neúspechu pre človeka (pri úspechu prázdny).
+    /// Dôvod neúspechu pre človeka.
     pub fn dovod(&self) -> String {
         match self {
-            Pokus::Ok(_) => String::new(),
             Pokus::Odmietnute(stav) => {
                 format!("YouTube automatický preklad odmietol (HTTP {stav})")
             }
@@ -501,11 +554,12 @@ fn prazdna_odpoved(t: &str, presmerovane: Option<&str>) -> String {
     }
 }
 
-/// Stiahne titulky a uloží ich ako SRT. `nacitane` = kedy sa načítali údaje o videu.
-pub async fn stiahni(m: &Moznost, ciel: &Path, nacitane: Instant) -> Pokus {
-    let preklad = m.zdroj == Zdroj::Preklad;
+/// Stiahne titulky (zápis do súboru je [`uloz_srt`]). `nacitane` = kedy sa načítali údaje
+/// o videu. Vráti vždy aspoň jeden titulok.
+pub async fn stiahni(m: &Moznost, nacitane: Instant) -> Result<Vec<Titulok>, Pokus> {
+    let preklad = m.povod.je_preklad_zdroja();
     if preklad && preklady_pozastavene() {
-        return Pokus::Pozastavene;
+        return Err(Pokus::Pozastavene);
     }
     let yt = je_youtube(&m.url);
     let mut rad = RAD.lock().await;
@@ -537,22 +591,26 @@ pub async fn stiahni(m: &Moznost, ciel: &Path, nacitane: Instant) -> Pokus {
                 crate::media::srt::z_vtt(&t)
             };
             if titulky.is_empty() {
-                return Pokus::Chyba(prazdna_odpoved(&t, presmerovane.as_deref()));
+                return Err(Pokus::Chyba(prazdna_odpoved(&t, presmerovane.as_deref())));
             }
-            match tokio::fs::write(ciel, crate::media::srt::na_srt(&titulky)).await {
-                Ok(()) => Pokus::Ok(titulky.len()),
-                Err(e) => Pokus::Chyba(format!("titulky sa nepodarilo uložiť: {e}")),
-            }
+            Ok(titulky)
         }
         Err(Odpoved::Stav(stav @ (429 | 403), retry)) if preklad => {
             odmietnute(retry);
-            Pokus::Odmietnute(stav)
+            Err(Pokus::Odmietnute(stav))
         }
-        Err(Odpoved::Stav(stav, _)) => {
-            Pokus::Chyba(format!("YouTube titulky nevrátil (HTTP {stav})"))
-        }
-        Err(Odpoved::Siet(e)) => Pokus::Chyba(e),
+        Err(Odpoved::Stav(stav, _)) => Err(Pokus::Chyba(format!(
+            "YouTube titulky nevrátil (HTTP {stav})"
+        ))),
+        Err(Odpoved::Siet(e)) => Err(Pokus::Chyba(e)),
     }
+}
+
+/// Uloží titulky ako SRT; chyba = dôvod pre človeka.
+pub async fn uloz_srt(titulky: &[Titulok], ciel: &Path) -> Result<(), Pokus> {
+    tokio::fs::write(ciel, crate::media::srt::na_srt(titulky))
+        .await
+        .map_err(|e| Pokus::Chyba(format!("titulky sa nepodarilo uložiť: {e}")))
 }
 
 /// Neúspešná požiadavka: stav HTTP s Retry-After (sekundy), alebo chyba siete (dôvod).
@@ -645,9 +703,9 @@ mod testy {
         assert!(chyba.is_empty());
         assert!(c[0].moznosti[0].url.contains("tlang=cs") && c[0].moznosti[0].pripona == "json3");
         // SK yt-dlp nevypísal – odvodí sa z originálu
-        assert_eq!(c[1].moznosti[0].zdroj, Zdroj::Preklad);
+        assert_eq!(c[1].moznosti[0].povod, Povod::PrekladZdroja);
         assert!(c[1].moznosti[0].url.ends_with("fmt=json3&tlang=sk"));
-        assert_eq!(c[3].moznosti[0].zdroj, Zdroj::Rozpoznane);
+        assert_eq!(c[3].moznosti[0].povod, Povod::Rozpoznane);
         assert!(!c[3].moznosti[0].url.contains("tlang"));
         // bez automatických nič – s dôvodom
         let (c, chyba) = vyber(&info, &chcene, true, None, false);
@@ -672,7 +730,7 @@ mod testy {
             "EN len raz – ako originál"
         );
         // titulky autora – preklad sa nepýta; json3, záloha WebVTT
-        assert!(c[1].moznosti.iter().all(|m| m.zdroj == Zdroj::Autor));
+        assert!(c[1].moznosti.iter().all(|m| m.povod == Povod::Autor));
         assert_eq!(
             c[1].moznosti
                 .iter()
@@ -680,13 +738,13 @@ mod testy {
                 .collect::<Vec<_>>(),
             vec!["json3", "vtt"]
         );
-        assert_eq!(c[2].moznosti[0].zdroj, Zdroj::Rozpoznane);
+        assert_eq!(c[2].moznosti[0].povod, Povod::Rozpoznane);
         // CZ: preklad titulkov autora (nemecké – nie pôvodné ani anglické, ale jediné okrem SK) a rozpoznanej reči
         assert_eq!(c[0].moznosti.len(), 2);
         assert!(c[0]
             .moznosti
             .iter()
-            .all(|m| m.zdroj == Zdroj::Preklad && m.url.contains("tlang=cs")));
+            .all(|m| m.povod == Povod::PrekladZdroja && m.url.contains("tlang=cs")));
         // bez originálu a bez EN: originál sa nepridá
         let (c, _) = vyber(&info, &["cs".to_string()], false, Some("en"), true);
         assert_eq!(c.len(), 1);
@@ -711,7 +769,7 @@ mod testy {
         assert!(chyba.is_empty(), "{chyba:?}");
         // CZ: rozpoznaná česká reč, nie preklad (a nie preklad českej reči do češtiny)
         assert_eq!(c[0].kod, "cs");
-        assert!(c[0].moznosti.iter().all(|m| m.zdroj == Zdroj::Rozpoznane));
+        assert!(c[0].moznosti.iter().all(|m| m.povod == Povod::Rozpoznane));
         assert!(
             c[0].moznosti[0].url.contains("lang=cs") && !c[0].moznosti[0].url.contains("tlang")
         );
@@ -719,7 +777,7 @@ mod testy {
         let ru = c.iter().find(|x| x.kod == "ru").unwrap();
         assert!(ru.original && ru.moznosti[0].url.contains("lang=ru"));
         assert_eq!(
-            nazov_stopy("Čeština", Zdroj::Rozpoznane, false),
+            nazov_stopy("cs", Povod::Rozpoznane, false),
             "Čeština – automaticky rozpoznané"
         );
     }
@@ -820,14 +878,31 @@ mod testy {
     #[test]
     fn nazvy_stop() {
         assert_eq!(
-            nazov_stopy("Čeština", Zdroj::Preklad, false),
+            nazov_stopy("cs", Povod::PrekladZdroja, false),
             "Čeština – automatický preklad YouTube"
         );
         assert_eq!(
-            nazov_stopy("Ruština", Zdroj::Rozpoznane, true),
+            nazov_stopy("ru", Povod::Rozpoznane, true),
             "Ruština – automaticky rozpoznané (originál)"
         );
-        assert_eq!(nazov_stopy("Slovenčina", Zdroj::Autor, false), "Slovenčina");
+        assert_eq!(nazov_stopy("sk", Povod::Autor, false), "Slovenčina");
+        assert_eq!(
+            nazov_stopy("en", Povod::Autor, true),
+            "Angličtina – originál"
+        );
+        // strojový preklad IRIS (zatiaľ nepoužité)
+        for (z, t) in [("ru", "ruštiny"), ("cs", "češtiny"), ("en", "angličtiny")] {
+            assert_eq!(
+                nazov_stopy("sk", Povod::PrekladIris { z }, false),
+                format!("Slovenčina – strojový preklad IRIS (z {t})")
+            );
+        }
+        assert_eq!(
+            Povod::PrekladZdroja.popis(false),
+            " (preklad YouTube)",
+            "popis v zázname"
+        );
+        assert_eq!(Povod::Rozpoznane.popis(true), " (automatické, originál)");
     }
 
     #[test]

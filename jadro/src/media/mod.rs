@@ -212,6 +212,11 @@ pub fn orez_utf8(t: &str, max: usize) -> &str {
 pub trait Citac: Send {
     fn stopy(&self) -> &[InfoStopy];
     fn dalsia(&mut self) -> Vysledok<Option<Vzorka>>;
+    /// Počet stôp v súbore, ktoré čítač vynechal (nepoznaný kodek, napr. DTS, TrueHD, PGS, ASS).
+    /// Prebalenie by ich zahodilo – vrstva titulkov vtedy do súboru nič nevkladá.
+    fn nezname_stopy(&self) -> usize {
+        0
+    }
 }
 
 /// Prevod medzi časovými mierkami bez pretečenia.

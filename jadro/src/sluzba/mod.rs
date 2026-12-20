@@ -27,6 +27,7 @@ pub mod prehlad;
 pub mod prostredie;
 pub mod proxy;
 pub mod server;
+pub mod spracovanie;
 pub mod stahovanie;
 pub mod strazca;
 pub mod titulky;
