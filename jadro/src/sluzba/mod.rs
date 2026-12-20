@@ -1349,6 +1349,10 @@ impl Sluzba {
             "nastavenia": n.pre_okno(),
             "jazyky_poradie": n.jazyky(),
             "nazvy_podporovane": nazvy_yt::podporovane(),
+            "nazvy_predvolene": nazvy_yt::PREDVOLENE,
+            // register jazykov: poradie CZ, SK, EN, PL, HU, RU a ponuka jazykov [kód, názov]
+            "jazyky_priorita": crate::jazyk::PRIORITA,
+            "jazyky_bezne": crate::jazyk::bezne(),
             "formaty": nastavenia::FORMATY.iter().map(|(id, nazov)| json!({"id": id, "nazov": nazov})).collect::<Vec<_>>(),
             "prehliadace": nastavenia::PREHLIADACE,
             "zvuk": nastavenia::ZVUK.iter().map(|(k, t)| (k.to_string(), json!(t))).collect::<Map<String, Value>>(),

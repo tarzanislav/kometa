@@ -93,6 +93,9 @@ LINKA_TEST_RYCHLOST = 1 << 20
 MB = 1 << 20
 FALOSNY_YTDLP = b"#!/bin/sh\necho 2099.01.01\n" + b"#" * 4096
 FALOSNE_DENO = b"#!/bin/sh\necho deno 2.5.6\n"
+# yt-dlp bez siete: video nedostupné (ako skutočný yt-dlp pri vymyslenom ID), verzia áno
+NEDOSTUPNY_YTDLP = ("#!/bin/sh\ncase \"$*\" in *--version*) echo 2099.01.01;; "
+                    "*) echo 'ERROR: [youtube] skuska00001: Video unavailable' >&2; exit 1;; esac\n")
 # vydania pomocníkov na „GitHube“: verzie a Deno v ZIP (súčet vo formáte PowerShellu)
 GH = {"ytdlp": "2099.01.01", "deno": "v2.5.6"}
 LMS_STRANKA = """<html><head><title>Kurz fotografie | Akadémia</title></head><body>
@@ -284,6 +287,9 @@ class Server(http.server.SimpleHTTPRequestHandler):
             return self.posli(200, (D / "cd-obal.png").read_bytes(), "image/png")
         if u.path == "/gh/ytdlp-latest":
             return self.posli(200, json.dumps({"tag_name": GH["ytdlp"]}), "application/json")
+        if u.path == "/gh/kometa-latest":
+            # posledné vydanie Komety nie je novšie – nič sa nesťahuje (ako na GitHube pri aktuálnej verzii)
+            return self.posli(200, json.dumps({"tag_name": "v0.0.1", "assets": []}), "application/json")
         if u.path == "/gh/deno-latest":
             return self.posli(200, json.dumps({"tag_name": GH["deno"]}), "application/json")
         if u.path == "/deno/deno-x86_64-unknown-linux-gnu.zip":
@@ -475,7 +481,10 @@ class Okno:
                       KOMETA_POMOCNICI="nie", KOMETA_YTDLP_API=BASE + "/gh/ytdlp-latest",
                       KOMETA_DENO_API=BASE + "/gh/deno-latest", KOMETA_DENO_ZAKLAD=BASE + "/deno",
                       KOMETA_WEBSHARE_ZAKLAD=BASE + "/ws/api", KOMETA_FASTSHARE_ZAKLAD=BASE + "/fastshare",
-                      KOMETA_DATOID_ZAKLAD=BASE + "/datoid", KOMETA_YOUTUBE_ZAKLAD=BASE)
+                      KOMETA_DATOID_ZAKLAD=BASE + "/datoid", KOMETA_YOUTUBE_ZAKLAD=BASE,
+                      # nikdy nie skutočné služby: kontrola aktualizácií, prehrávač Vimeo a oEmbed YouTube
+                      KOMETA_AKTUALIZACIE_ZAKLAD=BASE + "/gh/kometa-latest", KOMETA_VIMEO_ZAKLAD=BASE + "/vimeo",
+                      KOMETA_OEMBED_ZAKLAD=BASE + "/oembed")
         e = dict(os.environ, **dict(zaklad, **env))
         self.p = subprocess.Popen([str(EXE), "okno", "--bez-okna"], stdout=subprocess.PIPE, text=True, env=e)
         self.url = ""
@@ -1162,8 +1171,12 @@ def strazca(out: Path):
     schr = D / "schranka.txt"
     schr.write_text("https://youtu.be/skuska00002 – bolo tu pred zapnutím", encoding="utf-8")
     oznamenia = D / "oznamenia.txt"
+    # zachytené video z YouTube ide do frontu – yt-dlp nesmie siahnuť na skutočný YouTube
+    ytdlp = D / "nedostupny-yt-dlp"
+    ytdlp.write_text(NEDOSTUPNY_YTDLP, encoding="utf-8")
+    ytdlp.chmod(0o755)
     o = Okno(D / "cfg-strazca", KOMETA_SKUSKA_SCHRANKA=str(schr), KOMETA_OEMBED_ZAKLAD=BASE + "/oembed",
-             KOMETA_SKUSKA_OZNAMENIA=str(oznamenia))
+             KOMETA_SKUSKA_OZNAMENIA=str(oznamenia), KOMETA_YTDLP=str(ytdlp))
     try:
         skontroluj("strážca: aplikácia ho ponúka", o.data("init")["funkcie"]["strazca"] is True)
         o.data("ulozit_nastavenia", {"strazca": True, "outdir": str(out)})
@@ -1233,7 +1246,7 @@ def strazca(out: Path):
                    f"Kometa – zo schránky\tSťahujem: {ua}\tstahovanie" in oz, oz)
     finally:
         o.zatvor()
-    o2 = Okno(D / "cfg-strazca", KOMETA_SKUSKA_SCHRANKA=str(schr))
+    o2 = Okno(D / "cfg-strazca", KOMETA_SKUSKA_SCHRANKA=str(schr), KOMETA_YTDLP=str(ytdlp))
     try:
         skontroluj("zachytené odkazy ostanú aj po reštarte", len(o2.data("stav")["zachytene"]) == 1)
     finally:
@@ -1377,6 +1390,8 @@ def kurzy_zalozky_a_osnova(o: Okno, pr: Path, out: Path):
         with sync_playwright() as p:
             b = p.chromium.launch()
             s = b.new_page()
+            # vložený prehrávač Vimeo na stránke lekcie sa nenačíta zo skutočného Vimea
+            s.route("**/player.vimeo.com/**", lambda r: r.fulfill(status=204, body=""))
             s.goto(BASE + "/portal/prihlasenie")
             r = s.evaluate(js)
             hodnoty = s.evaluate("['#email', '#pass', '#hladat'].map((x) => document.querySelector(x).value)")
@@ -2353,6 +2368,7 @@ def prechod_osnovy(o: Okno, pr: Path, out: Path):
         with sync_playwright() as p:
             b = p.chromium.launch()
             s = b.new_page(viewport={"width": 1280, "height": 900})
+            s.route("**/player.vimeo.com/**", lambda r: r.fulfill(status=204, body=""))
             s.goto(adresa)
             t, r = na_pozadi("kurz_nacitat")
             most(s, lambda: not t.is_alive())

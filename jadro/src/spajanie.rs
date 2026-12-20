@@ -30,72 +30,8 @@ pub struct Vstup {
     pub prepis: Vec<crate::media::spajac::PrepisStopy>,
 }
 
-/// Jazyk ISO 639-1 (alebo s regiónom, napr. „en-US“) → ISO 639-2/B, ako ho čakajú prehrávače v MKV/MP4.
-pub fn iso639_2(kod: &str) -> String {
-    let zaklad = kod
-        .split(['-', '_'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let tri = match zaklad.as_str() {
-        "sk" => "slo",
-        "cs" => "cze",
-        "en" => "eng",
-        "de" => "ger",
-        "hu" => "hun",
-        "pl" => "pol",
-        "ru" => "rus",
-        "uk" => "ukr",
-        "fr" => "fre",
-        "es" => "spa",
-        "it" => "ita",
-        "pt" => "por",
-        "nl" => "dut",
-        "sv" => "swe",
-        "da" => "dan",
-        "fi" => "fin",
-        "no" | "nb" => "nor",
-        "ro" => "rum",
-        "bg" => "bul",
-        "hr" => "hrv",
-        "sr" => "srp",
-        "sl" => "slv",
-        "el" => "gre",
-        "tr" => "tur",
-        "ar" => "ara",
-        "he" => "heb",
-        "hi" => "hin",
-        "ja" => "jpn",
-        "ko" => "kor",
-        "zh" => "chi",
-        "vi" => "vie",
-        "id" => "ind",
-        "th" => "tha",
-        // ISO 639-2/T → 639-2/B (MKV a väčšina prehrávačov čaká tvar B)
-        "ces" => "cze",
-        "slk" => "slo",
-        "deu" => "ger",
-        "fra" => "fre",
-        "nld" => "dut",
-        "ron" => "rum",
-        "ell" => "gre",
-        "zho" => "chi",
-        "fas" => "per",
-        "sqi" => "alb",
-        "hye" => "arm",
-        "eus" => "baq",
-        "mya" => "bur",
-        "kat" => "geo",
-        "isl" => "ice",
-        "mkd" => "mac",
-        "msa" => "may",
-        "cym" => "wel",
-        "bod" => "tib",
-        x if x.len() == 3 => return x.to_string(),
-        _ => "und",
-    };
-    tri.to_string()
-}
+/// Jazyk → ISO 639-2/B pre MKV/MP4 – z registra jazykov ([`crate::jazyk`]).
+pub use crate::jazyk::iso639_2;
 
 /// FFmpeg, ktorý našla alebo doinštalovala služba okna (aj `~/.kometa/nastroje`).
 static FFMPEG_SLUZBY: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);

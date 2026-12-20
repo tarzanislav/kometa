@@ -19,6 +19,7 @@
 //! Či preklad v jazyku X naozaj je, rozhodne [`rozhodni`] – funguje, aj keď YouTube pri chýbajúcom
 //! preklade vráti pôvodný názov, aj keď dá strojový preklad.
 
+use crate::jazyk::{pismo, zaklad, Pismo};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -27,48 +28,27 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Predvolené poradie jazykov názvu (za nimi vždy pôvodný názov).
-pub const PREDVOLENE: [&str; 3] = ["cs", "sk", "en"];
+pub const PREDVOLENE: [&str; 3] = crate::jazyk::NASE;
 
 /// Najviac jazykov v poradí (každý môže znamenať jednu požiadavku navyše).
 pub const NAJVIAC: usize = 5;
 
-/// Jazyky, ktoré sa dajú vybrať: (kód Komety, kód YouTube `hl`, písmo).
-const JAZYKY: &[(&str, &str, Pismo)] = &[
-    ("cs", "cs", Pismo::Latinka),
-    ("sk", "sk", Pismo::Latinka),
-    ("en", "en", Pismo::Latinka),
-    ("pl", "pl", Pismo::Latinka),
-    ("hu", "hu", Pismo::Latinka),
-    ("de", "de", Pismo::Latinka),
-    ("fr", "fr", Pismo::Latinka),
-    ("es", "es", Pismo::Latinka),
-    ("it", "it", Pismo::Latinka),
-    ("pt", "pt", Pismo::Latinka),
-    ("nl", "nl", Pismo::Latinka),
-    ("ro", "ro", Pismo::Latinka),
-    ("hr", "hr", Pismo::Latinka),
-    ("sl", "sl", Pismo::Latinka),
-    ("tr", "tr", Pismo::Latinka),
-    ("uk", "uk", Pismo::Cyrilika),
-    ("ru", "ru", Pismo::Cyrilika),
-    ("bg", "bg", Pismo::Cyrilika),
+/// Jazyky, ktoré sa dajú vybrať (kód Komety je zároveň kód YouTube `hl`); písmo je v registri
+/// jazykov ([`crate::jazyk`]).
+const JAZYKY: [&str; 18] = [
+    "cs", "sk", "en", "pl", "hu", "de", "fr", "es", "it", "pt", "nl", "ro", "hr", "sl", "tr", "uk",
+    "ru", "bg",
 ];
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Pismo {
-    Latinka,
-    Cyrilika,
-}
 
 /// Kód YouTube (`hl`) pre jazyk Komety; `None` = jazyk sa nedá vybrať.
 pub fn hl(kod: &str) -> Option<&'static str> {
     let k = kod.trim().to_lowercase();
-    JAZYKY.iter().find(|(x, _, _)| *x == k).map(|(_, h, _)| *h)
+    JAZYKY.iter().find(|x| **x == k).copied()
 }
 
 /// Kódy jazykov, ktoré sa dajú vybrať (pre okno).
 pub fn podporovane() -> Vec<&'static str> {
-    JAZYKY.iter().map(|(k, _, _)| *k).collect()
+    JAZYKY.to_vec()
 }
 
 /// Očistené poradie z nastavení: len známe jazyky, bez opakovaní, najviac [`NAJVIAC`].
@@ -111,22 +91,13 @@ fn norm(t: &str) -> String {
         .to_lowercase()
 }
 
-fn zaklad(k: &str) -> String {
-    k.trim()
-        .to_lowercase()
-        .split(['-', '_'])
-        .next()
-        .unwrap_or("")
-        .to_string()
-}
-
 /// Sedí písmo textu s jazykom? (ruský originál pri hl=cs nie je český názov)
 fn pismo_sedi(kod: &str, t: &str) -> bool {
-    let Some(p) = JAZYKY
-        .iter()
-        .find(|(x, _, _)| *x == zaklad(kod))
-        .map(|x| x.2)
-    else {
+    let z = zaklad(kod);
+    if !JAZYKY.contains(&z.as_str()) {
+        return true;
+    }
+    let Some(p) = pismo(&z) else {
         return true;
     };
     let (mut lat, mut cyr, mut ine) = (0usize, 0usize, 0usize);
@@ -140,6 +111,7 @@ fn pismo_sedi(kod: &str, t: &str) -> bool {
     match p {
         Pismo::Latinka => lat >= cyr + ine,
         Pismo::Cyrilika => cyr >= lat + ine,
+        Pismo::Ine => true,
     }
 }
 

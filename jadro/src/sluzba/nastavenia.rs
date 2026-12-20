@@ -4,8 +4,8 @@
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-/// Poradie jazykov: CZ, SK, EN, PL, HU, RU – ostatné vybrané idú za nimi.
-pub const PREDVOLENE_JAZYKY: [&str; 6] = ["cs", "sk", "en", "pl", "hu", "ru"];
+/// Poradie jazykov: CZ, SK, EN, PL, HU, RU – ostatné vybrané idú za nimi (z registra jazykov).
+pub const PREDVOLENE_JAZYKY: [&str; 6] = crate::jazyk::PRIORITA;
 /// Predvolené poradie starších verzií – pri načítaní sa nahradí novým.
 const STARE_JAZYKY: [&str; 6] = ["cs", "sk", "en", "en-US", "pl", "hu"];
 pub const PREHLIADACE: [&str; 8] = [

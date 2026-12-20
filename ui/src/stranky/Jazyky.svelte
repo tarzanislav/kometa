@@ -2,7 +2,7 @@
   import { volaj, ChybaJadra } from '../lib/api'
   import { app, nastav, skus, toast } from '../lib/app.svelte'
   import { dlzka, kratkyKod, pocet } from '../lib/format'
-  import { PRIORITA, ZVUKY, popisNazvov, priorita, type VolbyJazykov, type Zvuk } from '../lib/jazyky'
+  import { prioritaJazykov, ZVUKY, popisNazvov, priorita, type VolbyJazykov, type Zvuk } from '../lib/jazyky'
   import type { Rozpoznany, Stopa, VideoJazyky } from '../lib/typy'
   import Ikona from '../components/Ikona.svelte'
   import Kometa from '../components/Kometa.svelte'
@@ -64,7 +64,7 @@
   /** Voľby z tejto karty pre viac videí (poradie, zvuk, výsledok). */
   function volbyZoStranky(): VolbyJazykov {
     return {
-      poradie: [...(poradie.length ? poradie : app.init?.jazyky_poradie?.length ? app.init.jazyky_poradie : PRIORITA)],
+      poradie: [...(poradie.length ? poradie : app.init?.jazyky_poradie?.length ? app.init.jazyky_poradie : prioritaJazykov())],
       original,
       zvuk: zvukVsetky,
       zvuky: { ...zvuky },
