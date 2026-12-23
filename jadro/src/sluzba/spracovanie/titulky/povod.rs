@@ -381,7 +381,8 @@ pub struct Vydanie {
 /// Tabuľka vydaní od najstaršieho; posledné je to, ktorým Kometa prekladá. **Pri prechode na nové
 /// vydanie IRIS sem pribudne riadok** s údajom lepší / rovnaký / horší z jeho poznámok, napr.
 /// `("0.7.0", 2, &[("ru-cs", Lepsi), ("cs-sk", Rovnaky), ("ru-en", Rovnaky)])`.
-const VYDANIA: &[(&str, u32, &[(&str, Kvalita)])] = &[("0.6.2", 1, &[])];
+const VYDANIA: &[(&str, u32, SmeryVydania)] = &[("0.6.2", 1, &[])];
+type SmeryVydania = &'static [(&'static str, Kvalita)];
 
 /// Tabuľka vydaní (pre skúšky ju nahradí JSON v súbore z `KOMETA_PREKLAD_VYDANIA`).
 pub fn vydania() -> Vec<Vydanie> {

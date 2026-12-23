@@ -3023,7 +3023,7 @@ def preklad_karta(out: Path):
         tit2 = [x for x in prud(v3 / "Diel 2.mkv") if x[0] == "subtitle"] if (v3 / "Diel 2.mkv").is_file() else []
         skontroluj("karta: súbor s kapitolami dostane titulky do seba, kapitoly ostanú, .srt vedľa nie je",
                    [x[2] for x in tit2] == ["rus", "cze", "slo"] and [k[1] for k in doplnky(v3 / "Diel 2.mkv")[0]] == ["Prvá"]
-                   and not list(v3.glob("*.srt")), (tit2, sorted(x.name for x in v3.iterdir())))
+                   and not list(v3.glob("*.srt")) and not list(koren.rglob("*.preklad.json")), (tit2, sorted(x.name for x in v3.iterdir())))
         f3 = koren / "3 Preložené" / "Film.ru"
         skontroluj("karta: samotné titulky – preklad .srt vedľa originálu",
                    sorted(x.name for x in f3.iterdir()) == ["Film.cs.srt", "Film.ru.srt", "Film.sk.srt"]

@@ -90,7 +90,6 @@ fn z_komety(d: &Path, ciel: &str) -> PathBuf {
         nazov: jazyk.map(|j| format!("Stopa {j}")),
         povodny,
         predvolena: false,
-        prepis: vec![],
         znacka: znacka.map(str::to_string),
     };
     let k = |od, nazov: &str| Kapitola {

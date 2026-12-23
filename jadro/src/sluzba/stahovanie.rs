@@ -950,7 +950,6 @@ async fn cez_ytdlp(
                 .then(|| if f.pripona == "webm" { "Opus" } else { "AAC" }.to_string()),
             povodny: None,
             predvolena: false,
-            prepis: vec![],
             znacka: None,
         });
     }

@@ -134,8 +134,7 @@
       {#if s.dovod}<span class="male tlmene">Preskočí sa: {s.dovod}</span>{/if}
       {#each s.preklady as p (p.jazyk)}
         <span class="male tlmene">
-          <b>{kody([p.jazyk])}</b> {p.cim}{p.vedla ? ' (.srt vedľa videa)' : ''}{#if !s.dovod}
-            – <span class:zlepsi={p.ponuka === 'zlepsit'}>{p.dovod}</span>{#if p.ponuka !== s.stav}{' '}(ostane){/if}{/if}
+          <b>{kody([p.jazyk])}</b> {p.cim}{p.vedla ? ' (.srt vedľa videa)' : ''}{#if !s.dovod}{' '}– <span class:zlepsi={p.ponuka === 'zlepsit'}>{p.dovod}</span>{#if p.ponuka !== s.stav}{' '}(ostane){/if}{/if}
         </span>
       {/each}
       {#if s.ine.length && s.stav !== 'preskocit'}<span class="male tlmene">Bez zmeny ostanú: {s.ine.join(', ')}</span>{/if}

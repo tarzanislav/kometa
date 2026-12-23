@@ -60,7 +60,6 @@ pub fn vstup(s: &Stopa, predvolena: bool) -> Vstup {
         nazov: Some(titulky::nazov_stopy(&s.kod, s.povod, s.original)),
         povodny: s.original.then_some(true),
         predvolena,
-        prepis: vec![],
         znacka: s.znacka.clone(),
     }
 }

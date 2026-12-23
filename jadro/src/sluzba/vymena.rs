@@ -532,7 +532,7 @@ fn titulky_stop(
     let mut n = 0usize;
     while let Some(x) = c.dalsia()? {
         n += 1;
-        if n % 4096 == 0 && zrus.is_cancelled() {
+        if n.is_multiple_of(4096) && zrus.is_cancelled() {
             return Err(Chyba::Pauza);
         }
         let Some(t) = out.get_mut(&x.stopa) else {

@@ -469,10 +469,10 @@ pub fn listok_vedla(video: &Path) -> PathBuf {
 }
 
 /// Uloží lístok vedľa videa aj do radu (kópia v radu je hlavná – podľa nej sa rad obnoví). Pri
-/// výmene na mieste len do radu – do priečinkov človeka sa nič nepridáva.
+/// výmene na mieste a po skončení len do radu – do priečinkov človeka sa nič nepridáva.
 pub fn uloz_listok(l: &Listok) -> io::Result<()> {
     evidencia::zapis_json(&priecinok_radu().join(format!("{}.json", l.id)), l)?;
-    if l.vymena.is_none() && !l.video.is_empty() && l.priecinok().is_dir() {
+    if l.vymena.is_none() && !l.skoncila() && !l.video.is_empty() && l.priecinok().is_dir() {
         let _ = evidencia::zapis_json(&listok_vedla(&l.video()), l);
     }
     Ok(())
@@ -484,6 +484,40 @@ fn zmaz_listok(l: &Listok) {
     if l.vymena.is_none() {
         let _ = std::fs::remove_file(listok_vedla(&l.video()));
     }
+}
+
+/// Lístky, ktoré Kometa 2.8.0 zabudla v „3 Preložené“ (po preložení celého priečinka): zmaže len
+/// súbor „<video>.preklad.json“, ktorý je naozaj lístkom **skončenej** úlohy toho videa a v rade už
+/// nie je.
+fn uprac_zabudnute_listky(prelozene: &Path) {
+    fn prejdi(d: &Path, hlbka: usize) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let (p, typ) = (e.path(), e.file_type());
+            if typ.as_ref().is_ok_and(|t| t.is_dir()) {
+                if hlbka < 6 {
+                    prejdi(&p, hlbka + 1);
+                }
+                continue;
+            }
+            let meno = e.file_name().to_string_lossy().into_owned();
+            let Some(video) = meno.strip_suffix(&format!(".{PRIPONA_LISTKA}")) else {
+                continue;
+            };
+            let nas = std::fs::read(&p)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Listok>(&b).ok())
+                .is_some_and(|l| {
+                    l.skoncila()
+                        && !l.id.is_empty()
+                        && l.video().file_name().is_some_and(|n| n == video)
+                        && nacitaj_listok(&l.id).is_none()
+                });
+            if nas {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+    prejdi(prelozene, 0);
 }
 
 /// Lístky v rade (staršie prvé).
@@ -720,6 +754,10 @@ pub fn obnov(v: &Arc<Vnutro>) {
     for (k, s) in skupiny {
         skus_presunut_skupinu(v, Path::new(&k), &s);
     }
+    let prelozene = koren(v).join(PRELOZENE);
+    v.rt_spawn(async move {
+        let _ = tokio::task::spawn_blocking(move || uprac_zabudnute_listky(&prelozene)).await;
+    });
     // položka frontu čaká na preklad, ale lístok zmizol: chyba s dôvodom (ochrana ostane, kým
     // človek preklad nezruší)
     let rad = priecinok_radu();
@@ -987,6 +1025,22 @@ fn poradie(t: &StopaListka) -> (bool, usize) {
     )
 }
 
+/// Sú vo videu už všetky preklady tejto úlohy? Spoznajú sa podľa štítku stopy – má v sebe čas
+/// a odtlačok textu, takže iná úloha rovnaký nemá.
+fn uz_vlozene(l: &Listok) -> bool {
+    let nase: Vec<&str> = l
+        .titulky
+        .iter()
+        .filter(|t| t.vlozit && !t.znacka.is_empty())
+        .map(|t| t.znacka.as_str())
+        .collect();
+    !nase.is_empty()
+        && crate::media::otvor(&l.video()).is_ok_and(|c| {
+            nase.iter()
+                .all(|z| c.stopy().iter().any(|s| s.znacka.as_deref() == Some(*z)))
+        })
+}
+
 /// Len pre skúšky: kým existuje súbor z premennej `KOMETA_SKUSKA_PREKLAD_CAKA`, úloha čaká (skúšky
 /// tak vidia video v „2 Prekladá sa“ a ochranu pred mazaním).
 async fn pockaj_pre_skusku(zrus: &CancellationToken) -> Vysledok<()> {
@@ -1102,6 +1156,14 @@ async fn vykonaj(v: &Arc<Vnutro>, l: &mut Listok, zrus: &CancellationToken) -> V
     let ciel_priecinok = koren.join(PRELOZENE).join(&l.cast);
     // 2. video sa medzitým nesmie zmeniť (po vložení titulkov má lístok nový odtlačok)
     let teraz = odtlacok(&video);
+    if let Some((n, cas)) = teraz.filter(|t| *t != (l.velkost, l.zmenene_ms)) {
+        // Kometa sa zatvorila tesne po nahradení videa, ešte pred zápisom lístka: titulky už v ňom sú
+        if !l.len_titulky && !l.vlozene && uz_vlozene(l) {
+            l.vlozene = true;
+            (l.velkost, l.zmenene_ms) = (n, cas);
+            let _ = uloz_listok(l);
+        }
+    }
     let zmena = match teraz {
         None => Some("video v „2 Prekladá sa“ zmizlo".to_string()),
         Some((n, cas)) if n != l.velkost || cas != l.zmenene_ms => {
@@ -1936,6 +1998,44 @@ mod testy {
         let novy = presun(&d.join("x.mkv"), &d.join("ciel/x.mkv")).unwrap();
         assert_eq!(novy, d.join("ciel/x (2).mkv"));
         assert_eq!(std::fs::read(d.join("ciel/x.mkv")).unwrap(), b"povodny");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn zabudnute_listky_len_skoncenych_uloh() {
+        let d = docasny("zabudnute");
+        let k = d.join("Seriál");
+        std::fs::create_dir_all(&k).unwrap();
+        let listok = |video: &str, stav: &str| {
+            let l = Listok {
+                id: format!("skuska-{stav}-{}", std::process::id()),
+                video: format!("/x/2 Prekladá sa/Seriál/{video}"),
+                stav: stav.into(),
+                ..Default::default()
+            };
+            serde_json::to_vec(&l).unwrap()
+        };
+        std::fs::write(k.join("a.mkv.preklad.json"), listok("a.mkv", "hotovo")).unwrap();
+        std::fs::write(k.join("b.mkv.preklad.json"), listok("b.mkv", "bezi")).unwrap();
+        std::fs::write(k.join("c.mkv.preklad.json"), listok("ine.mkv", "hotovo")).unwrap();
+        std::fs::write(k.join("d.mkv.preklad.json"), b"{\"moje\": 1}").unwrap();
+        std::fs::write(k.join("poznamky.json"), b"{}").unwrap();
+        uprac_zabudnute_listky(&d);
+        let mut ostalo: Vec<String> = std::fs::read_dir(&k)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        ostalo.sort();
+        assert_eq!(
+            ostalo,
+            [
+                "b.mkv.preklad.json",
+                "c.mkv.preklad.json",
+                "d.mkv.preklad.json",
+                "poznamky.json"
+            ]
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
