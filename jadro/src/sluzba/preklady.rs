@@ -34,7 +34,7 @@ use super::Vnutro;
 use crate::chyba::{Chyba, Vysledok};
 use crate::jazyk::zaklad;
 use crate::media::srt::Titulok;
-use crate::media::{Doplnky, Kapitola, Obal};
+use crate::media::Doplnky;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -345,30 +345,6 @@ impl DoplnkyListka {
             kapitoly: d.kapitoly.iter().map(|k| (k.od, k.nazov.clone())).collect(),
             obal: obal.to_string(),
             trvanie: d.trvanie,
-        }
-    }
-
-    fn na_doplnky(&self, priecinok: &Path) -> Doplnky {
-        Doplnky {
-            titul: self.titul.clone(),
-            povodny_titul: self.povodny_titul.clone(),
-            autor: self.autor.clone(),
-            datum: self.datum.clone(),
-            zdroj: self.zdroj.clone(),
-            popis: self.popis.clone(),
-            kapitoly: self
-                .kapitoly
-                .iter()
-                .map(|(od, nazov)| Kapitola {
-                    od: *od,
-                    nazov: nazov.clone(),
-                })
-                .collect(),
-            obal: (!self.obal.is_empty())
-                .then(|| std::fs::read(priecinok.join(&self.obal)).ok())
-                .flatten()
-                .and_then(Obal::z_dat),
-            trvanie: self.trvanie,
         }
     }
 }
@@ -1055,27 +1031,10 @@ async fn vykonaj(v: &Arc<Vnutro>, l: &mut Listok, zrus: &CancellationToken) -> V
             })
             .collect();
         let povodne = vloz::stopy_suboru(&video).await?;
-        // súbor odinakiaľ: kapitoly, obrázok a údaje Kometa nepozná – prebalenie by ich zahodilo
-        let straty = match &l.doplnky {
-            Some(_) => None,
-            None => {
-                let c = video.clone();
-                tokio::task::spawn_blocking(move || vloz::straty_pri_prebaleni(&c))
-                    .await
-                    .unwrap_or(None)
-            }
-        };
-        let doplnky = match &l.doplnky {
-            Some(d) => d.na_doplnky(&priecinok),
-            None => Doplnky::s_titulom(&l.nazov),
-        };
-        if let Some(d) = straty {
-            vedla = Some(d);
-        } else {
-            match vloz::vloz(&video, &povodne, &stopy, l.orig.as_deref(), &doplnky, false).await? {
-                Vlozenie::DoSuboru => vlozene = true,
-                Vlozenie::Vedla(d) => vedla = Some(d),
-            }
+        // kapitoly, obrázok a údaje ostanú zo súboru; čo sa preniesť nedá, ostane .srt vedľa
+        match vloz::vloz(&video, &povodne, &stopy, l.orig.as_deref(), false).await? {
+            Vlozenie::DoSuboru => vlozene = true,
+            Vlozenie::Vedla(d) => vedla = Some(d),
         }
     }
     if vlozene && !l.vlozene {
@@ -1805,35 +1764,22 @@ pub async fn preloz_subor(
                 znacka: None,
             });
         }
-        let s3 = subor.to_path_buf();
-        let straty = tokio::task::spawn_blocking(move || vloz::straty_pri_prebaleni(&s3))
-            .await
-            .unwrap_or(None);
-        if let Some(d) = straty {
-            let out = vloz::uloz_vedla(subor, &stopy, vloz::Existujuce::Vedla).await;
-            return Ok((out, Some(d)));
-        }
+        // preklad je hotový – keď sa do videa nedostane, uloží sa vedľa (nič sa neprepíše)
         let povodne = vloz::stopy_suboru(subor).await?;
-        match vloz::vloz(
-            subor,
-            &povodne,
-            &stopy,
-            Some(&z),
-            &Doplnky::s_titulom(&kmen),
-            false,
-        )
-        .await?
-        {
-            Vlozenie::DoSuboru => Ok((vec![subor.to_path_buf()], None)),
-            Vlozenie::Vedla(d) => {
-                let out = stopy
-                    .iter()
-                    .map(|s| dir.join(format!("{kmen}.{}.srt", zaklad(&s.kod))))
-                    .filter(|c| c.is_file())
-                    .collect();
-                Ok((out, Some(d)))
-            }
+        let dovod = vloz::skus_vlozit(subor, &povodne, &stopy, Some(&z))
+            .await
+            .unwrap_or_else(|e| Some(e.to_string()));
+        if dovod.is_none() {
+            return Ok((vec![subor.to_path_buf()], None));
         }
+        let out = vloz::uloz_vedla(subor, &stopy, vloz::Existujuce::Vedla).await;
+        if out.len() < stopy.len() {
+            return Err(Chyba::Ine(format!(
+                "preklad sa nepodarilo uložiť ani vedľa videa ({})",
+                dovod.unwrap_or_default()
+            )));
+        }
+        Ok((out, dovod))
     }
     .await;
     let _ = tokio::fs::remove_dir_all(&tmp).await;
