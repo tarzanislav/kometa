@@ -2231,8 +2231,9 @@ async fn konvertuj(v: &Arc<Vnutro>, u: &Uloha, t: &CancellationToken) -> Result<
     if upravene.iter().any(|p| p.znizeny) {
         text.push_str(" – cieľ mierne znížený, aby sa zvuk neskreslil");
     }
-    // originál v priečinku prekladov („1 Na preklad“, „2 Prekladá sa“) sa do Koša nedáva
-    let chraneny = super::preklady::chraneny_subor(&super::preklady::koren(v), &u.zdroj);
+    // originál v priečinku prekladov („1 Na preklad“, „2 Prekladá sa“) alebo súbor, ktorý čaká na
+    // výmenu prekladu, sa do Koša nedáva
+    let chraneny = super::preklady::chraneny(v, &u.zdroj);
     if u.volby.do_kosa && chraneny {
         text.push_str(", originál ostal (čaká na preklad titulkov)");
     } else if u.volby.do_kosa {

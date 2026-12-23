@@ -34,6 +34,7 @@ pub mod stahovanie;
 pub mod strazca;
 pub mod titulky;
 pub mod ucty;
+pub mod vymena;
 pub mod ytdlp;
 pub mod zdroje;
 pub mod znacky;
@@ -167,6 +168,11 @@ pub const METODY: &[&str] = &[
     "preklady_vybrat",
     "preklady_nacitaj",
     "preklady_pridat",
+    "preklady_starsie",
+    "preklady_ukazka",
+    "preklady_ukazka_zavriet",
+    "preklady_vymenit",
+    "preklady_vratit",
 ];
 
 /// Graf rýchlosti: jeden bod za sekundu, posledných 90 s.
@@ -1383,8 +1389,10 @@ impl Sluzba {
             // nájdenie titulkov, zaradenie do radu
             "preklady_vybrat" => {
                 let priecinky = arg::<bool>(a, 0)?;
+                // staršie preklady sa hľadajú od „3 Preložené“, nové súbory od „1 Na preklad“
+                let kde = if arg::<bool>(a, 1).unwrap_or(false) { 2 } else { 0 };
                 let start = preklady::priprav(&preklady::koren(v))
-                    .map(|p| p[0].to_string_lossy().into_owned())
+                    .map(|p| p[kde].to_string_lossy().into_owned())
                     .unwrap_or_else(|_| v.priecinok_vystupu());
                 json!(self.blokujuco(move |v| v.prostredie.vyber_na_preklad(priecinky, &start)).await)
             }
@@ -1395,6 +1403,21 @@ impl Sluzba {
             "preklady_pridat" => {
                 preklady::pridaj(v, arg::<Vec<preklady::NaPreklad>>(a, 0)?, arg::<Vec<String>>(a, 1)?).await?
             }
+            // staršie preklady: čím sú preložené a čo sa dá zlepšiť, ukážka, výmena, vrátenie
+            "preklady_starsie" => {
+                let cesty: Vec<PathBuf> = arg::<Vec<String>>(a, 0)?.into_iter().map(PathBuf::from).collect();
+                vymena::najdi(v, cesty).await
+            }
+            "preklady_ukazka" => {
+                vymena::ukazka(v, arg::<vymena::NaVymenu>(a, 0)?);
+                Value::Null
+            }
+            "preklady_ukazka_zavriet" => {
+                vymena::zavri_ukazku(v);
+                Value::Null
+            }
+            "preklady_vymenit" => vymena::vymen(v, arg::<Vec<vymena::NaVymenu>>(a, 0)?).await?,
+            "preklady_vratit" => vymena::vrat(v, &arg::<String>(a, 0)?, &arg::<String>(a, 1)?)?,
             "preklady_priecinok_otvorit" => {
                 let koren = preklady::koren(v);
                 let p = preklady::priprav(&koren).map_err(|e| chyba(format!("Priečinok prekladov sa nedá vytvoriť: {e}")))?;

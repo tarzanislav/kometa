@@ -39,6 +39,12 @@ pub fn odtlacok_textu(t: &[Titulok]) -> String {
     hex(&h.finalize()[..16])
 }
 
+/// Odtlačok titulkov, aký budú mať po uložení ako .srt a vložení do videa (čítač .srt vynechá
+/// značky a zopakované riadky).
+pub fn odtlacok_ulozenych(t: &[Titulok]) -> String {
+    odtlacok_textu(&crate::media::srt::z_vtt(&crate::media::srt::na_srt(t)))
+}
+
 /// Zapíše JSON cez dočasný súbor (nikdy nevznikne polovičný).
 pub fn zapis_json<T: Serialize>(cesta: &Path, x: &T) -> io::Result<()> {
     if let Some(d) = cesta.parent() {

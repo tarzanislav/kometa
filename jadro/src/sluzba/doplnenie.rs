@@ -12,9 +12,9 @@
 
 use super::fronta::Stav;
 use super::jazyky::stopy;
-use super::spracovanie::titulky::{evidencia, iris};
 use super::spracovanie::titulky::vloz::{self, Vlozenie};
 use super::spracovanie::titulky::ziskaj::{self, Ciele, Ziadost};
+use super::spracovanie::titulky::{evidencia, iris};
 use super::spracovanie::ulohy::Rad;
 use super::titulky;
 use super::{ytdlp, Vnutro};
@@ -54,7 +54,10 @@ pub fn doplnit(v: &Arc<Vnutro>, ids: &[String]) -> usize {
     let mut f = v.fronta.lock().unwrap();
     let vhodne: Vec<String> = ids
         .iter()
-        .filter(|id| f.najdi(id).is_some_and(vhodna))
+        .filter(|id| {
+            f.najdi(id)
+                .is_some_and(|p| vhodna(p) && !super::vymena::vo_vymene(v, Path::new(&p.subor)))
+        })
         .cloned()
         .collect();
     for id in &vhodne {
@@ -70,6 +73,14 @@ pub fn doplnit(v: &Arc<Vnutro>, ids: &[String]) -> usize {
         }
     }
     vhodne.len()
+}
+
+/// Dopĺňajú sa práve (alebo čakajú na doplnenie) titulky do súboru `cesta`?
+pub fn pracuje(v: &Vnutro, cesta: &Path) -> bool {
+    let f = v.fronta.lock().unwrap();
+    f.polozky
+        .iter()
+        .any(|p| RAD.obsahuje(&p.id) && super::preklady::rovnaka_cesta(Path::new(&p.subor), cesta))
 }
 
 /// Jedna úloha radu: doplní titulky položke a zapíše výsledok k nej aj do záznamu.

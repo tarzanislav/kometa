@@ -83,14 +83,7 @@ pub fn teraz() -> String {
 
 impl Stitok {
     /// Štítok nového prekladu. `povod` = záznam z prekladača (pri preklade YouTube `Null`).
-    pub fn novy(
-        druh: &str,
-        z: &str,
-        do_: &str,
-        sposob: &str,
-        povod: Value,
-        t: &[Titulok],
-    ) -> Self {
+    pub fn novy(druh: &str, z: &str, do_: &str, sposob: &str, povod: Value, t: &[Titulok]) -> Self {
         Stitok {
             format: FORMAT,
             druh: druh.into(),
@@ -100,7 +93,7 @@ impl Stitok {
             z: crate::jazyk::zaklad(z),
             do_: crate::jazyk::zaklad(do_),
             vymena: String::new(),
-            text: super::evidencia::odtlacok_textu(t),
+            text: super::evidencia::odtlacok_ulozenych(t),
             original: String::new(),
             povod,
             ostatne: Map::new(),
@@ -108,13 +101,26 @@ impl Stitok {
     }
 
     /// Štítok pre stopu IRIS z Komety 2.8.0 (vtedy sa ešte nezapisoval): vydanie sa vie, režim nie.
-    fn bez_stitku(z: &str, do_: &str) -> Self {
+    pub fn bez_stitku(z: &str, do_: &str) -> Self {
         Stitok {
             druh: IRIS.into(),
             z: z.into(),
             do_: do_.into(),
             povod: json!({ "jadro": VYDANIE_BEZ_STITKU }),
             ..Default::default()
+        }
+    }
+
+    /// Pôvod titulkov pre názov stopy.
+    pub fn povod_stopy(&self) -> Povod {
+        if self.druh == YOUTUBE {
+            Povod::PrekladZdroja
+        } else {
+            Povod::PrekladIris {
+                z: crate::jazyk::podla_kodu(&self.z)
+                    .map(|j| j.kod)
+                    .unwrap_or("und"),
+            }
         }
     }
 

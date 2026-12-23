@@ -1361,6 +1361,7 @@ async fn zaloz_listok(
         skupina: String::new(),
         len_titulky: false,
         vlozene: false,
+        vymena: None,
         stav: "caka".into(),
         dovod: String::new(),
         vytvorene: super::fronta::teraz(),

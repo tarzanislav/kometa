@@ -110,22 +110,14 @@ pub fn useky(original: &[Titulok], stary: &[Titulok], novy: &[Titulok]) -> Vec<U
             || (automaticke && pauza >= v.pauza_ms.max(600))
             || (autor && (nova_rec(ta) || nova_rec(tb) || veta_konci(a, b)));
         let cas = tb.od;
-        if koniec
-            && !prechadza(original, cas)
-            && !prechadza(stary, cas)
-            && !prechadza(novy, cas)
-        {
+        if koniec && !prechadza(original, cas) && !prechadza(stary, cas) && !prechadza(novy, cas) {
             rezy.push(cas);
         }
     }
     let po = |t: &[Titulok], cas: i64| t.partition_point(|x| x.od < cas - TOLERANCIA_MS);
     let mut out = vec![];
     let mut od = (0, 0, 0);
-    for cas in rezy
-        .into_iter()
-        .map(Some)
-        .chain(std::iter::once(None))
-    {
+    for cas in rezy.into_iter().map(Some).chain(std::iter::once(None)) {
         let do_ = match cas {
             Some(c) => (po(original, c), po(stary, c), po(novy, c)),
             None => (original.len(), stary.len(), novy.len()),
@@ -154,6 +146,16 @@ pub fn text(t: &[Titulok]) -> String {
         .flat_map(|x| x.text.split_whitespace())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Rovnaké titulky: text aj riadky presne, časy na 60 ms.
+fn rovnake(a: &[Titulok], b: &[Titulok]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.text.trim() == b.text.trim()
+                && (a.od - b.od).abs() <= TOLERANCIA_MS
+                && (a.do_ - b.do_).abs() <= TOLERANCIA_MS
+        })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -341,7 +343,9 @@ fn velke_slovom(s: &str, do_: &str) -> bool {
         || s.ends_with("sto")
             && zacina(
                 s,
-                &["dve", "tri", "štyri", "päť", "šesť", "sedem", "osem", "deväť"],
+                &[
+                    "dve", "tri", "štyri", "päť", "šesť", "sedem", "osem", "deväť",
+                ],
             )
 }
 
@@ -403,19 +407,77 @@ fn chybajuce_cislo(original: &str, preklad: &str, do_: &str) -> Option<String> {
 
 /// Slová, ktoré v ruštine jasne popierajú.
 const ZAPORY_RU: [&str; 21] = [
-    "не", "нет", "нету", "ни", "никогда", "нельзя", "невозможно", "никто", "никого", "никому",
-    "ничего", "ничто", "нигде", "никуда", "никак", "никакой", "никакая", "никакое", "никакие",
-    "никаких", "никакого",
+    "не",
+    "нет",
+    "нету",
+    "ни",
+    "никогда",
+    "нельзя",
+    "невозможно",
+    "никто",
+    "никого",
+    "никому",
+    "ничего",
+    "ничто",
+    "нигде",
+    "никуда",
+    "никак",
+    "никакой",
+    "никакая",
+    "никакое",
+    "никакие",
+    "никаких",
+    "никакого",
 ];
 
 /// Slovné spojenia, pri ktorých preklad zápor mať nemusí („не только“, „чуть не“, „не забудь“…).
 const BEZ_ZAPORU_RU: [&str; 47] = [
-    "не только", "не раз", "не один", "не одна", "не одно", "не просто", "чуть не", "чуть ли",
-    "едва не", "пока не", "не менее", "не более", "не меньше", "не больше", "не позднее",
-    "не позже", "не раньше", "не успе", "не хуже", "не что ин", "не кто ин", "ли", "почему бы",
-    "не бы", "не был бы", "не забу", "не забы", "не волну", "не беспоко", "не пережив", "не молч",
-    "не спеш", "не отста", "да нет", "нет нет", "разве", "не против", "не мешало", "не помеш",
-    "не зря", "не дай", "не за что", "ничего страш", "ничего себе", "ничего так", "так не",
+    "не только",
+    "не раз",
+    "не один",
+    "не одна",
+    "не одно",
+    "не просто",
+    "чуть не",
+    "чуть ли",
+    "едва не",
+    "пока не",
+    "не менее",
+    "не более",
+    "не меньше",
+    "не больше",
+    "не позднее",
+    "не позже",
+    "не раньше",
+    "не успе",
+    "не хуже",
+    "не что ин",
+    "не кто ин",
+    "ли",
+    "почему бы",
+    "не бы",
+    "не был бы",
+    "не забу",
+    "не забы",
+    "не волну",
+    "не беспоко",
+    "не пережив",
+    "не молч",
+    "не спеш",
+    "не отста",
+    "да нет",
+    "нет нет",
+    "разве",
+    "не против",
+    "не мешало",
+    "не помеш",
+    "не зря",
+    "не дай",
+    "не за что",
+    "ничего страш",
+    "ничего себе",
+    "ничего так",
+    "так не",
     "как бы ни",
 ];
 
@@ -429,7 +491,10 @@ fn strateny_zapor(original: &str, preklad: &str, do_: &str) -> bool {
         return false;
     }
     let veta = format!(" {}", o.join(" "));
-    if BEZ_ZAPORU_RU.iter().any(|x| veta.contains(&format!(" {x}"))) {
+    if BEZ_ZAPORU_RU
+        .iter()
+        .any(|x| veta.contains(&format!(" {x}")))
+    {
         return false;
     }
     let p = slova(preklad);
@@ -455,7 +520,10 @@ fn zapor_cs_sk(s: &str) -> bool {
     }
     // „nejlepší“ zápor nie je, „nejsem“, „nejde“ áno
     if s.starts_with("nej") {
-        return zacina(s, &["nejs", "nejd", "nejed", "nejez", "nejí", "nejis", "nejev"]);
+        return zacina(
+            s,
+            &["nejs", "nejd", "nejed", "nejez", "nejí", "nejis", "nejev"],
+        );
     }
     zacina(
         s,
@@ -547,6 +615,9 @@ pub struct Suhrn {
     pub ponechane: usize,
     /// nový preklad s možnou chybou (starý ju mal tiež alebo sa nedal použiť)
     pub upozornenia: usize,
+    /// rovnaký text, len inak rozdelený do titulkov a riadkov
+    #[serde(default)]
+    pub delenie: usize,
 }
 
 impl Suhrn {
@@ -556,6 +627,12 @@ impl Suhrn {
         self.rovnake += s.rovnake;
         self.ponechane += s.ponechane;
         self.upozornenia += s.upozornenia;
+        self.delenie += s.delenie;
+    }
+
+    /// Je v titulkoch niečo inak než v starom preklade?
+    pub fn zmena(&self) -> bool {
+        self.zmenene > 0 || self.delenie > 0
     }
 
     /// Nový preklad je celkovo pokazený – veľká časť úsekov by musela ostať po starom.
@@ -563,7 +640,7 @@ impl Suhrn {
         self.useky >= 10 && self.ponechane * 3 > self.useky
     }
 
-    /// „zmenené 120 z 310 miest, na 3 ostal starší text, 2 treba skontrolovať“
+    /// „zmenené 120 z 310 miest, na 3 ostal starší text, možná chyba na 2“
     pub fn popis(&self) -> String {
         let mut o = format!(
             "zmenené {} z {} {}",
@@ -571,6 +648,12 @@ impl Suhrn {
             self.useky,
             if self.useky == 1 { "miesta" } else { "miest" }
         );
+        if self.delenie > 0 {
+            o.push_str(&format!(
+                ", na {} je len iné rozdelenie do titulkov",
+                self.delenie
+            ));
+        }
         if self.ponechane > 0 {
             o.push_str(&format!(", na {} ostal starší text", self.ponechane));
         }
@@ -641,7 +724,10 @@ pub fn porovnaj(
         };
         out.suhrn.useky += 1;
         match vyber {
-            Vyber::Rovnaky => out.suhrn.rovnake += 1,
+            Vyber::Rovnaky => {
+                out.suhrn.rovnake += 1;
+                out.suhrn.delenie += usize::from(!rovnake(ts, tn));
+            }
             Vyber::Novy => out.suhrn.zmenene += 1,
             Vyber::Stary => out.suhrn.ponechane += 1,
         }
@@ -771,7 +857,9 @@ mod testy {
         let u = useky(&o, &stary(), &stary());
         let r: Vec<_> = u.iter().map(|u| u.original.clone()).collect();
         assert_eq!(r, [0..1, 1..3, 3..4, 4..5]);
-        assert!(u.iter().all(|u| u.stary == u.original && u.novy == u.original));
+        assert!(u
+            .iter()
+            .all(|u| u.stary == u.original && u.novy == u.original));
         // nový preklad spojil dva krátke titulky – cez ich hranicu sa nereže
         let spojene = t(&[
             (0, 1000, "Ahoj, priatelia!"),
@@ -841,7 +929,7 @@ mod testy {
                 zmenene: 1,
                 rovnake: 1,
                 ponechane: 2,
-                upozornenia: 0
+                ..Default::default()
             }
         );
         assert_eq!(p.useky[1].chyby, [Chyba::Cislo("15".into())]);
@@ -851,6 +939,19 @@ mod testy {
             p.suhrn.popis(),
             "zmenené 1 z 4 miest, na 2 ostal starší text"
         );
+    }
+
+    #[test]
+    fn rovnaky_text_inak_rozdeleny_je_zmena() {
+        let mut novy = stary();
+        novy[1].text = "Dnes pôjdeme".into();
+        novy[2].text = "do mesta na 15 dní.".into();
+        let p = porovnaj(&original(), &stary(), &novy, "ru", "sk", true);
+        assert_eq!((p.suhrn.rovnake, p.suhrn.delenie), (4, 1));
+        assert!(p.suhrn.zmena());
+        assert_eq!(p.titulky, novy, "platí nové delenie");
+        let p = porovnaj(&original(), &stary(), &stary(), "ru", "sk", true);
+        assert!(!p.suhrn.zmena());
     }
 
     #[test]
@@ -873,7 +974,9 @@ mod testy {
         // z prekladov, žiadny úsek nie je zmesou a nič sa nestratí
         let mut stav = 12345u64;
         let mut nahoda = move |n: usize| {
-            stav = stav.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            stav = stav
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (stav >> 33) as usize % n
         };
         for _ in 0..300 {
@@ -954,9 +1057,8 @@ mod testy {
 
     #[test]
     fn cisla_bez_falosneho_poplachu() {
-        let ok = |o: &str, p: &str, j: &str| {
-            assert_eq!(chybajuce_cislo(o, p, j), None, "{o} → {p}")
-        };
+        let ok =
+            |o: &str, p: &str, j: &str| assert_eq!(chybajuce_cislo(o, p, j), None, "{o} → {p}");
         ok("У меня 5 минут", "Mám päť minút", "sk");
         ok("У меня 5 минут", "Mám 5 minút", "sk");
         ok("В 2 раза больше", "Dvakrát viac", "sk");
@@ -1027,7 +1129,10 @@ mod testy {
             [Chyba::Opakovanie]
         );
         assert_eq!(
-            k("Мы идем домой вместе.", "ideme domov ideme domov ideme domov"),
+            k(
+                "Мы идем домой вместе.",
+                "ideme domov ideme domov ideme domov"
+            ),
             [Chyba::Opakovanie]
         );
         assert!(
@@ -1084,7 +1189,9 @@ mod testy {
             .collect();
         let u = na_ukazku(&o, &o, 4);
         assert_eq!(u.len(), 4);
-        assert!(u.iter().all(|u| u.original.len() == 3 && u.stary == u.original));
+        assert!(u
+            .iter()
+            .all(|u| u.original.len() == 3 && u.stary == u.original));
         assert!(na_ukazku(&[], &[], 4).is_empty());
     }
 }
