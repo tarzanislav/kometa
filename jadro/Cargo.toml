@@ -40,9 +40,10 @@ cd-da-reader = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(windows)'.dependencies]
-# napaľovanie cez IMAPI2 (súčasť Windows)
+# napaľovanie cez IMAPI2 (súčasť Windows), voľné miesto na disku
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_Storage_Imapi",
     "Win32_System_Com",
     "Win32_System_Ole",
@@ -54,7 +55,7 @@ windows = { version = "0.62", features = [
 windows-core = "0.62"
 
 [target.'cfg(unix)'.dependencies]
-# miestny čas (rozvrh šetrenia linky deň / noc)
+# miestny čas (rozvrh šetrenia linky deň / noc), voľné miesto na disku
 libc = "0.2"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
