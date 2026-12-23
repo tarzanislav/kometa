@@ -136,9 +136,11 @@ pub fn chraneny(v: &Vnutro, cesta: &Path) -> bool {
     chraneny_subor(&koren(v), cesta) || vymena::vo_vymene(v, cesta)
 }
 
-/// Rovnaký súbor (bez ohľadu na zápis cesty)?
+/// Rovnaký súbor (bez ohľadu na zápis cesty)? Najprv podľa mena – pri tisícoch súborov by sa
+/// inak na disk siahalo zbytočne.
 pub fn rovnaka_cesta(a: &Path, b: &Path) -> bool {
-    a == b || na_porovnanie(a) == na_porovnanie(b)
+    let meno = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    a == b || meno(a) == meno(b) && na_porovnanie(a) == na_porovnanie(b)
 }
 
 /// Voľné meno priečinka: „Názov“, inak „Názov (2)“…

@@ -155,6 +155,8 @@ fn posud_stopy(
     let i = povodne
         .iter()
         .position(|(j, _, o)| *o && vhodny(j))
+        // označený originál v jazyku, z ktorého sa neprekladá – dôvod to povie
+        .or_else(|| povodne.iter().position(|(_, _, o)| *o && z.is_empty()))
         .or_else(|| {
             let v: Vec<usize> = (0..povodne.len())
                 .filter(|&i| {
@@ -880,7 +882,7 @@ fn novy_listok(v: &Vnutro, subor: &Path, z: &str, vymena: VymenaListka) -> Vysle
         .unwrap()
         .polozky
         .iter()
-        .find(|p| !p.subor.is_empty() && !p.chranena() && Path::new(&p.subor) == subor)
+        .find(|p| !p.subor.is_empty() && !p.chranena() && rovnaka_cesta(Path::new(&p.subor), subor))
         .map(|p| p.id.clone())
         .unwrap_or_default();
     Ok(Listok {
@@ -1069,7 +1071,12 @@ pub fn uprac_zvysky() {
         let v_rade = preklady::priecinok_radu()
             .join(format!("{id}.json"))
             .is_file();
-        if !v_rade && evidencia::nacitaj_odlozene(&id).is_none_or(|o| o.velkost == 0) {
+        // záznam, ktorý sa nedá prečítať, ostane (môže byť z novšej Komety)
+        let nedokonceny = match evidencia::nacitaj_odlozene(&id) {
+            Some(o) => o.velkost == 0,
+            None => !e.path().join("zaznam.json").exists(),
+        };
+        if !v_rade && nedokonceny {
             evidencia::zmaz_odlozene(&id);
         }
     }
@@ -1646,6 +1653,17 @@ mod testy {
         );
         assert_eq!(r.original, None);
         assert!(dovod_preskocenia(&r).starts_with("chýbajú titulky originálu"));
+        // anglický originál: z angličtiny Kometa neprekladá
+        let r = posud_stopy(
+            d,
+            vec![
+                k("cs", 1, Povod::PrekladZdroja, false),
+                k("en", 2, Povod::Autor, true),
+            ],
+            &ru,
+        );
+        assert_eq!(r.original, Some(("en".into(), Zdroj::Stopa(2))));
+        assert_eq!(dovod_preskocenia(&r), "z jazyka EN do CS Kometa neprekladá");
         // len titulky autora: nie je čo vymeniť
         let r = posud_stopy(d, vec![bez_nazvu("cs", 1), bez_nazvu("ru", 2)], &ru);
         assert!(dovod_preskocenia(&r).starts_with("nemá strojový preklad"));
