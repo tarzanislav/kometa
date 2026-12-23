@@ -2850,6 +2850,20 @@ def preklad_titulkov(out: Path):
                    kap == [(0.0, "Začiatok"), (1.5, "Koniec")] and tagy.get("artist") == "Kanál" and obal, (kap, tagy))
         skontroluj("preklad: v zázname priebeh a súhrn",
                    any("Preklad titulkov IRIS: Preložené titulky pri 1 videách" in z for z in s["zaznam"]), s["zaznam"][-6:])
+        # výmena prekladu na mieste: položka je dovtedy chránená, video sa nepresúva
+        caka.write_text("1", encoding="utf-8")
+        r = o.data("preklady_vymenit", [{"cesta": str(hotove[0]), "jazyky": ["cs", "sk"]}])
+        o.cakaj(lambda s: (polozka(s, u1).get("preklad") or {}).get("stav") == "bezi", 60)
+        px = polozka(o.data("stav"), u1)["preklad"]
+        v1, r2, r3 = o.data("vycistit_hotove"), o.data("subory_na_zmazanie", None), o.data("zmazat_subory", [p1["id"]])
+        skontroluj("výmena: položku ani video, ktoré čaká na výmenu, nič nezmaže",
+                   r["pridane"] == 1 and px["chraneny"] and px["vymena"] and v1["chranene"] == 1 and r2["pocet"] == 0
+                   and r3["zmazane"] == 0 and polozka(o.data("stav"), u1) is not None and hotove[0].is_file(), (r, px, v1, r2, r3))
+        caka.unlink()
+        s = o.cakaj(lambda s: (polozka(s, u1).get("preklad") or {}).get("stav") in ("hotovo", "chyba", "zastavene"), 120)
+        skontroluj("výmena: rýchly preklad z YouTube videa nahradený presným, stav pri položke",
+                   polozka(s, u1)["preklad"]["stav"] == "hotovo" and "vymenený" in polozka(s, u1)["preklad"]["dovod"]
+                   and [x for x in prud(hotove[0]) if x[0] == "subtitle"] == iris_stopy, polozka(s, u1))
         r = o.data("vycistit_hotove")
         skontroluj("po preklade: Vyčistiť hotové položku odstráni (súbor ostane)",
                    polozka(o.data("stav"), u1) is None and hotove[0].is_file(), r)
@@ -2891,6 +2905,7 @@ def preklad_titulkov(out: Path):
         o.cakaj(lambda s: ((polozka(s, u4) or {}).get("preklad") or {}).get("stav") == "bezi", 120)
     finally:
         o.zatvor()
+    listok4 = json.loads(next(iter(rad.glob("*.json"))).read_text(encoding="utf-8"))
     skontroluj("reštart: lístok úlohy ostal v rade aj pri videe", len(list(rad.glob("*.json"))) == 1
                and len(list(v2.glob("03_*.mkv.preklad.json"))) == 1, list(rad.glob("*")))
     caka.unlink()
@@ -2903,6 +2918,22 @@ def preklad_titulkov(out: Path):
         skontroluj("reštart: preklad sa po spustení dokončil (video v „3 Preložené“)",
                    p4["preklad"]["stav"] == "hotovo" and len(hotove) == 1 and tit == iris_stopy
                    and not list(rad.glob("*.json")), (p4, hotove, tit))
+    finally:
+        o.zatvor()
+    # Kometa sa zatvorila presne medzi nahradením videa a zápisom lístka: titulky už vo videu sú
+    znacky = znacky_prekladu(hotove[0])
+    v2.mkdir(parents=True, exist_ok=True)
+    shutil.move(hotove[0], listok4["video"])
+    listok4.update(stav="prelozene", polozka="", velkost=1, titulky=[
+        {"kod": k, "subor": f"nie.{k}.srt", "povod": "iris", "z": "ru", "znacka": z} for k, z in zip(("cs", "sk"), znacky)])
+    (rad / f"{listok4['id']}.json").write_text(json.dumps(listok4), encoding="utf-8")
+    o = Okno(cfg, **env)
+    try:
+        s = o.cakaj(lambda s: s["preklady"]["ulohy"] and s["preklady"]["ulohy"][0]["stav"] not in ("caka", "bezi"), 60)
+        skontroluj("vypnutie po nahradení videa: titulky sa spoznajú podľa štítku a úloha sa dokončí",
+                   len(znacky) == 2 and s["preklady"]["ulohy"][0]["stav"] == "hotovo" and hotove[0].is_file()
+                   and [x for x in prud(hotove[0]) if x[0] == "subtitle"] == iris_stopy and not list(rad.glob("*.json")),
+                   (znacky, s["preklady"], list(v3.iterdir())))
         # karta Jazykové stopy: preloží hneď, výsledok rovno v „3 Preložené/<názov videa>“
         o.data("jazyky_nacitat", u1)
         o.data("jazyky_stiahnut", dict(volby, poradie=[]))
@@ -3055,6 +3086,11 @@ def titulky_textom(p: Path, i: int) -> str:
     return " | ".join(" ".join(b.split("\n")[2:]).strip() for b in r.stdout.replace("\r", "").strip().split("\n\n"))
 
 
+def znacky_prekladu(p: Path) -> list:
+    """Štítky prekladov (JSON) pri stopách titulkov MKV v poradí stôp."""
+    return [x["tags"]["KOMETA_PREKLAD"] for x in sonda(p).get("streams", []) if "KOMETA_PREKLAD" in x.get("tags", {})]
+
+
 def starsie_preklady(out: Path):
     """2.8.1: staršie preklady – čím sú videá preložené, čo sa dá zlepšiť, ukážka, výmena na mieste po súhlase
     (titulky autora, originál, kapitoly a obrázok ostanú; pri zjavnej chybe ostane starý text), vrátenie,
@@ -3118,6 +3154,7 @@ def starsie_preklady(out: Path):
     video(kanal / "04_Bez originálu.mkv", [(cs, "cze", iris), (sk, "cze", "Čeština – automaticky rozpoznané")])
     rychle = kanal / "05_Rýchle.mkv"
     video(rychle, [(ru, "rus", "Ruština – originál")])
+    rychle_srt = kanal / "05_Rýchle.cs.srt"
     rychle4 = kanal / "06_Rýchle.mp4"
     video(rychle4, [(ru, "rus", "")])
     pary = d / "modely"
@@ -3132,6 +3169,8 @@ def starsie_preklady(out: Path):
                            capture_output=True, text=True, timeout=120, env=prostredie)
         if r.returncode:
             skontroluj(f"staršie preklady: príprava {f.name}", False, (r.stdout, r.stderr))
+    # „Titulky aj ako .srt“: rovnaký text ako stopa vo videu
+    subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-i", str(rychle), "-map", "0:s:1", str(rychle_srt)], check=True)
     caka = D / "i6-caka"
     env = dict(KOMETA_PREKLAD_KATALOG=katalog, KOMETA_SKUSKA_PREKLAD_CAKA=str(caka))
     predosle = cfg / "preklad" / "predosle"
@@ -3192,7 +3231,7 @@ def starsie_preklady(out: Path):
                    and titulky_textom(stare_mkv, 1).startswith("Titulky od autora. | Tie sa")
                    and titulky_textom(stare_mkv, 2).startswith("Привет, друзья. | Нас 15")
                    and [k[1] for k in kapit] == ["Prvá", "Druhá"] and obal and md5_obrazu(stare_mkv) == obraz
-                   and sorted(x.name for x in kanal.iterdir()) == sorted([*n, "Film.cs.srt", "Film.sk.srt"]),
+                   and sorted(x.name for x in kanal.iterdir()) == sorted([*n, "Film.cs.srt", "Film.sk.srt", rychle_srt.name]),
                    (tit, kapit, obal, list(kanal.iterdir())))
         n = zoznam(o)
         skontroluj("výmena: video je preložené presne a dá sa vrátiť predošlý preklad",
@@ -3255,6 +3294,7 @@ def starsie_preklady(out: Path):
     skontroluj("reštart: výmena ostala v rade, k videu sa nič nepridalo", len(list(rad.glob("*.json"))) == 1
                and rychle.read_bytes() == nezmenene and not list(kanal.glob("*.json")), list(rad.glob("*")))
     pred_cs = titulky_textom(rychle, 1)
+    listok = json.loads(next(iter(rad.glob("*.json"))).read_text(encoding="utf-8"))
     caka.unlink()
     o = Okno(cfg, **env)
     try:
@@ -3262,12 +3302,30 @@ def starsie_preklady(out: Path):
         skontroluj("reštart: výmena sa dokončila po spustení", len(ul) == 1 and ul[0]["stav"] == "hotovo"
                    and titulky_textom(rychle, 1) != pred_cs and not list(rad.glob("*.json"))
                    and zoznam(o)["05_Rýchle.mkv"]["stav"] == "znova", (ul, zoznam(o)["05_Rýchle.mkv"]))
+        skontroluj("výmena: .srt vedľa videa s tým istým textom sa vymenil tiež", titulky_textom(rychle_srt, 0) == titulky_textom(rychle, 1)
+                   and not list(kanal.glob(".*")), rychle_srt.read_text(encoding="utf-8"))
         # preložiť znova rovnakým prekladačom: rovnaký text → súbor sa nemení
         pred = rychle.read_bytes()
         o.data("preklady_vymenit", [{"cesta": str(rychle), "jazyky": ["cs", "sk"]}])
         ul = skoncene(o)
         skontroluj("rovnaký nový preklad: súbor sa neprepíše", ul[-1]["stav"] == "hotovo" and "rovnaký" in ul[-1]["dovod"]
                    and rychle.read_bytes() == pred and not ul[-1]["predosly"], ul[-1])
+    finally:
+        o.zatvor()
+    # Kometa sa zatvorila presne medzi nahradením videa a zápisom: štítok stopy má id úlohy
+    znacky = znacky_prekladu(rychle)
+    listok["stav"] = "prelozene"
+    listok["vymena"]["pripravene"] = True
+    for x, z in zip(listok["vymena"]["stopy"], znacky):
+        x.update(novy=json.loads(z), zmeneny=True)
+    shutil.rmtree(predosle / listok["id"])
+    (rad / f"{listok['id']}.json").write_text(json.dumps(listok), encoding="utf-8")
+    o = Okno(cfg, **env)
+    try:
+        ul = skoncene(o)
+        skontroluj("vypnutie po nahradení videa pri výmene: úloha sa po spustení označí ako hotová",
+                   len(znacky) == 2 and [u["stav"] for u in ul] == ["hotovo"] and rychle.read_bytes() == pred
+                   and ul[0]["predosly"] == listok["id"], (ul, listok))
     finally:
         o.zatvor()
     # nové vydanie prekladača: ponúkne sa len lepší smer (SK ide cez RU → CS aj CS → SK)

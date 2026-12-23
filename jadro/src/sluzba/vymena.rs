@@ -491,9 +491,10 @@ pub async fn najdi(v: &Arc<Vnutro>, cesty: Vec<PathBuf>) -> Value {
     .unwrap_or_default();
     let mut r = r;
     for x in &mut r {
-        if x.stav != "preskocit" && vo_vymene(v, Path::new(&x.cesta)) {
+        if vo_vymene(v, Path::new(&x.cesta)) {
             x.stav = "preskocit";
             x.dovod = "už je v rade prekladov".into();
+            x.predosly.clear();
         }
     }
     json!({ "subory": r })
@@ -828,6 +829,21 @@ pub struct StopaVymeny {
     /// nový text je iný než starý (inak sa v súbore nemení)
     #[serde(default)]
     pub zmeneny: bool,
+    /// .srt vedľa videa s tým istým textom ako stopa („Titulky aj ako .srt“) – vymenia sa s ňou,
+    /// inak by ich prehrávač zapol namiesto nového prekladu
+    #[serde(default)]
+    pub kopie: Vec<String>,
+}
+
+impl StopaVymeny {
+    /// Mená .srt vedľa videa, ktoré sa majú vymeniť.
+    fn srt(&self) -> impl Iterator<Item = &String> {
+        let hlavny = match &self.miesto {
+            Miesto::Srt(m) => Some(m),
+            Miesto::Stopa(_) => None,
+        };
+        hlavny.into_iter().chain(&self.kopie)
+    }
 }
 
 /// Údaje výmeny v lístku úlohy.
@@ -928,6 +944,7 @@ pub async fn vymen(v: &Arc<Vnutro>, polozky: Vec<NaVymenu>) -> Vysledok<Value> {
                                 stary: p.stitok,
                                 novy: None,
                                 zmeneny: false,
+                                kopie: vec![],
                             })
                             .collect(),
                         ..Default::default()
@@ -1002,6 +1019,7 @@ pub fn vrat(v: &Arc<Vnutro>, id: &str, cesta: &str) -> Vysledok<Value> {
             },
             novy: Some(stary_z),
             zmeneny: true,
+            kopie: vec![],
         });
     }
     l.ciele = stopy.iter().map(|s| s.jazyk.clone()).collect();
@@ -1210,30 +1228,40 @@ fn text_srt(p: &Path) -> String {
 
 /// Sú .srt vedľa videa stále tie, ktoré sa porovnávali (alebo už nové – po prerušení)?
 fn srt_nedotknute(l: &Listok, x: &VymenaListka) -> bool {
-    x.stopy.iter().all(|s| match &s.miesto {
-        Miesto::Srt(m) if s.zmeneny => {
-            let teraz = text_srt(&l.video().with_file_name(m));
-            teraz == text_srt(&subor_stary(&l.id, &s.jazyk))
-                || teraz == text_srt(&subor_novy(&l.id, &s.jazyk))
-        }
-        _ => true,
+    x.stopy.iter().filter(|s| s.zmeneny).all(|s| {
+        let zname = [
+            text_srt(&subor_stary(&l.id, &s.jazyk)),
+            text_srt(&subor_novy(&l.id, &s.jazyk)),
+        ];
+        s.srt()
+            .all(|m| zname.contains(&text_srt(&l.video().with_file_name(m))))
     })
 }
 
 /// Vymení .srt vedľa videa (opakovanie po prerušení nevadí).
 fn vymen_srt(l: &Listok, x: &VymenaListka) -> Vysledok<()> {
     for s in x.stopy.iter().filter(|s| s.zmeneny) {
-        let Miesto::Srt(meno) = &s.miesto else {
-            continue;
-        };
         let novy = subor_novy(&l.id, &s.jazyk);
-        if novy.is_file() {
+        for meno in s.srt().filter(|_| novy.is_file()) {
             let tmp = l.video().with_file_name(format!(".{meno}.kometa-titulky"));
-            std::fs::copy(novy, &tmp)?;
+            std::fs::copy(&novy, &tmp)?;
             std::fs::rename(&tmp, l.video().with_file_name(meno))?;
         }
     }
     Ok(())
+}
+
+/// .srt vedľa videa, ktoré majú presne text stopy.
+fn kopie_vedla(video: &Path, miesto: &Miesto, titulky: &[Titulok]) -> Vec<String> {
+    if !matches!(miesto, Miesto::Stopa(_)) || titulky.is_empty() {
+        return vec![];
+    }
+    let h = evidencia::odtlacok_ulozenych(titulky);
+    srt_vedla(video)
+        .into_iter()
+        .filter(|p| text_srt(p) == h)
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect()
 }
 
 /// Má súbor niečo, čo sa prebalením preniesť nedá (stopy DTS, PGS…)? Inak bola prekážka dočasná.
@@ -1458,6 +1486,7 @@ fn priprav_vymenu_blokujuco(
                 .ostatne
                 .insert("zo_starsieho".into(), json!(r.suhrn.ponechane));
         }
+        s.kopie = kopie_vedla(&video, &s.miesto, &stary);
         s.zmeneny = r.suhrn.zmena();
         s.novy = Some(stitok);
         stopy.push(s);
@@ -1539,6 +1568,7 @@ fn priprav_vratenie(l: &Listok, mut x: VymenaListka) -> Vysledok<Result<VymenaLi
         if let Some(n) = s.novy.as_mut() {
             n.text = evidencia::odtlacok_ulozenych(&povodny);
         }
+        s.kopie = kopie_vedla(&video, &s.miesto, &teraz);
         odloz_stary(l, s, &teraz)?;
         std::fs::copy(&zdroj, subor_novy(&l.id, &s.jazyk))?;
     }

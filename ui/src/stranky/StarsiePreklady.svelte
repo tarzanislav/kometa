@@ -1,6 +1,7 @@
 <script lang="ts">
   // Staršie preklady (karta Titulky a preklad): čím sú videá preložené, čo sa dá zlepšiť, ukážka
   // originál / doterajší / nový preklad a výmena na mieste po súhlase; návrat predošlého prekladu.
+  import { untrack } from 'svelte'
   import { app, skus, toast } from '../lib/app.svelte'
   import { dlzka, pocet } from '../lib/format'
   import type { StarsiSubor } from '../lib/typy'
@@ -42,18 +43,29 @@
     const r = await skus<{ subory: StarsiSubor[] }>('preklady_starsie', nove)
     nacitava = false
     if (!r) return
+    // samo sa označí len to, pri čom sa zlepšenie čaká; čo už v zozname bolo, ostane podľa človeka
+    const o = new Set(oznacene)
+    for (const s of r.subory) {
+      if (s.stav === 'preskocit') o.delete(s.cesta)
+      else if (s.stav === 'zlepsit' && !subory.some((x) => x.cesta === s.cesta)) o.add(s.cesta)
+    }
     const stare = odznova ? [] : subory.filter((s) => !r.subory.some((x) => x.cesta === s.cesta))
     subory = [...stare, ...r.subory]
     cesty = odznova ? nove : [...new Set([...cesty, ...nove])]
-    // samo sa označí len to, pri čom sa zlepšenie čaká
-    const o = new Set(odznova ? [] : oznacene)
-    for (const s of r.subory) {
-      if (s.stav === 'zlepsit') o.add(s.cesta)
-      else o.delete(s.cesta)
-    }
-    oznacene = o
+    oznacene = new Set([...o].filter((c) => subory.some((s) => s.cesta === c)))
     if (!r.subory.length) toast('Nenašli sa žiadne videá (MKV, MP4) ani titulky (.srt).', 'chyba')
   }
+
+  // keď výmena v rade skončí, zoznam sa obnoví (nie počas ukážky)
+  const skoncenych = $derived((rad?.ulohy ?? []).filter((u) => u.druh && !['caka', 'bezi'].includes(u.stav)).length)
+  let videnych = 0
+  $effect(() => {
+    const n = skoncenych
+    const obnovit = n > videnych && cesty.length > 0 && !ukazkaOtvorena
+    if (!obnovit && n > videnych && ukazkaOtvorena) return
+    videnych = n
+    if (obnovit) untrack(() => nacitat(cesty, true))
+  })
 
   async function vybrat(priecinky: boolean) {
     const r = await skus<string[]>('preklady_vybrat', priecinky, true)
