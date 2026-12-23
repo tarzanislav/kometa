@@ -2,6 +2,7 @@
 //!
 //! Čítanie: MPEG-TS (HLS), ISO BMFF (MP4, fragmentované MP4 z HLS a DASH) a Matroska/WebM.
 //! Zápis: Matroska (MKV/MKA) a MP4. Nič sa neprekóduje – vzorky sa len prebalia.
+//! Titulky do hotového súboru bez zmeny všetkého ostatného: [`prebal`].
 //!
 //! Všetky časy sú v nanosekundách (`i64`). Kodek, ktorý čítač nepozná, vráti
 //! [`Chyba::Nepodporovane`](crate::chyba::Chyba::Nepodporovane) – nič sa potichu nevynechá.
@@ -14,6 +15,7 @@ pub mod mkvcit;
 pub mod mp4;
 pub mod mp4zapis;
 pub mod ogg;
+pub mod prebal;
 pub mod spajac;
 pub mod srt;
 pub mod ts;
@@ -133,7 +135,7 @@ impl Obal {
 
 /// Údaje o videu, ktoré sa vložia do výsledného súboru: názov, autor, dátum, zdroj, popis,
 /// kapitoly a obrázok. Prázdne položky sa nezapisujú.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Doplnky {
     pub titul: String,
     /// pôvodný názov, keď je `titul` preklad (MKV: ORIGINAL/TITLE, MP4: „ORIGINAL TITLE“)

@@ -3,8 +3,8 @@
 //! Pri položke z Jazykových stôp, ktorej titulky chýbajú (napr. YouTube odmietol preklad), sa znova
 //! načítajú údaje o videu (adresy titulkov platia len pár hodín), chýbajúce titulky v jazykoch
 //! CZ, SK, EN a originál sa získajú vrstvou titulkov ([`ziskaj`] – rovnako šetrne ako pri
-//! sťahovaní: spoločný rad, odstup, pauza po odmietnutí) a vložia sa do súboru ([`vloz`]): všetky
-//! stopy sa skopírujú (nič sa neprekóduje), nové titulky sa pridajú za ostatné. Zapisuje sa do
+//! sťahovaní: spoločný rad, odstup, pauza po odmietnutí) a vložia sa do súboru ([`vloz`]): všetko
+//! pôvodné ostane (nič sa neprekóduje), nové titulky sa pridajú za ostatné. Zapisuje sa do
 //! dočasného súboru, ten sa po zápise skontroluje a až potom nahradí pôvodný (meno aj číslo
 //! v názve ostanú).
 //!
@@ -295,16 +295,8 @@ async fn jedna(v: &Arc<Vnutro>, id: &str) -> Vysledok<Doplnene> {
         if z.stopy.is_empty() {
             return Ok(vysledok);
         }
-        let doplnky = doplnky(v, &p.nazov, &info).await;
-        if let Vlozenie::Vedla(dovod) = vloz::vloz(
-            &cesta,
-            &povodne,
-            &z.stopy,
-            orig.as_deref(),
-            &doplnky,
-            o.titulky_srt,
-        )
-        .await?
+        if let Vlozenie::Vedla(dovod) =
+            vloz::vloz(&cesta, &povodne, &z.stopy, orig.as_deref(), o.titulky_srt).await?
         {
             vysledok.vedla = Some(dovod);
         }
@@ -313,27 +305,6 @@ async fn jedna(v: &Arc<Vnutro>, id: &str) -> Vysledok<Doplnene> {
     .await;
     let _ = tokio::fs::remove_dir_all(&tmp).await;
     vysledok
-}
-
-/// Údaje o videu, kapitoly a obrázok, ktoré sa pri prebalení zapíšu do súboru znova (názov
-/// podľa položky, pôvodný názov z YouTube, keď sa líši).
-async fn doplnky(v: &Vnutro, nazov: &str, info: &serde_json::Value) -> crate::media::Doplnky {
-    let volby = super::doplnky::Volby::z_nastaveni(&v.nastavenia.lock().unwrap());
-    let mut doplnky = super::doplnky::z_info(info, volby).await;
-    let povodny_titul = info
-        .get("title")
-        .and_then(|t| t.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    doplnky.titul = Some(nazov.trim())
-        .filter(|n| !n.is_empty())
-        .unwrap_or(&povodny_titul)
-        .to_string();
-    if !povodny_titul.is_empty() && povodny_titul != doplnky.titul {
-        doplnky.povodny_titul = Some(povodny_titul);
-    }
-    doplnky
 }
 
 #[cfg(test)]

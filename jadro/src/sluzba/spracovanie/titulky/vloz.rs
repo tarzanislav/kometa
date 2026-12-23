@@ -1,49 +1,54 @@
-//! Titulky do súboru: vloženie stôp do hotového MKV/MP4 (prebalenie vlastným spájaním jadra –
-//! nič sa neprekóduje) alebo uloženie .srt vedľa neho. Tu je aj jediné pravidlo, ktoré titulky
-//! sa zapnú ako predvolené ([`predvolene_titulky`]).
+//! Titulky do súboru: vloženie alebo výmena stôp v hotovom MKV/MP4 ([`crate::media::prebal`] –
+//! nič sa neprekóduje a všetko pôvodné sa prevezme bajt po bajte) alebo uloženie .srt vedľa
+//! neho. Tu je aj jediné pravidlo, ktoré titulky sa zapnú ako predvolené ([`predvolene_titulky`]).
 //!
-//! Nezávisí od frontu ani od údajov yt-dlp: dostane cestu k súboru, nové stopy a doplnky (údaje
-//! o videu, kapitoly, obrázok), ktoré sa do súboru zapíšu znova.
+//! Nezávisí od frontu ani od údajov yt-dlp: dostane cestu k súboru a nové stopy; kapitoly,
+//! obrázok, údaje o videu a značky stôp si vezme z neho.
 //!
-//! **Poistka pre cudzie súbory:** čítač kontajnera stopy s kodekom, ktorý nepozná (DTS, TrueHD,
-//! PGS, ASS…), ticho vynechá – prebalenie by ich zahodilo a kontrola počtu stôp by to neodhalila.
-//! Keď súbor takú stopu má, titulky sa do neho nevkladajú, ale uložia sa vedľa ako .srt
-//! a výsledok povie prečo.
+//! **Poistka:** nový súbor vznikne vedľa, celý sa porovná s pôvodným a až potom ho nahradí. Keď
+//! má súbor niečo, čo Kometa nevie preniesť (stopy DTS, PGS, ASS…, prílohy ako písma, vnorené
+//! kapitoly – [`doplnky_suboru`]), ostane bez zmeny, titulky sa uložia vedľa ako .srt a výsledok
+//! povie prečo.
 
 use super::ziskaj::Stopa;
 use crate::chyba::{Chyba, Vysledok};
 use crate::jazyk::{iso639_1 as dvojpismenovy, NASE};
-use crate::media::spajac::PrepisStopy;
-use crate::media::{Doplnky, Druh, InfoStopy};
+pub use crate::media::prebal::DoplnkySuboru;
+use crate::media::prebal::{self, NovaStopa, Zmeny};
+use crate::media::{srt, Druh, InfoStopy};
 use crate::sluzba::titulky;
-use crate::spajanie::{self, Vstup};
+use crate::spajanie::Vstup;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 /// Ktoré titulky sa zapnú ako predvolené (index do `titulky`), alebo žiadne.
 ///
-/// `zvuk` = jazyk predvolenej (prvej) zvukovej stopy, `orig` = pôvodný jazyk videa (ak je známy),
-/// `titulky` = (jazyk, sú v pôvodnom jazyku) v poradí stôp. Do úvahy prichádzajú len prvé titulky:
-/// - nie, keď sú prvé titulky v jazyku zvuku alebo keď sú titulky v jazyku zvuku (nie originálu),
-/// - nie, keď je zvuk **dabing** (známy originál v inom jazyku) v jazyku, ktorému divák rozumie
-///   (CZ, SK, EN) – napr. český dabing ruského videa,
-/// - nie, keď je zvuk dabing a prvé titulky sú v pôvodnom jazyku (pri dabingu sa titulky
-///   originálu nezapínajú),
-/// - inak áno: zvuk je originál (napr. ruský alebo anglický) alebo jazyk, ktorému divák nerozumie.
+/// `zvuk` = jazyk predvolenej zvukovej stopy, `orig` = pôvodný jazyk videa (ak je známy),
+/// `titulky` = (jazyk, sú v pôvodnom jazyku) v poradí stôp. **Samy sa smú zapnúť len titulky
+/// v CZ, SK alebo EN** – cudzie nikdy, ani keď pôvodný jazyk videa nie je známy.
+/// - Zvuku divák rozumie (CZ, SK, EN): zapnú sa len prvé titulky, a to keď nie je zvuk dabing
+///   (známy originál v inom jazyku) a žiadne titulky nie sú prepisom zvuku (v jeho jazyku).
+/// - Zvuku nerozumie (iný alebo neznámy jazyk): prvé české alebo slovenské titulky, inak
+///   anglické – aj keď sú pred nimi titulky originálu alebo iné cudzie.
 pub fn predvolene_titulky(
     zvuk: &str,
     orig: Option<&str>,
     titulky: &[(String, bool)],
 ) -> Option<usize> {
+    let [cs, sk, _] = NASE;
+    if !NASE.contains(&zvuk) {
+        return titulky
+            .iter()
+            .position(|(j, _)| j == cs || j == sk)
+            .or_else(|| titulky.iter().position(|(j, _)| NASE.contains(&j.as_str())));
+    }
     let prve = titulky.first()?;
     if prve.0 == zvuk || titulky.iter().any(|(j, o)| !o && j == zvuk) {
         return None;
     }
-    let dabing = !zvuk.is_empty() && orig.is_some_and(|o| !o.is_empty() && o != zvuk);
-    if dabing && (NASE.contains(&zvuk) || prve.1) {
-        return None;
-    }
-    Some(0)
+    let dabing = orig.is_some_and(|o| !o.is_empty() && o != zvuk);
+    (!dabing && NASE.contains(&prve.0.as_str())).then_some(0)
 }
 
 /// Stopa titulkov ako vstup spájania (jazyk, názov podľa pôvodu, rola originálu).
@@ -96,6 +101,14 @@ pub async fn uloz_vedla(video: &Path, stopy: &[Stopa], existujuce: Existujuce) -
         .unwrap_or_default();
     let mut out = vec![];
     for s in stopy {
+        let uz_je = s.cesta.parent() == video.parent()
+            && s.cesta
+                .file_name()
+                .is_some_and(|m| m.to_string_lossy().starts_with(&format!("{kmen}.")));
+        if uz_je {
+            out.push(s.cesta.clone()); // už je vedľa videa (napr. „meno.cs (2).srt“)
+            continue;
+        }
         let c = video.with_file_name(format!("{kmen}.{}.srt", crate::jazyk::zaklad(&s.kod)));
         let c = match existujuce {
             Existujuce::Vedla => jedinecna(c),
@@ -174,129 +187,31 @@ pub fn titulky_zo_stopy(cesta: &Path, index: usize) -> Vysledok<Vec<crate::media
     Ok(out)
 }
 
-/// Stratil by súbor prebalením niečo, čo Kometa nevie preniesť (kapitoly, prílohy a obrázok MKV;
-/// kapitoly, obrázok a údaje MP4)? Pri súboroch odinakiaľ (údaje o videu Kometa nepozná) sa vtedy
-/// titulky nevkladajú, ale uložia vedľa ako .srt. Vráti dôvod pre človeka.
-pub fn straty_pri_prebaleni(cesta: &Path) -> Option<String> {
-    let pripona = cesta
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    let co = match pripona.as_str() {
-        "mkv" | "mka" => mkv_kapitoly_prilohy(cesta),
-        "mp4" | "m4a" | "m4v" => crate::media::mp4::prehlad(cesta).ok().and_then(|p| {
-            let mut co = vec![];
-            if !p.kapitoly.is_empty() || p.kapitolova_stopa {
-                co.push("kapitoly");
-            }
-            if p.obal.is_some() {
-                co.push("obrázok");
-            }
-            if p.udaje.keys().any(|k| k != "©too") {
-                co.push("údaje o videu");
-            }
-            (!co.is_empty()).then(|| co.join(", "))
-        }),
-        _ => None,
-    }?;
-    Some(format!(
-        "súbor má {co}, ktoré by sa vložením titulkov stratili – titulky sú vedľa ako .srt, súbor ostal bez zmeny"
-    ))
+/// Prečíta z hotového MKV/MP4 kapitoly, obrázok a údaje o videu a povie, čo sa pri prebalení
+/// preniesť nedá (prázdne = prebalenie je bezo straty). Číta len hlavičky – volaj mimo vlákien
+/// async.
+pub fn doplnky_suboru(cesta: &Path) -> Vysledok<DoplnkySuboru> {
+    prebal::citaj(cesta)
 }
 
-/// MKV: kapitoly alebo prílohy (obrázok) v segmente – priamo alebo podľa SeekHead.
-fn mkv_kapitoly_prilohy(cesta: &Path) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    const SEGMENT: u64 = 0x1853_8067;
-    const SEEKHEAD: u64 = 0x114D_9B74;
-    const KAPITOLY: u64 = 0x1043_A770;
-    const PRILOHY: u64 = 0x1941_A469;
-    const ZHLUK: u64 = 0x1F43_B675;
-    let mut f = std::fs::File::open(cesta).ok()?;
-    let dlzka = f.metadata().ok()?.len();
-    // vint: (hodnota, dĺžka); pri ID sa značka nechá
-    fn vint(f: &mut std::fs::File, id: bool) -> Option<(u64, u8)> {
-        let mut b = [0u8; 1];
-        f.read_exact(&mut b).ok()?;
-        let n = b[0].leading_zeros() as u8 + 1;
-        if n > 8 {
-            return None;
-        }
-        let mut x = if id {
-            b[0] as u64
-        } else {
-            (b[0] as u64) & (0xFF >> n)
-        };
-        let mut neznama = x == (0xFF >> n) as u64 && !id;
-        for _ in 1..n {
-            f.read_exact(&mut b).ok()?;
-            x = (x << 8) | b[0] as u64;
-            neznama &= b[0] == 0xFF;
-        }
-        Some((if neznama { u64::MAX } else { x }, n))
-    }
-    // hlavička EBML
-    let (id, _) = vint(&mut f, true)?;
-    if id != 0x1A45_DFA3 {
-        return None;
-    }
-    let (n, _) = vint(&mut f, false)?;
-    f.seek(SeekFrom::Current(n as i64)).ok()?;
-    let (id, _) = vint(&mut f, true)?;
-    if id != SEGMENT {
-        return None;
-    }
-    let (n, _) = vint(&mut f, false)?;
-    let start = f.stream_position().ok()?;
-    let koniec = if n == u64::MAX {
-        dlzka
-    } else {
-        (start + n).min(dlzka)
+fn dovod_strat(d: &DoplnkySuboru) -> Option<String> {
+    (!d.nepreniesie.is_empty()).then(|| {
+        format!(
+            "súbor má {}, čo Kometa pri vkladaní titulkov nevie zachovať – súbor ostal bez zmeny",
+            d.nepreniesie.join(", ")
+        )
+    })
+}
+
+fn dovod_chyby(e: &Chyba) -> String {
+    let t = match e {
+        Chyba::Format(t) | Chyba::Nepodporovane(t) => t.clone(),
+        e => e.to_string(),
     };
-    let mut co: Vec<&str> = vec![];
-    let pridaj = |x: &'static str, co: &mut Vec<&str>| {
-        if !co.contains(&x) {
-            co.push(x);
-        }
-    };
-    let mut poz = start;
-    while poz + 2 < koniec {
-        f.seek(SeekFrom::Start(poz)).ok()?;
-        let Some((id, _)) = vint(&mut f, true) else {
-            break;
-        };
-        let Some((n, _)) = vint(&mut f, false) else {
-            break;
-        };
-        let obsah = f.stream_position().ok()?;
-        match id {
-            KAPITOLY => pridaj("kapitoly", &mut co),
-            PRILOHY => pridaj("prílohy (obrázok)", &mut co),
-            SEEKHEAD if n < 1 << 16 => {
-                let mut b = vec![0u8; n as usize];
-                if f.read_exact(&mut b).is_ok() {
-                    // SeekID (0x53AB) s ID kapitol alebo príloh
-                    for w in b.windows(7) {
-                        if w[0] == 0x53 && w[1] == 0xAB && w[2] == 0x84 {
-                            let x = u32::from_be_bytes([w[3], w[4], w[5], w[6]]) as u64;
-                            if x == KAPITOLY {
-                                pridaj("kapitoly", &mut co);
-                            } else if x == PRILOHY {
-                                pridaj("prílohy (obrázok)", &mut co);
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-        if n == u64::MAX || id == ZHLUK && n == u64::MAX {
-            break;
-        }
-        poz = obsah.saturating_add(n);
-    }
-    (!co.is_empty()).then(|| co.join(", "))
+    format!(
+        "{} – súbor ostal bez zmeny",
+        t.lines().next().unwrap_or("").trim_end_matches('.')
+    )
 }
 
 /// Ako titulky skončili.
@@ -331,23 +246,39 @@ pub fn da_sa_vlozit(cesta: &Path, stopy: &StopySuboru) -> Result<(), String> {
     Ok(())
 }
 
-/// Vloží nové titulky do hotového súboru (za ostatné titulky; ostatné stopy sa skopírujú) alebo,
-/// keď sa to nedá bez straty, uloží ich vedľa ako .srt. `aj_srt` = titulky aj vedľa videa
-/// (existujúce .srt sa neprepíšu). `orig` = pôvodný jazyk videa, `doplnky` = údaje o videu,
-/// kapitoly a obrázok, ktoré sa do súboru zapíšu.
+/// Vloží nové titulky do hotového súboru (za ostatné titulky; všetko ostatné ostane).
+/// `Some(dôvod)` = nedá sa to bez straty, súbor ostal bez zmeny. `orig` = pôvodný jazyk videa, ak
+/// ho súbor sám neuvádza. Chyba (napr. plný disk alebo súbor otvorený v prehrávači) = súbor
+/// ostal bez zmeny a oplatí sa to skúsiť znova.
+pub async fn skus_vlozit(
+    cesta: &Path,
+    povodne: &StopySuboru,
+    nove: &[Stopa],
+    orig: Option<&str>,
+) -> Vysledok<Option<String>> {
+    if let Err(dovod) = da_sa_vlozit(cesta, povodne) {
+        return Ok(Some(dovod));
+    }
+    match uprav(cesta, vec![], nove, orig, &CancellationToken::new()).await {
+        // súbor má nečakaný tvar alebo kontrola nesedí – opakovanie by nepomohlo
+        Err(e @ (Chyba::Format(_) | Chyba::Nepodporovane(_))) => Ok(Some(dovod_chyby(&e))),
+        r => r,
+    }
+}
+
+/// Ako [`skus_vlozit`]; keď sa titulky do súboru nedostanú, uloží ich vedľa ako .srt.
+/// `aj_srt` = titulky aj vedľa videa (existujúce .srt sa neprepíšu).
 pub async fn vloz(
     cesta: &Path,
     povodne: &StopySuboru,
     nove: &[Stopa],
     orig: Option<&str>,
-    doplnky: &Doplnky,
     aj_srt: bool,
 ) -> Vysledok<Vlozenie> {
-    if let Err(dovod) = da_sa_vlozit(cesta, povodne) {
-        uloz_vedla(cesta, nove, Existujuce::Nechat).await;
+    if let Some(dovod) = skus_vlozit(cesta, povodne, nove, orig).await? {
+        uloz_vedla(cesta, nove, Existujuce::Vedla).await;
         return Ok(Vlozenie::Vedla(dovod));
     }
-    prebal(cesta, &povodne.stopy, nove, orig, doplnky).await?;
     if aj_srt {
         uloz_vedla(cesta, nove, Existujuce::Nechat).await;
     }
@@ -364,117 +295,243 @@ pub struct Vymena {
 
 /// Vymení stopy titulkov za nové – každá nová príde na miesto starej; ostatné stopy (aj ich
 /// značky), kapitoly, obrázok a údaje ostanú a predvolené titulky sa prepočítajú
-/// ([`predvolene_titulky`]). Keď sa niečo nedá preniesť, kontrola nesedí alebo príde zrušenie,
-/// pôvodný súbor ostane bez zmeny a vráti sa [`Vlozenie::Vedla`] s dôvodom – .srt sa neukladá.
-/// Neplatný index alebo stopa, ktorá nie je titulkami, je chyba.
+/// ([`predvolene_titulky`]). Keď sa niečo nedá preniesť, kontrola nesedí, zápis zlyhá alebo príde
+/// zrušenie, pôvodný súbor ostane bez zmeny a vráti sa [`Vlozenie::Vedla`] s dôvodom – .srt sa
+/// neukladá. Neplatný index alebo stopa, ktorá nie je titulkami, je chyba.
 pub async fn vymen(
     cesta: &Path,
     vymeny: &[Vymena],
-    _zrus: &CancellationToken,
+    zrus: &CancellationToken,
 ) -> Vysledok<Vlozenie> {
     let povodne = stopy_suboru(cesta).await?;
-    for v in vymeny {
+    for (k, v) in vymeny.iter().enumerate() {
         if povodne.stopy.get(v.stopa).map(|s| s.druh()) != Some(Druh::Titulky) {
             return Err(Chyba::Format(format!(
                 "stopa {} súboru nie sú titulky",
                 v.stopa
             )));
         }
+        if vymeny[..k].iter().any(|x| x.stopa == v.stopa) {
+            return Err(Chyba::Format(format!(
+                "stopa {} sa má vymeniť dvakrát",
+                v.stopa
+            )));
+        }
     }
-    // TODO 2.8.1: samotná výmena príde ďalším commitom tejto vetvy; dovtedy sa súbor nemení
-    Ok(Vlozenie::Vedla(
-        "výmena titulkov v súbore ešte nie je hotová".into(),
-    ))
+    if vymeny.is_empty() {
+        return Ok(Vlozenie::DoSuboru);
+    }
+    if let Err(dovod) = da_sa_vlozit(cesta, &povodne) {
+        return Ok(Vlozenie::Vedla(dovod));
+    }
+    Ok(match uprav(cesta, vymeny.to_vec(), &[], None, zrus).await {
+        Ok(None) => Vlozenie::DoSuboru,
+        Ok(Some(dovod)) => Vlozenie::Vedla(dovod),
+        Err(Chyba::Pauza) => Vlozenie::Vedla("zrušené – súbor ostal bez zmeny".into()),
+        Err(e) => Vlozenie::Vedla(dovod_chyby(&e)),
+    })
 }
 
-/// Prebalí súbor s novými titulkami (všetky pôvodné stopy sa skopírujú) cez dočasný súbor, ktorý
-/// sa po zápise skontroluje a až potom nahradí pôvodný (meno ostane).
-async fn prebal(
+/// Súbory sa prebaľujú po jednom (dva naraz by si na disku len prekážali a jeden súbor nesmú
+/// meniť dve úlohy).
+static PREBAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Prebalí súbor s vymenenými a novými titulkami. `Ok(Some(dôvod))` = nedá sa to bez straty,
+/// súbor je bez zmeny.
+async fn uprav(
     cesta: &Path,
-    povodne: &[InfoStopy],
+    vymeny: Vec<Vymena>,
     nove: &[Stopa],
     orig: Option<&str>,
-    doplnky: &Doplnky,
-) -> Vysledok<()> {
-    let zvuk = povodne
-        .iter()
-        .find(|s| s.druh() == Druh::Zvuk)
-        .map(jazyk)
+    zrus: &CancellationToken,
+) -> Vysledok<Option<String>> {
+    let _zamok = PREBAL.lock().await;
+    let (cesta, nove, orig) = (cesta.to_path_buf(), nove.to_vec(), orig.map(str::to_string));
+    let zrus = zrus.clone();
+    tokio::task::spawn_blocking(move || {
+        uprav_blokujuco(&cesta, &vymeny, &nove, orig.as_deref(), &|| {
+            zrus.is_cancelled()
+        })
+    })
+    .await
+    .map_err(|e| Chyba::Ine(format!("vkladanie titulkov sa prerušilo: {e}")))?
+}
+
+fn nova_stopa(s: &Stopa) -> Vysledok<NovaStopa> {
+    let t = std::fs::read_to_string(&s.cesta)?;
+    let titulky = srt::z_vtt(t.trim_start_matches('\u{feff}'));
+    if titulky.is_empty() {
+        return Err(Chyba::Format("nové titulky sú prázdne".into()));
+    }
+    let v = vstup(s, false);
+    Ok(NovaStopa {
+        jazyk: s.kod.clone(),
+        nazov: v.nazov.unwrap_or_default(),
+        povodna: v.povodny,
+        znacka: v.znacka,
+        titulky,
+    })
+}
+
+/// Predvolené titulky výsledku podľa stôp súboru a zmien.
+fn predvolene(
+    d: &DoplnkySuboru,
+    vymeny: &[Vymena],
+    nove: &[Stopa],
+    orig: Option<&str>,
+) -> Option<usize> {
+    let kod = |s: &prebal::StopaObsahu| s.jazyk.as_deref().map(dvojpismenovy).unwrap_or_default();
+    let zvuky = || d.stopy.iter().filter(|s| s.druh == Druh::Zvuk);
+    let zvuk = zvuky()
+        .find(|s| s.predvolena)
+        .or(zvuky().next())
+        .map(kod)
         .unwrap_or_default();
-    // titulky v poradí: pôvodné, potom nové; (jazyk, originál)
-    let mut vsetky: Vec<(String, bool)> = povodne
+    // čo o pôvodnom jazyku hovorí súbor, platí viac než odhad volajúceho
+    let zo_suboru = zvuky()
+        .find(|s| s.povodna == Some(true))
+        .map(kod)
+        .filter(|k| !k.is_empty());
+    let orig = zo_suboru.or(orig.map(dvojpismenovy));
+    let nova = |s: &Stopa| (dvojpismenovy(&s.kod), s.original);
+    let mut vsetky: Vec<(String, bool)> = d
+        .stopy
         .iter()
-        .filter(|s| s.druh() == Druh::Titulky)
-        .map(|s| {
-            let j = jazyk(s);
-            let o = orig == Some(j.as_str());
-            (j, o)
+        .enumerate()
+        .filter(|(_, s)| s.druh == Druh::Titulky)
+        .map(|(i, s)| match vymeny.iter().find(|v| v.stopa == i) {
+            Some(v) => nova(&v.nova),
+            None => {
+                let j = kod(s);
+                let o = s.povodna.unwrap_or(orig.as_deref() == Some(j.as_str()));
+                (j, o)
+            }
         })
         .collect();
-    vsetky.extend(nove.iter().map(|n| (n.kod.clone(), n.original)));
-    let predvolena = predvolene_titulky(&zvuk, orig, &vsetky);
-    let mut prepis = vec![];
-    let mut titulky = 0usize;
-    for (k, s) in povodne.iter().enumerate() {
-        let j = jazyk(s);
-        let povodny = match (s.druh(), orig) {
-            (Druh::Video, _) | (_, None) => None,
-            (_, Some(o)) => Some(j == o),
-        };
-        let mut zapnut = false;
-        if s.druh() == Druh::Titulky {
-            zapnut = predvolena == Some(titulky);
-            titulky += 1;
-        }
-        prepis.push(PrepisStopy {
-            stopa: k,
-            jazyk: s.jazyk.clone(),
-            nazov: s.nazov.clone(),
-            povodny,
-            predvolena: zapnut,
-            znacka: s.znacka.clone(),
-        });
-    }
-    let mut vstupy = vec![Vstup {
-        cesta: cesta.to_path_buf(),
-        druh: "video+zvuk+titulky".into(),
-        prepis,
-        ..Default::default()
-    }];
-    for (i, n) in nove.iter().enumerate() {
-        vstupy.push(vstup(n, predvolena == Some(titulky + i)));
-    }
+    vsetky.extend(nove.iter().map(nova));
+    predvolene_titulky(&zvuk, orig.as_deref(), &vsetky)
+}
+
+/// Dočasný súbor vedľa videa – krátke stále meno, takže zvyšok po vypnutí počítača uprostred
+/// zápisu ďalší pokus prepíše.
+fn docasny(cesta: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let meno = cesta.file_name().unwrap_or_default().to_string_lossy();
+    let h = Sha256::digest(meno.as_bytes());
+    let h: String = h[..6].iter().map(|b| format!("{b:02x}")).collect();
     let pripona = cesta
         .extension()
         .map(|e| e.to_string_lossy().into_owned())
         .unwrap_or_else(|| "mkv".into());
-    let kmen = cesta
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let docasny = cesta.with_file_name(format!(".{kmen}.kometa-titulky.{pripona}"));
-    let _ = tokio::fs::remove_file(&docasny).await;
-    if let Err(e) = spajanie::spoj_s(&vstupy, &docasny, doplnky).await {
-        let _ = tokio::fs::remove_file(&docasny).await;
-        return Err(e);
+    cesta.with_file_name(format!(".kometa-titulky-{h}.{pripona}"))
+}
+
+fn uprav_blokujuco(
+    cesta: &Path,
+    vymeny: &[Vymena],
+    nove: &[Stopa],
+    orig: Option<&str>,
+    zrus: &dyn Fn() -> bool,
+) -> Vysledok<Option<String>> {
+    let odtlacok = || -> Vysledok<(u64, Option<std::time::SystemTime>)> {
+        let m = std::fs::metadata(cesta)?;
+        Ok((m.len(), m.modified().ok()))
+    };
+    let pred = odtlacok()?;
+    let d = doplnky_suboru(cesta)?;
+    if let Some(dovod) = dovod_strat(&d) {
+        return Ok(Some(dovod));
     }
-    // kontrola: rovnaký obraz a zvuk, titulky navyše
-    let vysledne = stopy_suboru(&docasny).await;
-    let pocet = |s: &[InfoStopy], d: Druh| s.iter().filter(|x| x.druh() == d).count();
-    let v_poriadku = vysledne.as_ref().is_ok_and(|s| {
-        let s = &s.stopy;
-        pocet(s, Druh::Video) == pocet(povodne, Druh::Video)
-            && pocet(s, Druh::Zvuk) == pocet(povodne, Druh::Zvuk)
-            && pocet(s, Druh::Titulky) == pocet(povodne, Druh::Titulky) + nove.len()
+    let zmeny = Zmeny {
+        vymeny: vymeny
+            .iter()
+            .map(|v| Ok((v.stopa, nova_stopa(&v.nova)?)))
+            .collect::<Vysledok<_>>()?,
+        pridat: nove.iter().map(nova_stopa).collect::<Vysledok<_>>()?,
+        predvolene: predvolene(&d, vymeny, nove, orig),
+    };
+    let docasny = docasny(cesta);
+    let _ = std::fs::remove_file(&docasny);
+    let potrebne = pred.0 + (32 << 20);
+    if volne_miesto(&docasny).is_some_and(|v| v < potrebne) {
+        return Err(Chyba::Ine(format!(
+            "na disku nie je dosť miesta na vloženie titulkov (treba {} MB, dočasne ešte raz toľko \
+             ako video)",
+            potrebne >> 20
+        )));
+    }
+    let vysledok = prebal::zapis(cesta, &docasny, &zmeny, zrus).and_then(|()| {
+        if zrus() {
+            return Err(Chyba::Pauza);
+        }
+        if odtlacok()? != pred {
+            return Err(Chyba::Ine(
+                "video sa počas vkladania titulkov zmenilo".into(),
+            ));
+        }
+        nahrad(&docasny, cesta)
     });
-    if !v_poriadku {
-        let _ = tokio::fs::remove_file(&docasny).await;
-        return Err(Chyba::Format(
-            "prebalený súbor nesedí – pôvodný ostal bez zmeny".into(),
-        ));
+    if vysledok.is_err() {
+        let _ = std::fs::remove_file(&docasny);
     }
-    tokio::fs::rename(&docasny, cesta).await?;
-    Ok(())
+    vysledok.map(|()| None)
+}
+
+/// Nahradí video hotovým novým súborom (premenovaním – buď je tam starý, alebo celý nový).
+/// Vo Windows to nejde, kým má video otvorené prehrávač; krátke zdržania (antivírus) sa počkajú.
+fn nahrad(novy: &Path, cesta: &Path) -> Vysledok<()> {
+    let mut pokus = 0;
+    loop {
+        match std::fs::rename(novy, cesta) {
+            Ok(()) => return Ok(()),
+            Err(_) if pokus < 5 => {
+                pokus += 1;
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            Err(e) => {
+                return Err(Chyba::Ine(format!(
+                    "video sa nedá nahradiť – je asi otvorené v prehrávači alebo chránené proti \
+                     zápisu; zatvor ho a skús to znova ({e})"
+                )))
+            }
+        }
+    }
+}
+
+/// Voľné miesto na disku, kde bude `cesta` (bajty); None = nedá sa zistiť.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)] // šírka polí statvfs sa v systémoch líši
+fn volne_miesto(cesta: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = cesta.parent().filter(|p| !p.as_os_str().is_empty());
+    let c = std::ffi::CString::new(dir.unwrap_or(Path::new(".")).as_os_str().as_bytes()).ok()?;
+    let mut s = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: cesta je ukončená nulou a statvfs pri úspechu naplní celú štruktúru
+    let s = unsafe {
+        if libc::statvfs(c.as_ptr(), s.as_mut_ptr()) != 0 {
+            return None;
+        }
+        s.assume_init()
+    };
+    Some(s.f_bavail as u64 * s.f_frsize as u64)
+}
+
+/// Voľné miesto na disku, kde bude `cesta` (bajty); None = nedá sa zistiť.
+#[cfg(windows)]
+fn volne_miesto(cesta: &Path) -> Option<u64> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let dir = cesta.parent().filter(|p| !p.as_os_str().is_empty());
+    let mut volne = 0u64;
+    let dir = HSTRING::from(dir.unwrap_or(Path::new(".")).as_os_str());
+    // SAFETY: ukazovateľ na výsledok platí počas celého volania
+    unsafe { GetDiskFreeSpaceExW(&dir, Some(&mut volne), None, None) }.ok()?;
+    Some(volne)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn volne_miesto(_: &Path) -> Option<u64> {
+    None
 }
 
 #[cfg(test)]
@@ -530,13 +587,57 @@ mod testy {
             predvolene_titulky("de", Some("ru"), &t(&[("ru", true)])),
             None
         );
-        // originál neznámy: ako doteraz – zapnú sa, keď zvuk nie je v ich jazyku
+        // originál neznámy: naše titulky ako doteraz, cudzie nikdy
         assert_eq!(
             predvolene_titulky("cs", None, &t(&[("sk", false)])),
             Some(0)
         );
         assert_eq!(predvolene_titulky("", None, &t(&[("cs", false)])), Some(0));
+        assert_eq!(predvolene_titulky("cs", None, &t(&[("ru", false)])), None);
+        assert_eq!(predvolene_titulky("cs", None, &t(&[("ru", true)])), None);
+        assert_eq!(predvolene_titulky("", None, &t(&[("de", false)])), None);
+        assert_eq!(predvolene_titulky("und", None, &t(&[("ru", true)])), None);
         assert_eq!(predvolene_titulky("cs", Some("ru"), &[]), None);
+        assert_eq!(predvolene_titulky("ru", Some("ru"), &[]), None);
+    }
+
+    #[test]
+    fn predvolene_titulky_za_cudzimi() {
+        // cudzí zvuk, preklad pridaný za titulky originálu: zapne sa preklad
+        assert_eq!(
+            predvolene_titulky("ru", Some("ru"), &t(&[("ru", true), ("cs", false)])),
+            Some(1)
+        );
+        assert_eq!(
+            predvolene_titulky(
+                "ru",
+                None,
+                &t(&[("ru", false), ("de", false), ("sk", false)])
+            ),
+            Some(2)
+        );
+        // z našich prvé české alebo slovenské, anglické až keď iné nie sú
+        assert_eq!(
+            predvolene_titulky(
+                "ja",
+                None,
+                &t(&[("en", false), ("sk", false), ("cs", false)])
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            predvolene_titulky("ja", None, &t(&[("ja", true), ("en", false)])),
+            Some(1)
+        );
+        // zvuku divák rozumie: preklad za titulkami originálu sa sám nezapne
+        assert_eq!(
+            predvolene_titulky("en", Some("en"), &t(&[("en", true), ("cs", false)])),
+            None
+        );
+        assert_eq!(
+            predvolene_titulky("cs", None, &t(&[("ru", true), ("sk", false)])),
+            None
+        );
     }
 
     #[test]
@@ -637,9 +738,7 @@ mod testy {
             original: false,
             znacka: None,
         };
-        let r = vloz(&video, &povodne, &[s], None, &Doplnky::default(), false)
-            .await
-            .unwrap();
+        let r = vloz(&video, &povodne, &[s], None, false).await.unwrap();
         assert!(
             matches!(&r, Vlozenie::Vedla(d) if d.starts_with("súbor má stopy, ktoré Kometa nevie skopírovať")),
             "{r:?}"
@@ -651,5 +750,226 @@ mod testy {
         );
         assert!(d.join("Cudzí.sk.srt").is_file(), "titulky vedľa");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    const SRT: &str = "1\n00:00:00,100 --> 00:00:00,900\nAhoj\n";
+
+    fn stopa(d: &Path, kod: &str, original: bool, znacka: Option<&str>) -> Stopa {
+        let cesta = d.join("zdroj").join(format!("{kod}.srt"));
+        std::fs::create_dir_all(d.join("zdroj")).unwrap();
+        std::fs::write(&cesta, SRT).unwrap();
+        Stopa {
+            kod: kod.into(),
+            cesta,
+            povod: if original {
+                Povod::Autor
+            } else {
+                Povod::PrekladIris { z: "ru" }
+            },
+            original,
+            znacka: znacka.map(str::to_string),
+        }
+    }
+
+    /// Priečinok s videom z Komety: ruský zvuk, ruské titulky, kapitola a údaje.
+    async fn film(meno: &str, pripona: &str) -> Option<(PathBuf, PathBuf)> {
+        let d = std::env::temp_dir().join(format!("kometa-vloz-{meno}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let ff = std::process::Command::new("ffmpeg")
+            .current_dir(&d)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi"])
+            .args([
+                "-i",
+                "sine=frequency=440",
+                "-t",
+                "1",
+                "-c:a",
+                "aac",
+                "z.m4a",
+            ])
+            .status();
+        if !ff.is_ok_and(|s| s.success()) {
+            eprintln!("FFmpeg nie je – skúšku preskakujem");
+            let _ = std::fs::remove_dir_all(&d);
+            return None;
+        }
+        let video = d.join(format!("Film.{pripona}"));
+        let zvuk = Vstup {
+            cesta: d.join("z.m4a"),
+            druh: "zvuk".into(),
+            jazyk: Some("ru".into()),
+            ..Default::default()
+        };
+        let ru = vstup(&stopa(&d, "ru", true, None), false);
+        let doplnky = crate::media::Doplnky {
+            titul: "Film".into(),
+            kapitoly: vec![crate::media::Kapitola {
+                od: 0,
+                nazov: "Úvod".into(),
+            }],
+            autor: Some("Kanál".into()),
+            ..Default::default()
+        };
+        crate::spajanie::spoj_s(&[zvuk, ru], &video, &doplnky)
+            .await
+            .unwrap();
+        std::fs::remove_file(d.join("z.m4a")).unwrap();
+        Some((d, video))
+    }
+
+    /// Mená súborov v priečinku (skryté dočasné nesmú ostať).
+    fn mena(d: &Path) -> Vec<String> {
+        let mut m: Vec<String> = std::fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|m| m != "zdroj")
+            .collect();
+        m.sort();
+        m
+    }
+
+    fn predvolene_v(video: &Path) -> Vec<(String, bool)> {
+        doplnky_suboru(video)
+            .unwrap()
+            .stopy
+            .iter()
+            .filter(|s| s.druh == Druh::Titulky)
+            .map(|s| {
+                (
+                    dvojpismenovy(s.jazyk.as_deref().unwrap_or("")),
+                    s.predvolena,
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn preklad_do_suboru_a_vymena() {
+        for pripona in ["mkv", "mp4"] {
+            let Some((d, video)) = film("do", pripona).await else {
+                return;
+            };
+            let subor = format!("Film.{pripona}");
+            let pred = doplnky_suboru(&video).unwrap();
+            assert_eq!(pred.doplnky.kapitoly.len(), 1);
+            // zvyšok po prerušenom pokuse sa prepíše
+            std::fs::write(docasny(&video), b"zvysok").unwrap();
+            let st = stopy_suboru(&video).await.unwrap();
+            let nove = [
+                stopa(&d, "cs", false, Some("značka")),
+                stopa(&d, "sk", false, None),
+            ];
+            let r = vloz(&video, &st, &nove, None, false).await.unwrap();
+            assert_eq!(r, Vlozenie::DoSuboru, "{pripona}");
+            assert_eq!(mena(&d), [subor.as_str()], "{pripona}: nič vedľa");
+            assert_eq!(doplnky_suboru(&video).unwrap().doplnky, pred.doplnky);
+            // preklad za ruskými titulkami je predvolený, ruské nie
+            let p = |j: &str, o| (j.to_string(), o);
+            assert_eq!(
+                predvolene_v(&video),
+                [p("ru", false), p("cs", true), p("sk", false)]
+            );
+            // výmena českých: rovnaké miesto, ostatné ostanú
+            let zrus = CancellationToken::new();
+            let vymena = |stopa_v: usize, znacka| Vymena {
+                stopa: stopa_v,
+                nova: stopa(&d, "cs", false, znacka),
+            };
+            let r = vymen(&video, &[vymena(2, Some("nová"))], &zrus)
+                .await
+                .unwrap();
+            assert_eq!(r, Vlozenie::DoSuboru, "{pripona}");
+            let st = stopy_suboru(&video).await.unwrap().stopy;
+            assert_eq!(st.len(), 4);
+            assert_eq!(st[2].znacka.as_deref(), Some("nová"));
+            assert_eq!(
+                st[2].nazov.as_deref(),
+                Some("Čeština – strojový preklad IRIS (z ruštiny)")
+            );
+            assert_eq!(
+                predvolene_v(&video),
+                [p("ru", false), p("cs", true), p("sk", false)]
+            );
+            // neplatná stopa = chyba, zrušenie = dôvod; súbor bez zmeny a nič navyše
+            let bajty = std::fs::read(&video).unwrap();
+            for i in [0, 9] {
+                assert!(vymen(&video, &[vymena(i, None)], &zrus).await.is_err());
+            }
+            let dvakrat = [vymena(2, None), vymena(2, None)];
+            assert!(vymen(&video, &dvakrat, &zrus).await.is_err());
+            zrus.cancel();
+            let r = vymen(&video, &[vymena(2, None)], &zrus).await.unwrap();
+            assert!(matches!(&r, Vlozenie::Vedla(d) if d.starts_with("zrušené")));
+            assert!(std::fs::read(&video).unwrap() == bajty, "{pripona}");
+            assert_eq!(mena(&d), [subor.as_str()], "{pripona}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[tokio::test]
+    async fn ked_sa_neda_ostane_povodny() {
+        let Some((d, video)) = film("neda", "mkv").await else {
+            return;
+        };
+        let st = stopy_suboru(&video).await.unwrap();
+        let nove = [stopa(&d, "cs", false, None)];
+        // cudzí súbor s písmom: preklad vedľa, existujúci .srt sa neprepíše
+        std::fs::write(d.join("zdroj/p.ttf"), b"pismo").unwrap();
+        let cudzi = d.join("Cudzí.mkv");
+        assert!(std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(&video)
+            .args(["-map", "0", "-c", "copy", "-attach"])
+            .arg(d.join("zdroj/p.ttf"))
+            .args(["-metadata:s:t:0", "mimetype=application/x-truetype-font"])
+            .arg(&cudzi)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(d.join("Cudzí.cs.srt"), "moje").unwrap();
+        let pred = std::fs::read(&cudzi).unwrap();
+        let r = vloz(&cudzi, &st, &nove, None, false).await.unwrap();
+        assert!(
+            matches!(&r, Vlozenie::Vedla(d) if d.contains("prílohy (p.ttf)")),
+            "{r:?}"
+        );
+        assert!(std::fs::read(&cudzi).unwrap() == pred);
+        assert_eq!(
+            mena(&d),
+            ["Cudzí.cs (2).srt", "Cudzí.cs.srt", "Cudzí.mkv", "Film.mkv"]
+        );
+        let v = Vymena {
+            stopa: 1,
+            nova: nove[0].clone(),
+        };
+        let r = vymen(&cudzi, &[v], &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(matches!(r, Vlozenie::Vedla(_)));
+        assert_eq!(mena(&d).len(), 4, "výmena .srt neukladá");
+        // video sa nedá nahradiť (tu: na jeho mieste je priečinok, vo Windows otvorený súbor)
+        let ciel = d.join("priecinok");
+        std::fs::create_dir_all(ciel.join("x")).unwrap();
+        let novy = d.join("novy");
+        std::fs::write(&novy, b"x").unwrap();
+        let e = nahrad(&novy, &ciel).unwrap_err().to_string();
+        assert!(e.starts_with("video sa nedá nahradiť"), "{e}");
+        assert!(volne_miesto(&video).is_none_or(|v| v > 0));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn docasny_subor_ma_kratke_stale_meno() {
+        let dlhe = PathBuf::from("a").join(format!("{}.mkv", "č".repeat(120)));
+        let c = docasny(&dlhe);
+        assert_eq!(c, docasny(&dlhe));
+        assert_eq!(c.parent(), dlhe.parent());
+        let m = c.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            m.starts_with('.') && m.ends_with(".mkv") && m.len() < 40,
+            "{m}"
+        );
+        assert_ne!(c, docasny(Path::new("a/b.mkv")));
     }
 }
