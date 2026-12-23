@@ -29,6 +29,8 @@ pub struct Vstup {
     /// len tieto stopy vstupu, každá s vlastným jazykom, názvom a rolou (prázdne = všetky stopy
     /// druhu podľa `druh` s údajmi vstupu) – pri doplnení titulkov do hotového súboru
     pub prepis: Vec<PrepisStopy>,
+    /// vlastná značka stopy (None = ostane tá, ktorú má stopa vo vstupe)
+    pub znacka: Option<String>,
 }
 
 /// Údaje jednej stopy vstupu (pozri [`Vstup::prepis`]).
@@ -41,6 +43,8 @@ pub struct PrepisStopy {
     pub povodny: Option<bool>,
     /// predvolená (pri titulkoch; pri zvuku je predvolený vždy prvý)
     pub predvolena: bool,
+    /// vlastná značka stopy (None = ostane tá, ktorú má stopa vo vstupe)
+    pub znacka: Option<String>,
 }
 
 struct Vyber {
@@ -112,6 +116,9 @@ fn vyber(vstupy: &[Vstup]) -> Vysledok<Vyber> {
                     predvolena: druh == Druh::Video
                         || prvy_zvuk
                         || (druh == Druh::Titulky && prepis.map_or(v.predvolena, |p| p.predvolena)),
+                    znacka: prepis
+                        .map_or_else(|| v.znacka.clone(), |p| p.znacka.clone())
+                        .or_else(|| info.znacka.clone()),
                     // titulky v inom jazyku nie sú „dabing“ – pri nich sa označí len pôvodný jazyk
                     povodna: match druh {
                         Druh::Video => None,
@@ -436,4 +443,73 @@ fn spoj_mp4(vstupy: &[Vstup], docasny: &Path, doplnky: &Doplnky) -> Vysledok<Vec
         return zle("obrázok videa");
     }
     Ok(pocty)
+}
+
+#[cfg(test)]
+mod testy {
+    use super::*;
+
+    #[test]
+    fn znacka_stopy_prezije_prebalenia() {
+        let d = std::env::temp_dir().join(format!("kometa-znacka-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let srt = d.join("a.srt");
+        std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:01,000\nAhoj\n").unwrap();
+        let vstup = |cesta: &Path, znacka: Option<&str>| Vstup {
+            cesta: cesta.to_path_buf(),
+            druh: "titulky".into(),
+            jazyk: None,
+            nazov: None,
+            povodny: None,
+            predvolena: false,
+            prepis: vec![],
+            znacka: znacka.map(str::to_string),
+        };
+        let z = r#"{"model":"skúška","rev":3}"#;
+        for pripona in ["mkv", "mp4"] {
+            let a = d.join(format!("a.{pripona}"));
+            let pridlha = "x".repeat(super::super::ZNACKA_NAJVIAC + 1);
+            spoj(
+                &[
+                    vstup(&srt, None),
+                    vstup(&srt, Some(z)),
+                    vstup(&srt, Some(&pridlha)),
+                ],
+                &a,
+                "Film",
+            )
+            .unwrap();
+            let znacky = |p: &Path| -> Vec<Option<String>> {
+                let c = otvor(p).unwrap();
+                c.stopy().iter().map(|s| s.znacka.clone()).collect()
+            };
+            let cakam = vec![None, Some(z.to_string()), None];
+            assert_eq!(znacky(&a), cakam, "{pripona}");
+            let b = d.join(format!("b.{pripona}"));
+            let c = d.join(format!("c.{pripona}"));
+            spoj(&[vstup(&a, None)], &b, "Film").unwrap();
+            spoj(&[vstup(&b, None)], &c, "Film").unwrap();
+            assert_eq!(znacky(&c), cakam, "{pripona} po dvoch prebaleniach");
+            // poškodená značka (nie UTF-8) = žiadna, nie chyba
+            let mut b = std::fs::read(&c).unwrap();
+            let i = b.windows(8).position(|w| w == b"{\"model\"").unwrap();
+            b[i] = 0xFF;
+            std::fs::write(&c, b).unwrap();
+            assert_eq!(znacky(&c), vec![None; 3], "{pripona}: poškodená");
+            // FFmpeg súbor so značkou prečíta bez hlásenia
+            if let Ok(o) = std::process::Command::new("ffprobe")
+                .args(["-v", "warning", "-show_streams"])
+                .arg(&a)
+                .output()
+            {
+                assert!(
+                    o.status.success() && o.stderr.is_empty(),
+                    "{pripona}: {}",
+                    String::from_utf8_lossy(&o.stderr)
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

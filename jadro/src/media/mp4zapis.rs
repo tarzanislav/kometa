@@ -194,7 +194,12 @@ struct OpisStopy {
     roly: Vec<&'static str>,
     /// ID kapitolovej stopy (tref/chap)
     kapitoly: Option<u32>,
+    /// vlastná značka stopy ([`ZNACKA_STOPY`])
+    znacka: Option<String>,
 }
+
+/// Vlastná značka stopy: box `uuid` v `udta` stopy s týmto 16-bajtovým typom, za ním text UTF-8.
+pub(super) const ZNACKA_STOPY: [u8; 16] = *b"KOMETA_PREKLAD\0\x01";
 
 const SCHEMA_ROL: &str = "urn:mpeg:dash:role:2011";
 
@@ -445,6 +450,7 @@ fn opis(
         vyska,
         roly,
         kapitoly,
+        znacka: super::znacka_na_zapis(s.znacka.as_deref()).map(str::to_string),
     })
 }
 
@@ -602,6 +608,9 @@ fn trak(id: u32, o: &OpisStopy, t: &Tabulky, co64: bool) -> Vec<u8> {
         k.push(0);
         u.extend(plny(b"kind", 0, 0, &k));
     }
+    if let Some(z) = &o.znacka {
+        u.extend(bx(b"uuid", &[&ZNACKA_STOPY[..], z.as_bytes()].concat()));
+    }
     let udta = bx(b"udta", &u);
     bx(b"trak", &[tkhd, tref, edts, mdia, udta].concat())
 }
@@ -716,6 +725,7 @@ impl ZapisovacMp4 {
                     vyska: 0,
                     roly: vec![],
                     kapitoly: None,
+                    znacka: None,
                 };
                 traky.extend(trak(id, &o, &t, co64));
             }

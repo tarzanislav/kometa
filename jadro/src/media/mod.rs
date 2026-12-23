@@ -69,6 +69,8 @@ pub struct InfoStopy {
     pub jazyk: Option<String>,
     /// Názov stopy zo zdroja (Matroska Name), ak ho zdroj uvádza.
     pub nazov: Option<String>,
+    /// Vlastná značka Komety pri stope (pozri [`znacka_na_zapis`]).
+    pub znacka: Option<String>,
 }
 
 impl InfoStopy {
@@ -206,6 +208,22 @@ pub fn orez_utf8(t: &str, max: usize) -> &str {
         k -= 1;
     }
     &t[..k]
+}
+
+/// Najväčšia dĺžka značky stopy v bajtoch.
+pub const ZNACKA_NAJVIAC: usize = 8 << 10;
+
+/// Značka stopy = krátky text, ktorý si Kometa uloží k stope a neskôr ho prečíta (napr. pôvod
+/// prekladu titulkov). V MKV je to značka `KOMETA_PREKLAD` s cieľom na UID stopy, v MP4 vlastný
+/// údaj v `udta` stopy; prehrávače ju ignorujú. Prázdna alebo pridlhá sa nezapíše.
+pub fn znacka_na_zapis(z: Option<&str>) -> Option<&str> {
+    z.filter(|z| !z.trim().is_empty() && z.len() <= ZNACKA_NAJVIAC)
+}
+
+/// Značka stopy z bajtov súboru; poškodená (nie UTF-8, prázdna, pridlhá) = žiadna, nikdy chyba.
+pub fn znacka_z_bajtov(d: &[u8]) -> Option<String> {
+    let t = std::str::from_utf8(d).ok()?.trim_end_matches('\0');
+    znacka_na_zapis(Some(t)).map(str::to_string)
 }
 
 /// Čítač kontajnera: najprv opis stôp, potom vzorky v poradí dekódovania (v rámci stopy).
