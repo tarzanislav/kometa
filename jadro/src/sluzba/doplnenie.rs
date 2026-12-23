@@ -12,7 +12,7 @@
 
 use super::fronta::Stav;
 use super::jazyky::stopy;
-use super::spracovanie::titulky::iris;
+use super::spracovanie::titulky::{evidencia, iris};
 use super::spracovanie::titulky::vloz::{self, Vlozenie};
 use super::spracovanie::titulky::ziskaj::{self, Ciele, Ziadost};
 use super::spracovanie::ulohy::Rad;
@@ -257,6 +257,7 @@ async fn jedna(v: &Arc<Vnutro>, id: &str) -> Vysledok<Doplnene> {
         uz_ma: &mame,
         prekladac,
         odlozit_iris: false,
+        sposob: "doplnenie",
         priebeh: Some(priebeh),
     };
     let tmp = cesta
@@ -266,6 +267,7 @@ async fn jedna(v: &Arc<Vnutro>, id: &str) -> Vysledok<Doplnene> {
     tokio::fs::create_dir_all(&tmp).await?;
     let vysledok = async {
         let mut z = ziskaj::ziskaj(&ziadost, &tmp, &CancellationToken::new()).await?;
+        evidencia::zapis_ziskane(&z);
         // kódy dvojpísmenovo (ako jazyky stôp súboru)
         for s in &mut z.stopy {
             s.kod = dvojpismenovy(&s.kod);

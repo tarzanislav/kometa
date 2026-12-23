@@ -6,6 +6,9 @@
 //! YouTube. Sťahovanie z YouTube (šetrnosť, pauza po odmietnutí) je v
 //! [`crate::sluzba::titulky`]; rad prekladov a priečinok prekladov v [`crate::sluzba::preklady`].
 
+pub mod evidencia;
 pub mod iris;
+pub mod porovnanie;
+pub mod povod;
 pub mod vloz;
 pub mod ziskaj;

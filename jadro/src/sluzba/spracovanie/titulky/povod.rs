@@ -64,6 +64,9 @@ pub struct Stitok {
     /// odtlačok textu titulkov – keď nesedí, titulky niekto upravil a Kometa sa ich nedotkne
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    /// odtlačok titulkov originálu, z ktorých sa prekladalo (keď nie sú vo videu, evidencia ich má)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub original: String,
     /// záznam o pôvode, ako ho dal prekladač – celý a bez zmeny
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub povod: Value,
@@ -98,6 +101,7 @@ impl Stitok {
             do_: crate::jazyk::zaklad(do_),
             vymena: String::new(),
             text: super::evidencia::odtlacok_textu(t),
+            original: String::new(),
             povod,
             ostatne: Map::new(),
         }
@@ -241,6 +245,9 @@ pub struct Krok {
     pub revizia: String,
     #[serde(default)]
     pub sha256: String,
+    /// počet lúčov, s ktorým sa prekladalo (1 = greedy)
+    #[serde(default)]
+    pub luce: usize,
 }
 
 impl Krok {
@@ -251,8 +258,8 @@ impl Krok {
 }
 
 /// Záznam o pôvode prekladu, ako ho raz vráti spoločné jadro: modely reťaze, verzia jadra, číslo
-/// správania prekladu a nastavenia, ktoré menia text. `luce` = počet lúčov (1 = greedy).
-pub fn zostav(kroky: &[Krok], luce: usize) -> Value {
+/// správania prekladu a nastavenia, ktoré menia text.
+pub fn zostav(kroky: &[Krok], rezim: Rezim) -> Value {
     let v = vydania();
     let teraz = v.last();
     json!({
@@ -261,8 +268,10 @@ pub fn zostav(kroky: &[Krok], luce: usize) -> Value {
         "spravanie": teraz.map(|v| v.spravanie).unwrap_or(0),
         "kroky": kroky,
         "nastavenia": {
-            "hladanie": if luce <= 1 { "greedy" } else { "luc" },
-            "luce": luce.max(1),
+            "hladanie": match rezim {
+                Rezim::Presny => "luc",
+                Rezim::Rychly => "greedy",
+            },
             // súbory pojmov, slovníka, zakázaných slov a adaptéra Kometa zatiaľ nepoužíva
             "pojmy": null,
             "slovnik": null,
@@ -468,6 +477,7 @@ mod testy {
             model: format!("skúšobný {par}"),
             revizia: "r1".into(),
             sha256: "ab".repeat(32),
+            luce: 4,
         }
     }
 
@@ -476,7 +486,14 @@ mod testy {
             .iter()
             .map(|p| krok(p))
             .collect();
-        let mut p = zostav(&kroky, if hladanie == "greedy" { 1 } else { 4 });
+        let mut p = zostav(
+            &kroky,
+            if hladanie == "greedy" {
+                Rezim::Rychly
+            } else {
+                Rezim::Presny
+            },
+        );
         p["jadro"] = json!(jadro);
         Stitok::novy(IRIS, "ru", do_, "rad", p, &t("Ahoj"))
     }

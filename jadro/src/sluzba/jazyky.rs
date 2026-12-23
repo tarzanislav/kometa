@@ -5,6 +5,7 @@
 
 use super::nazvy_yt::{self, NazvyVidea, Volba};
 use super::preklady::{self, DoplnkyListka, Listok, StopaListka};
+use super::spracovanie::titulky::evidencia;
 use super::spracovanie::titulky::iris::{self, IrisPrekladac};
 use super::spracovanie::titulky::vloz::{self, Existujuce};
 use super::spracovanie::titulky::ziskaj::{self, Ciele, Odlozene, Prekladac, Ziadost};
@@ -1198,9 +1199,11 @@ async fn stiahni_titulky(
         uz_ma: &[],
         prekladac: iris.as_ref().ok().cloned(),
         odlozit_iris: u.polozka.is_some(),
+        sposob: "jazykove_stopy",
         priebeh: Some(priebeh),
     };
     let vysledok = ziskaj::ziskaj(&ziadost, tmp, z).await?;
+    evidencia::zapis_ziskane(&vysledok);
     if !vysledok.stopy.is_empty() {
         r.zapis(format!(
             "💬 Titulky: {}",
@@ -1306,6 +1309,9 @@ async fn zaloz_listok(
             t.original,
             true,
         ));
+        if let (Some(s), Some(z)) = (stopy.last_mut(), &t.znacka) {
+            s.znacka = z.clone();
+        }
     }
     let zdroj = match stopy
         .iter()

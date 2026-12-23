@@ -25,9 +25,11 @@
 //! len výslovným „Zrušiť preklad“ (súbory ostanú).
 
 use super::fronta::PrekladPolozky;
+use super::spracovanie::titulky::evidencia;
 use super::spracovanie::titulky::iris::IrisPrekladac;
+use super::spracovanie::titulky::povod::{self, Stitok};
 use super::spracovanie::titulky::vloz::{self, Vlozenie};
-use super::spracovanie::titulky::ziskaj::{self, Stopa};
+use super::spracovanie::titulky::ziskaj::{self, Prekladac, Stopa};
 use super::spracovanie::ulohy::Rad;
 use super::titulky::Povod;
 use super::Vnutro;
@@ -263,6 +265,9 @@ pub struct StopaListka {
     /// vloží sa do videa (titulky originálu len ako podklad prekladu sa nevkladajú)
     #[serde(default = "ano")]
     pub vlozit: bool,
+    /// štítok strojového prekladu – značka stopy vo videu (pozri [`Stitok`])
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub znacka: String,
 }
 
 fn ano() -> bool {
@@ -301,6 +306,7 @@ impl StopaListka {
             z,
             original,
             vlozit,
+            znacka: String::new(),
         }
     }
     pub fn povod(&self) -> Povod {
@@ -897,6 +903,29 @@ fn citaj_srt(p: &Path) -> Vysledok<Vec<Titulok>> {
     Ok(crate::media::srt::z_vtt(t.trim_start_matches('\u{feff}')))
 }
 
+/// Preložené titulky jazyka so štítkom.
+type Oznacene = (String, Vec<Titulok>, Stitok);
+
+/// Pridá k prekladom IRIS štítky (čím a akou cestou vznikli). Číta súbory modelov – volaj mimo
+/// vlákien async.
+fn oznac(
+    p: &IrisPrekladac,
+    hotove: Vec<(String, Vec<Titulok>)>,
+    z: &str,
+    sposob: &str,
+    original: &str,
+) -> Vec<Oznacene> {
+    hotove
+        .into_iter()
+        .map(|(kod, t)| {
+            let zaznam = p.povod(&zaklad(z), &zaklad(&kod)).unwrap_or_default();
+            let mut s = Stitok::novy(povod::IRIS, z, &kod, sposob, zaznam, &t);
+            s.original = original.to_string();
+            (kod, t, s)
+        })
+        .collect()
+}
+
 /// Poradie titulkov vo videu: CZ, SK, EN, ostatné, originál na konci.
 fn poradie(t: &StopaListka) -> (bool, usize) {
     (
@@ -947,19 +976,27 @@ async fn vykonaj(v: &Arc<Vnutro>, l: &mut Listok, zrus: &CancellationToken) -> V
         let (v2, l2, zr) = (v.clone(), l.clone(), zrus.clone());
         let pocet = ciele.len().max(1) as f64;
         let ciele2 = ciele.clone();
+        // titulky originálu nebudú vo videu ani vedľa neho: odložia sa do evidencie, aby sa video
+        // dalo v budúcnosti preložiť znova
+        let original = if l.doplnky.is_some() && l.titulky.iter().any(|t| t.original && !t.vlozit) {
+            evidencia::odloz_original(&zdroj)
+        } else {
+            String::new()
+        };
         let hotove = tokio::task::spawn_blocking(move || {
-            ziskaj::preloz_iris(&p, &zdroj, &z, &ciele2, &zr, &|j, h, s| {
+            let hotove = ziskaj::preloz_iris(&p, &zdroj, &z, &ciele2, &zr, &|j, h, s| {
                 let i = ciele2.iter().position(|c| zaklad(c) == j).unwrap_or(0) as f64;
                 let podiel = (i + h as f64 / s.max(1) as f64) / pocet;
                 hlas_priebeh(&v2, &l2, &ziskaj::text_priebehu(j, h, s), Some(podiel));
-            })
+            })?;
+            Ok(oznac(&p, hotove, &z, "rad", &original))
         })
         .await
         .map_err(|e| Chyba::Ine(format!("preklad sa prerušil: {e}")))?;
         if zrus.is_cancelled() {
             return Err(Chyba::Pauza);
         }
-        let hotove = hotove.map_err(|e| match e {
+        let hotove: Vec<Oznacene> = hotove.map_err(|e| match e {
             Chyba::Pauza => Chyba::Pauza,
             e => Chyba::Ine(format!(
                 "strojový preklad IRIS zlyhal: {}",
@@ -979,10 +1016,11 @@ async fn vykonaj(v: &Arc<Vnutro>, l: &mut Listok, zrus: &CancellationToken) -> V
         } else {
             kmen
         };
-        for (kod, t) in hotove {
+        for (kod, t, stitok) in hotove {
             if t.is_empty() {
                 continue;
             }
+            evidencia::zapis(&stitok);
             let c = vloz::jedinecna(priecinok.join(format!("{kmen}.{}.srt", zaklad(&kod))));
             tokio::fs::write(&c, crate::media::srt::na_srt(&t)).await?;
             let meno = c
@@ -995,8 +1033,10 @@ async fn vykonaj(v: &Arc<Vnutro>, l: &mut Listok, zrus: &CancellationToken) -> V
                     .unwrap_or("und"),
             };
             l.titulky.retain(|x| !(x.povod == "iris" && x.kod == kod));
-            l.titulky
-                .push(StopaListka::z_povodu(&kod, &meno, povod, false, true));
+            l.titulky.push(StopaListka {
+                znacka: stitok.znacka(),
+                ..StopaListka::z_povodu(&kod, &meno, povod, false, true)
+            });
         }
         if !l.titulky.iter().any(|t| t.povod == "iris") {
             return Err(Chyba::Ine("strojový preklad IRIS je prázdny".into()));
@@ -1051,7 +1091,7 @@ async fn vykonaj(v: &Arc<Vnutro>, l: &mut Listok, zrus: &CancellationToken) -> V
                 cesta: priecinok.join(&t.subor),
                 povod: t.povod(),
                 original: t.original,
-                znacka: None,
+                znacka: Some(t.znacka.clone()).filter(|z| !z.is_empty()),
             })
             .collect();
         let povodne = vloz::stopy_suboru(&video).await?;
@@ -1763,11 +1803,14 @@ pub async fn preloz_subor(
         return Err(Chyba::Ine("titulky už sú v cieľovom jazyku".into()));
     }
     let (z2, c2) = (z.clone(), ciele.clone());
-    let hotove = tokio::task::spawn_blocking(move || {
-        ziskaj::preloz_iris(&p, &zdroj, &z2, &c2, &CancellationToken::new(), &*priebeh)
+    let hotove = tokio::task::spawn_blocking(move || -> Vysledok<Vec<Oznacene>> {
+        let hotove =
+            ziskaj::preloz_iris(&p, &zdroj, &z2, &c2, &CancellationToken::new(), &*priebeh)?;
+        Ok(oznac(&p, hotove, &z2, "prikaz", ""))
     })
     .await
     .map_err(|e| Chyba::Ine(e.to_string()))??;
+    hotove.iter().for_each(|(_, _, s)| evidencia::zapis(s));
     let dir = subor.parent().unwrap_or(Path::new(".")).to_path_buf();
     let kmen = subor
         .file_stem()
@@ -1780,7 +1823,7 @@ pub async fn preloz_subor(
             .map(|(k, _)| k.to_string())
             .unwrap_or(kmen);
         let mut out = vec![];
-        for (kod, t) in hotove {
+        for (kod, t, _) in hotove {
             let c = vloz::jedinecna(dir.join(format!("{kmen}.{kod}.srt")));
             tokio::fs::write(&c, crate::media::srt::na_srt(&t)).await?;
             out.push(c);
@@ -1794,7 +1837,7 @@ pub async fn preloz_subor(
             z: crate::jazyk::podla_kodu(&z).map(|j| j.kod).unwrap_or("und"),
         };
         let mut stopy = vec![];
-        for (kod, t) in &hotove {
+        for (kod, t, stitok) in &hotove {
             let c = tmp.join(format!("{kod}.srt"));
             tokio::fs::write(&c, crate::media::srt::na_srt(t)).await?;
             stopy.push(Stopa {
@@ -1802,7 +1845,7 @@ pub async fn preloz_subor(
                 cesta: c,
                 povod,
                 original: false,
-                znacka: None,
+                znacka: Some(stitok.znacka()),
             });
         }
         let s3 = subor.to_path_buf();

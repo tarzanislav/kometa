@@ -3,6 +3,8 @@
 //! - `evidencia/` – kópia štítku každého prekladu ([`Stitok`]) podľa **odtlačku textu** titulkov.
 //!   Vďaka nej sa spozná aj .srt vedľa videa (štítok nemá kam zapísať) – premenovaný či presunutý –
 //!   a zároveň sa spozná, že titulky niekto upravil (odtlačok nesedí = pôvod je neznámy).
+//! - `originaly/` – titulky originálu videí, do ktorých sa nevkladali („Originál“ nebol zvolený): bez
+//!   nich by sa video už nikdy nedalo preložiť znova.
 //! - `overene/` – video, pri ktorom nový preklad vyšiel rovnaký ako starý: súbor sa nemenil, len sa
 //!   vie, že je preložený novým prekladačom.
 //! - `predosle/` – preklady odložené pri výmene (.srt) a záznam, z ktorého sa dajú vrátiť.
@@ -72,6 +74,18 @@ pub fn zapis(s: &Stitok) {
     }
 }
 
+/// Zapíše kópie štítkov získaných stôp (tých, ktoré sú strojovým prekladom) a odloží titulky
+/// originálu, keď medzi stopami nie sú.
+pub fn zapis_ziskane(z: &super::ziskaj::Ziskane) {
+    if let Some(t) = &z.podklad {
+        odloz_original(t);
+    }
+    z.stopy
+        .iter()
+        .filter_map(|s| Stitok::z_textu(s.znacka.as_deref()?))
+        .for_each(|s| zapis(&s));
+}
+
 /// Štítok titulkov podľa ich textu (titulky, ktoré Kometa nepozná alebo ich niekto upravil: None).
 pub fn najdi(t: &[Titulok]) -> Option<Stitok> {
     if t.is_empty() {
@@ -84,6 +98,27 @@ pub fn najdi(t: &[Titulok]) -> Option<Stitok> {
 pub fn najdi_srt(p: &Path) -> Option<Stitok> {
     let t = std::fs::read_to_string(p).ok()?;
     najdi(&crate::media::srt::z_vtt(t.trim_start_matches('\u{feff}')))
+}
+
+/// Odloží titulky originálu, ktoré nebudú vo videu ani vedľa neho; vráti ich odtlačok.
+pub fn odloz_original(t: &[Titulok]) -> String {
+    let h = odtlacok_textu(t);
+    let c = koren().join("originaly").join(format!("{h}.srt"));
+    if !c.exists() {
+        let _ = std::fs::create_dir_all(c.parent().unwrap_or(&c));
+        let _ = std::fs::write(&c, crate::media::srt::na_srt(t));
+    }
+    h
+}
+
+/// Odložené titulky originálu podľa odtlačku.
+pub fn original(odtlacok: &str) -> Option<Vec<Titulok>> {
+    if !platne_id(odtlacok) {
+        return None;
+    }
+    let c = koren().join("originaly").join(format!("{odtlacok}.srt"));
+    let t = crate::media::srt::z_vtt(&std::fs::read_to_string(c).ok()?);
+    (!t.is_empty()).then_some(t)
 }
 
 // ---------------------------------------------------------------------------------------------
