@@ -481,8 +481,10 @@ fn uprav_trak(
             b"tref" => {
                 let telo = prepis(telo, &mut |typ, ids| {
                     let nech: Vec<u8> = ids
-                        .chunks_exact(4)
-                        .filter(|i| !vynechane.contains(&be32(i)))
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .filter(|i| !vynechane.contains(&be32(&i[..])))
                         .flatten()
                         .copied()
                         .collect();
