@@ -197,7 +197,7 @@ pub fn doplnky_suboru(cesta: &Path) -> Vysledok<DoplnkySuboru> {
 fn dovod_strat(d: &DoplnkySuboru) -> Option<String> {
     (!d.nepreniesie.is_empty()).then(|| {
         format!(
-            "súbor má {}, čo Kometa pri vkladaní titulkov nevie zachovať – súbor ostal bez zmeny",
+            "Kometa by pri vkladaní titulkov nevedela zachovať všetko ({}) – súbor ostal bez zmeny",
             d.nepreniesie.join(", ")
         )
     })
