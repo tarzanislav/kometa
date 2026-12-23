@@ -1897,7 +1897,7 @@ fn polozka_pre_okno(p: &Polozka) -> Value {
         "titulky_dovod": p.titulky_dovod,
         "preklad": p.preklad.as_ref().map(|x| json!({
             "stav": x.stav, "uloha": x.uloha, "jazyky": x.jazyky, "dovod": x.dovod,
-            "text": x.text, "podiel": x.podiel, "chraneny": x.chraneny(),
+            "text": x.text, "podiel": x.podiel, "chraneny": x.chraneny(), "vymena": x.vymena,
         })),
         "davka": p.priecinok,
         "treba_heslo": p.treba_heslo,

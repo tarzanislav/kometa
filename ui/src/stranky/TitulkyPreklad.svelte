@@ -1,11 +1,14 @@
 <script lang="ts">
   // Karta Titulky a preklad: vlastné videá, titulky aj celé priečinky (napr. z „1 Na preklad“) do radu
   // offline prekladu IRIS; rad prekladov (aj videá z YouTube), Zrušiť preklad, priečinok prekladov.
+  // Druhá časť „Staršie preklady“ je v StarsiePreklady.svelte.
   import { app, skus, toast } from '../lib/app.svelte'
   import { pocet } from '../lib/format'
   import type { UlohaPrekladu } from '../lib/typy'
   import Ikona from '../components/Ikona.svelte'
   import Kometa from '../components/Kometa.svelte'
+  import Segment from '../components/Segment.svelte'
+  import StarsiePreklady from './StarsiePreklady.svelte'
 
   interface Stopa {
     index: number
@@ -46,6 +49,7 @@
   const zapnuty = $derived(app.nastavenia?.preklad_zapnute !== false)
   const jazykyVolby = $derived(app.init?.jazyky_bezne ?? [])
 
+  let cast = $state<'nove' | 'starsie'>('nove')
   let subory = $state<Najdeny[]>([])
   let oznacene = $state<Set<string>>(new Set())
   let ciele = $state<string[]>(['cs', 'sk'])
@@ -132,7 +136,14 @@
   async function zrusit(u: UlohaPrekladu) {
     potvrdit = ''
     if (await skus<boolean>('preklad_uloha_zrusit', u.id))
-      toast('Preklad je zrušený. Súbory ostali v priečinku „2 Prekladá sa“.', 'ok')
+      toast(
+        u.druh ? 'Zrušené. Video ostalo, ako bolo.' : 'Preklad je zrušený. Súbory ostali v priečinku „2 Prekladá sa“.',
+        'ok',
+      )
+  }
+
+  async function vratit(u: UlohaPrekladu) {
+    if (await skus<string>('preklady_vratit', u.predosly, u.cesta)) toast('Predošlý preklad sa vráti – je v rade prekladov.', 'ok')
   }
 
   function nazovJazyka(kod: string): string {
@@ -190,11 +201,20 @@
           <li class={u.stav}>
             <div class="uloha-hlava">
               <strong class="vyber-text" title={u.subor}>{u.nazov}</strong>
-              <span class="male tlmene">{u.ciele.map((c) => c.toUpperCase()).join(', ')}{u.polozka ? ' · z YouTube' : ''}</span>
+              <span class="male tlmene">{u.ciele.map((c) => c.toUpperCase()).join(', ')}{u.druh === 'vymena'
+                  ? ' · výmena prekladu'
+                  : u.druh === 'vratenie'
+                    ? ' · návrat predošlého'
+                    : u.polozka
+                      ? ' · z YouTube'
+                      : ''}</span>
               <span class="male stav">{STAVY[u.stav]}</span>
               {#if u.stav === 'hotovo' && u.vysledok}
                 <button class="tl ikona" title="Ukázať v priečinku" aria-label="Ukázať {u.nazov} v priečinku"
                   onclick={() => skus('otvorit_subor', u.vysledok)}><Ikona meno="priecinok" velkost={16} /></button>
+              {/if}
+              {#if u.stav === 'hotovo' && u.predosly}
+                <button class="tl male-tl" onclick={() => vratit(u)}>Vrátiť predošlý preklad</button>
               {/if}
               {#if u.stav === 'chyba'}
                 <button class="tl male-tl" onclick={() => skus('preklad_uloha_znova', u.id)}>Skúsiť znova</button>
@@ -202,7 +222,7 @@
               {#if ['caka', 'bezi', 'chyba'].includes(u.stav)}
                 {#if potvrdit === u.id}
                   <span class="potvrdenie" role="alertdialog" aria-label="Zrušiť preklad {u.nazov}">
-                    <span class="male">Súbory ostanú v „2 Prekladá sa“.</span>
+                    <span class="male">{u.druh ? 'Video ostane, ako je.' : 'Súbory ostanú v „2 Prekladá sa“.'}</span>
                     <button class="tl male-tl nebezpecne" onclick={() => zrusit(u)}>Áno, zrušiť preklad</button>
                     <button class="tl male-tl tiche" onclick={() => (potvrdit = '')}>Nie</button>
                   </span>
@@ -226,100 +246,115 @@
     </section>
   {/if}
 
-  <section class="plocha krok" aria-labelledby="h-vyber">
-    <h2 id="h-vyber"><span class="cislo">1</span> Vyber videá, titulky alebo priečinky</h2>
-    <div class="vyber-suborov">
-      <button class="tl" onclick={() => vybrat(false)} disabled={nacitava}>
-        <Ikona meno="subor" velkost={16} /> Pridať súbory…
-      </button>
-      <button class="tl" onclick={() => vybrat(true)} disabled={nacitava}>
-        <Ikona meno="priecinok" velkost={16} /> Pridať priečinok…
-      </button>
-    </div>
-    <form class="cesta" onsubmit={nacitatCestu}>
-      <label class="skryte" for="preklad-cesta">Cesta k súboru alebo priečinku</label>
-      <input id="preklad-cesta" class="pole" bind:value={cesta} placeholder="alebo vlož cestu k súboru či priečinku"
-        autocomplete="off" spellcheck="false" />
-      <button class="tl" type="submit" disabled={nacitava || !cesta.trim()}>Načítať</button>
-    </form>
-    {#if nacitava}<p class="male tlmene" role="status">Hľadám titulky…</p>{/if}
-    {#if subory.length}
-      <div class="zoznam-hlava">
-        <span class="male tlmene">{pocet(subory.length, 'súbor', 'súbory', 'súborov')}, označené {vybrane.length}</span>
-        <button class="tl tiche" onclick={() => ((subory = []), (oznacene = new Set()))}>
-          <Ikona meno="vycistit" velkost={16} /> Vyčistiť zoznam
+  <div class="casti">
+    <Segment
+      popis="Nové alebo staršie preklady"
+      moznosti={[
+        { id: 'nove', text: 'Preložiť nové' },
+        { id: 'starsie', text: 'Staršie preklady' },
+      ]}
+      bind:hodnota={cast}
+    />
+  </div>
+
+  {#if cast === 'starsie'}
+    <StarsiePreklady />
+  {:else}
+    <section class="plocha krok" aria-labelledby="h-vyber">
+      <h2 id="h-vyber"><span class="cislo">1</span> Vyber videá, titulky alebo priečinky</h2>
+      <div class="vyber-suborov">
+        <button class="tl" onclick={() => vybrat(false)} disabled={nacitava}>
+          <Ikona meno="subor" velkost={16} /> Pridať súbory…
+        </button>
+        <button class="tl" onclick={() => vybrat(true)} disabled={nacitava}>
+          <Ikona meno="priecinok" velkost={16} /> Pridať priečinok…
         </button>
       </div>
-      <ul class="subory" aria-label="Súbory na preklad">
-        {#each subory as s (s.cesta)}
-          <li class:chyba={!!s.chyba}>
-            <input type="checkbox" checked={oznacene.has(s.cesta)} disabled={!!s.chyba} onchange={() => prepni(s.cesta)}
-              aria-label="Preložiť {s.meno}" />
-            <div class="subor-text">
-              <div class="subor-nazov">
-                <strong class="vyber-text" title={s.cesta}>{s.meno}</strong>
-                {#if s.priecinok}<span class="male tlmene">priečinok sa presunie celý</span>{/if}
-                {#if s.na_preklad}<span class="male tlmene">z „1 Na preklad“</span>{/if}
-              </div>
-              {#if s.chyba}
-                <span class="male chyba-text">{s.chyba}</span>
-              {:else}
-                <span class="male tlmene volby-suboru">
-                  {#if s.titulky.length > 1}
+      <form class="cesta" onsubmit={nacitatCestu}>
+        <label class="skryte" for="preklad-cesta">Cesta k súboru alebo priečinku</label>
+        <input id="preklad-cesta" class="pole" bind:value={cesta} placeholder="alebo vlož cestu k súboru či priečinku"
+          autocomplete="off" spellcheck="false" />
+        <button class="tl" type="submit" disabled={nacitava || !cesta.trim()}>Načítať</button>
+      </form>
+      {#if nacitava}<p class="male tlmene" role="status">Hľadám titulky…</p>{/if}
+      {#if subory.length}
+        <div class="zoznam-hlava">
+          <span class="male tlmene">{pocet(subory.length, 'súbor', 'súbory', 'súborov')}, označené {vybrane.length}</span>
+          <button class="tl tiche" onclick={() => ((subory = []), (oznacene = new Set()))}>
+            <Ikona meno="vycistit" velkost={16} /> Vyčistiť zoznam
+          </button>
+        </div>
+        <ul class="subory" aria-label="Súbory na preklad">
+          {#each subory as s (s.cesta)}
+            <li class:chyba={!!s.chyba}>
+              <input type="checkbox" checked={oznacene.has(s.cesta)} disabled={!!s.chyba} onchange={() => prepni(s.cesta)}
+                aria-label="Preložiť {s.meno}" />
+              <div class="subor-text">
+                <div class="subor-nazov">
+                  <strong class="vyber-text" title={s.cesta}>{s.meno}</strong>
+                  {#if s.priecinok}<span class="male tlmene">priečinok sa presunie celý</span>{/if}
+                  {#if s.na_preklad}<span class="male tlmene">z „1 Na preklad“</span>{/if}
+                </div>
+                {#if s.chyba}
+                  <span class="male chyba-text">{s.chyba}</span>
+                {:else}
+                  <span class="male tlmene volby-suboru">
+                    {#if s.titulky.length > 1}
+                      <label>
+                        Titulky
+                        <select class="vyber maly" value={s.stopa} onchange={(e) => nastavStopu(s, +(e.currentTarget as HTMLSelectElement).value)}
+                          aria-label="Titulky na preklad – {s.meno}">
+                          {#each s.titulky as t (t.index)}
+                            <option value={t.index}>{t.jazyk ? nazovJazyka(t.jazyk) : 'bez jazyka'}{t.nazov ? ` – ${t.nazov}` : ''}</option>
+                          {/each}
+                        </select>
+                      </label>
+                    {:else if s.srt_vedla}
+                      <span>titulky vedľa videa (.srt)</span>
+                    {:else if s.druh === 'titulky'}
+                      <span>titulky .srt</span>
+                    {:else}
+                      <span>titulky vo videu</span>
+                    {/if}
                     <label>
-                      Titulky
-                      <select class="vyber maly" value={s.stopa} onchange={(e) => nastavStopu(s, +(e.currentTarget as HTMLSelectElement).value)}
-                        aria-label="Titulky na preklad – {s.meno}">
-                        {#each s.titulky as t (t.index)}
-                          <option value={t.index}>{t.jazyk ? nazovJazyka(t.jazyk) : 'bez jazyka'}{t.nazov ? ` – ${t.nazov}` : ''}</option>
-                        {/each}
+                      Jazyk titulkov
+                      <select class="vyber maly" bind:value={s.jazyk} aria-label="Jazyk titulkov – {s.meno}">
+                        {#if !s.jazyk}<option value="">vyber…</option>{/if}
+                        {#each jazykyVolby as [k, n] (k)}<option value={k}>{n}</option>{/each}
                       </select>
                     </label>
-                  {:else if s.srt_vedla}
-                    <span>titulky vedľa videa (.srt)</span>
-                  {:else if s.druh === 'titulky'}
-                    <span>titulky .srt</span>
-                  {:else}
-                    <span>titulky vo videu</span>
-                  {/if}
-                  <label>
-                    Jazyk titulkov
-                    <select class="vyber maly" bind:value={s.jazyk} aria-label="Jazyk titulkov – {s.meno}">
-                      {#if !s.jazyk}<option value="">vyber…</option>{/if}
-                      {#each jazykyVolby as [k, n] (k)}<option value={k}>{n}</option>{/each}
-                    </select>
-                  </label>
-                </span>
-              {/if}
-            </div>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-  </section>
+                  </span>
+                {/if}
+              </div>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
 
-  <section class="plocha krok" aria-labelledby="h-ciele">
-    <h2 id="h-ciele"><span class="cislo">2</span> Do ktorých jazykov</h2>
-    <div class="ciele" role="group" aria-label="Jazyky prekladu">
-      {#each CIELE as [kod, text] (kod)}
-        <label class="volba">
-          <input type="checkbox" checked={ciele.includes(kod)}
-            onchange={(e) => prepniCiel(kod, (e.currentTarget as HTMLInputElement).checked)} />
-          {text}
-        </label>
-      {/each}
-    </div>
-    <div class="pata">
-      <span class="male tlmene">
-        Titulky sa vložia do videa ako stopy „… – strojový preklad IRIS“. Súbor so stopami, ktoré Kometa nevie preniesť,
-        alebo s kapitolami a obrázkom dostane preklad vedľa ako .srt.
-      </span>
-      <button class="tl hlavne" disabled={!mozePrelozit} onclick={prelozit}>
-        <Ikona meno="jazyky" velkost={16} />
-        {vybrane.length ? `Preložiť ${pocet(vybrane.length, 'súbor', 'súbory', 'súborov')}` : 'Preložiť'}
-      </button>
-    </div>
-  </section>
+    <section class="plocha krok" aria-labelledby="h-ciele">
+      <h2 id="h-ciele"><span class="cislo">2</span> Do ktorých jazykov</h2>
+      <div class="ciele" role="group" aria-label="Jazyky prekladu">
+        {#each CIELE as [kod, text] (kod)}
+          <label class="volba">
+            <input type="checkbox" checked={ciele.includes(kod)}
+              onchange={(e) => prepniCiel(kod, (e.currentTarget as HTMLInputElement).checked)} />
+            {text}
+          </label>
+        {/each}
+      </div>
+      <div class="pata">
+        <span class="male tlmene">
+          Titulky sa vložia do videa ako stopy „… – strojový preklad IRIS“; kapitoly, obrázok a ostatné stopy ostanú. Súbor,
+          v ktorom je niečo, čo Kometa nevie preniesť (napr. DTS alebo PGS), dostane preklad vedľa ako .srt.
+        </span>
+        <button class="tl hlavne" disabled={!mozePrelozit} onclick={prelozit}>
+          <Ikona meno="jazyky" velkost={16} />
+          {vybrane.length ? `Preložiť ${pocet(vybrane.length, 'súbor', 'súbory', 'súborov')}` : 'Preložiť'}
+        </button>
+      </div>
+    </section>
+  {/if}
 </div>
 
 <style>
@@ -354,6 +389,9 @@
     padding: var(--s3) var(--s4);
     border-radius: var(--r-ctl);
     background: var(--warn-soft);
+  }
+  .casti {
+    margin-top: var(--s5);
   }
   .krok {
     display: grid;

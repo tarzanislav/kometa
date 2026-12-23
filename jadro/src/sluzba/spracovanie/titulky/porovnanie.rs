@@ -772,7 +772,7 @@ pub fn na_ukazku(original: &[Titulok], stary: &[Titulok], pocet: usize) -> Vec<U
                 .map(ocisteny)
                 .map(|t| t.chars().filter(|c| c.is_alphabetic()).count())
                 .sum::<usize>()
-                >= 12
+                >= 8
     };
     let mut kratke: Vec<Usek> = vec![];
     for u in useky(original, stary, &[]) {

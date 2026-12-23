@@ -59,8 +59,6 @@ pub const VRATENIE: &str = "vratenie";
 struct Najdeny {
     /// základný kód jazyka („cs“)
     jazyk: String,
-    /// kód jazyka stopy, ako je v súbore
-    kod: String,
     miesto: Miesto,
     stitok: Stitok,
 }
@@ -119,7 +117,6 @@ fn posud_stopy(
             DruhStopy::Strojovy(s) if !jazyk.is_empty() && jazyk != "und" => {
                 let n = Najdeny {
                     jazyk: jazyk.clone(),
-                    kod: k.kod,
                     miesto: k.miesto,
                     stitok: *s,
                 };
@@ -480,11 +477,12 @@ pub async fn najdi(v: &Arc<Vnutro>, cesty: Vec<PathBuf>) -> Value {
                 let skupina = srt_vedla(s);
                 videne.extend(skupina.iter().cloned());
                 videne.insert(s.clone());
-                let hlavny = skupina
-                    .iter()
-                    .find(|p| evidencia::najdi_srt(p).is_none())
-                    .unwrap_or(s);
-                out.push(starsi(hlavny, &skupina, &zaklad_cesty, &koren, &odlozene));
+                // hlavný je originál, ktorý patrí k prekladom
+                let hlavny = match rozober(s, &skupina).ok().and_then(|r| r.original) {
+                    Some((_, Zdroj::Srt(p))) => p,
+                    _ => s.clone(),
+                };
+                out.push(starsi(&hlavny, &skupina, &zaklad_cesty, &koren, &odlozene));
             }
         }
         out
@@ -821,7 +819,6 @@ fn priprav_ukazku(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StopaVymeny {
     pub jazyk: String,
-    pub kod: String,
     pub miesto: Miesto,
     /// štítok starého prekladu
     pub stary: Stitok,
@@ -927,7 +924,6 @@ pub async fn vymen(v: &Arc<Vnutro>, polozky: Vec<NaVymenu>) -> Vysledok<Value> {
                             .into_iter()
                             .map(|p| StopaVymeny {
                                 jazyk: p.jazyk,
-                                kod: p.kod,
                                 miesto: p.miesto,
                                 stary: p.stitok,
                                 novy: None,
@@ -998,7 +994,6 @@ pub fn vrat(v: &Arc<Vnutro>, id: &str, cesta: &str) -> Vysledok<Value> {
         stary_z.vymena = l.id.clone();
         stopy.push(StopaVymeny {
             jazyk: zaklad(&p.jazyk),
-            kod: p.jazyk.clone(),
             miesto: p.miesto.clone(),
             // to, čo je vo videu teraz (skontroluje sa podľa textu)
             stary: Stitok {
@@ -1173,7 +1168,7 @@ pub(super) async fn vykonaj(
             (Miesto::Stopa(i), Some(n)) => Some(Vymena {
                 stopa: *i,
                 nova: Stopa {
-                    kod: s.kod.clone(),
+                    kod: s.jazyk.clone(),
                     cesta: subor_novy(&l.id, &s.jazyk),
                     povod: n.povod_stopy(),
                     original: false,
@@ -1187,10 +1182,21 @@ pub(super) async fn vykonaj(
         match vloz::vymen(&video, &vymeny, zrus).await? {
             Vlozenie::DoSuboru => {}
             Vlozenie::Vedla(_) if zrus.is_cancelled() => return Err(Chyba::Pauza),
-            Vlozenie::Vedla(d) if x.druh == VRATENIE => {
-                return Ok(zastav(l, format!("{d} – vo videu ostal terajší preklad")))
+            Vlozenie::Vedla(d) => {
+                let c = video.clone();
+                let natrvalo = tokio::task::spawn_blocking(move || neda_sa_natrvalo(&c))
+                    .await
+                    .unwrap_or(false);
+                // plný disk alebo súbor otvorený v prehrávači: pôvodný ostal, dá sa skúsiť znova
+                if !natrvalo {
+                    return Err(Chyba::Ine(d));
+                }
+                return if x.druh == VRATENIE {
+                    Ok(zastav(l, format!("{d} – vo videu ostal terajší preklad")))
+                } else {
+                    uloz_vedla(l, &x, &d)
+                };
             }
-            Vlozenie::Vedla(d) => return uloz_vedla(l, &x, &d),
         }
     }
     vymen_srt(l, &x)?;
@@ -1228,6 +1234,21 @@ fn vymen_srt(l: &Listok, x: &VymenaListka) -> Vysledok<()> {
         }
     }
     Ok(())
+}
+
+/// Má súbor niečo, čo sa prebalením preniesť nedá (stopy DTS, PGS…)? Inak bola prekážka dočasná.
+fn neda_sa_natrvalo(video: &Path) -> bool {
+    let nezname = crate::media::otvor(video).is_ok_and(|c| {
+        vloz::da_sa_vlozit(
+            video,
+            &vloz::StopySuboru {
+                stopy: c.stopy().to_vec(),
+                nezname: c.nezname_stopy(),
+            },
+        )
+        .is_err()
+    });
+    nezname || vloz::doplnky_suboru(video).is_ok_and(|d| !d.nepreniesie.is_empty())
 }
 
 fn zaznam(l: &Listok, x: &VymenaListka, (velkost, zmenene_ms): (u64, u64)) -> Odlozene {
@@ -1426,7 +1447,7 @@ fn priprav_vymenu_blokujuco(
             )));
         }
         suhrn.pridaj(&r.suhrn);
-        std::fs::write(subor_stary(&l.id, &s.jazyk), na_srt(&stary))?;
+        odloz_stary(l, &s, &stary)?;
         std::fs::write(subor_novy(&l.id, &s.jazyk), na_srt(&r.titulky))?;
         // odtlačok výsledného textu (na niektorých miestach mohol ostať starý preklad)
         stitok.text = evidencia::odtlacok_ulozenych(&r.titulky);
@@ -1444,6 +1465,16 @@ fn priprav_vymenu_blokujuco(
     x.stopy = stopy;
     x.suhrn = suhrn;
     Ok(Ok(x))
+}
+
+/// Odloží doterajší preklad do evidencie: .srt vedľa videa ako presnú kópiu, stopu ako .srt.
+fn odloz_stary(l: &Listok, s: &StopaVymeny, titulky: &[Titulok]) -> Vysledok<()> {
+    let kam = subor_stary(&l.id, &s.jazyk);
+    match &s.miesto {
+        Miesto::Srt(m) => std::fs::copy(l.video().with_file_name(m), kam).map(|_| ())?,
+        Miesto::Stopa(_) => std::fs::write(kam, na_srt(titulky))?,
+    }
+    Ok(())
 }
 
 /// Vrátenie: vo videu musí byť presne ten preklad, ktorý tam dala výmena; ten sa odloží a späť ide
@@ -1508,8 +1539,8 @@ fn priprav_vratenie(l: &Listok, mut x: VymenaListka) -> Vysledok<Result<VymenaLi
         if let Some(n) = s.novy.as_mut() {
             n.text = evidencia::odtlacok_ulozenych(&povodny);
         }
-        std::fs::write(subor_stary(&l.id, &s.jazyk), na_srt(&teraz))?;
-        std::fs::write(subor_novy(&l.id, &s.jazyk), na_srt(&povodny))?;
+        odloz_stary(l, s, &teraz)?;
+        std::fs::copy(&zdroj, subor_novy(&l.id, &s.jazyk))?;
     }
     Ok(Ok(x))
 }

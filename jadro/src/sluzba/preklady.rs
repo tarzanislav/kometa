@@ -646,13 +646,15 @@ pub(super) fn hlas_priebeh(v: &Vnutro, l: &Listok, text: &str, podiel: Option<f6
 
 /// Stav pre okno (`stav.preklady`).
 pub fn pre_okno(v: &Vnutro) -> Value {
+    let koren = koren(v);
     let s = v.preklady.lock().unwrap();
     let (bezi, caka) = RAD.stav();
     json!({
         "ulohy": s.ulohy,
         "bezi": bezi,
         "caka": caka,
-        "priecinok": koren(v).to_string_lossy(),
+        "priecinok": koren.to_string_lossy(),
+        "prelozene": koren.join(PRELOZENE).to_string_lossy(),
         "ukazka": s.ukazka.pre_okno(),
     })
 }
