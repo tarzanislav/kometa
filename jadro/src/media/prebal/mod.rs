@@ -70,7 +70,7 @@ impl DoplnkySuboru {
 }
 
 fn chyba(t: impl std::fmt::Display) -> Chyba {
-    Chyba::Format(format!("prebalenie: {t}"))
+    Chyba::Format(t.to_string())
 }
 
 fn nesedi(t: impl std::fmt::Display) -> Chyba {
@@ -109,7 +109,10 @@ pub fn citaj(cesta: &Path) -> Vysledok<DoplnkySuboru> {
 pub fn zapis(zdroj: &Path, ciel: &Path, zmeny: &Zmeny, zrus: &dyn Fn() -> bool) -> Vysledok<()> {
     let pred = citaj(zdroj)?;
     if !pred.nepreniesie.is_empty() {
-        return Err(chyba(format!("súbor má {}", pred.nepreniesie.join(", "))));
+        return Err(chyba(format!(
+            "nevie sa zachovať: {}",
+            pred.nepreniesie.join(", ")
+        )));
     }
     let nove = || zmeny.vymeny.iter().map(|v| &v.1).chain(&zmeny.pridat);
     if nove().any(|n| n.titulky.is_empty()) {
