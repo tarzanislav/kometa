@@ -28,6 +28,9 @@ pub struct Vstup {
     /// spája len vlastný kód jadra, FFmpeg nie
     #[serde(skip)]
     pub prepis: Vec<crate::media::spajac::PrepisStopy>,
+    /// vlastná značka stopy (pozri [`crate::media::znacka_na_zapis`]); zapíše ju len vlastný kód
+    #[serde(skip)]
+    pub znacka: Option<String>,
 }
 
 /// Jazyk → ISO 639-2/B pre MKV/MP4 – z registra jazykov ([`crate::jazyk`]).
@@ -93,6 +96,7 @@ pub async fn spoj_s(vstupy: &[Vstup], ciel: &Path, doplnky: &Doplnky) -> Vysledo
                 povodny: v.povodny,
                 predvolena: v.predvolena,
                 prepis: v.prepis.clone(),
+                znacka: v.znacka.clone(),
             })
             .collect();
         let (c, d) = (ciel.to_path_buf(), doplnky.clone());

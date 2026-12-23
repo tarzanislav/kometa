@@ -41,6 +41,8 @@ pub struct StopaVystupu {
     pub predvolena: bool,
     /// v pôvodnom jazyku videa (Some(true)), preklad/dabing (Some(false)), nevie sa (None)
     pub povodna: Option<bool>,
+    /// vlastná značka stopy (pozri [`super::znacka_na_zapis`])
+    pub znacka: Option<String>,
 }
 
 fn id_bajty(id: u32) -> Vec<u8> {
@@ -163,11 +165,11 @@ fn uid(seme: u64) -> u64 {
     (z ^ (z >> 31)) | 1
 }
 
-fn stopa_prvok(cislo: usize, s: &StopaVystupu) -> Vysledok<Vec<u8>> {
+fn stopa_prvok(cislo: usize, uid_stopy: u64, s: &StopaVystupu) -> Vysledok<Vec<u8>> {
     let i = &s.info;
     let mut t = vec![];
     t.extend(uint(0xD7, cislo as u64 + 1));
-    t.extend(uint(0x73C5, uid(cislo as u64 + 7)));
+    t.extend(uint(0x73C5, uid_stopy));
     t.extend(uint(
         0x83,
         match i.druh() {
@@ -247,9 +249,23 @@ fn stopa_prvok(cislo: usize, s: &StopaVystupu) -> Vysledok<Vec<u8>> {
     Ok(prvok(0xAE, &t))
 }
 
+/// Meno značky (SimpleTag s cieľom TagTrackUID), v ktorej je vlastná značka stopy Komety.
+pub const ZNACKA_STOPY: &str = "KOMETA_PREKLAD";
+
+/// Tag s vlastnou značkou stopy (cieľ = UID stopy).
+pub(super) fn znacka_stopy(uid_stopy: u64, hodnota: &str) -> Vec<u8> {
+    let mut ciel = uint(0x68CA, 30);
+    ciel.extend(uint(0x63C5, uid_stopy));
+    let mut st = text(0x45A3, ZNACKA_STOPY);
+    st.extend(text(0x447A, "und"));
+    st.extend(uint(0x4484, 1));
+    st.extend(text(0x4487, hodnota));
+    prvok(0x7373, &[prvok(0x63C0, &ciel), prvok(0x67C8, &st)].concat())
+}
+
 const REZERVA_SEEKHEAD: usize = 256;
 
-/// Tags: údaje o celom videu (cieľ 50 = film/epizóda) – názvy podľa zoznamu značiek Matroska.
+/// Tag s údajmi o celom videu (cieľ 50 = film/epizóda) – názvy podľa zoznamu značiek Matroska.
 fn znacky(d: &Doplnky) -> Vec<u8> {
     let mut polozky: Vec<(&str, &str)> = vec![];
     if !d.titul.is_empty() {
@@ -293,7 +309,7 @@ fn znacky(d: &Doplnky) -> Vec<u8> {
         st.extend(jednoducha("TITLE", p));
         tag.extend(prvok(0x67C8, &st));
     }
-    prvok(TAGS, &prvok(0x7373, &tag))
+    prvok(0x7373, &tag)
 }
 
 /// Attachments: obrázok videa ako „cover.jpg/png“ – tak ho hľadajú prehrávače a knižnice médií.
@@ -399,12 +415,20 @@ impl ZapisovacMkv {
                                                                // Tracks
         let tracks_poz = f.stream_position()? - seg_data;
         let mut t = vec![];
+        let mut tagy = znacky(doplnky);
         for (k, s) in stopy.iter().enumerate() {
-            t.extend(stopa_prvok(k, s)?);
+            let uid_stopy = uid(k as u64 + 7);
+            t.extend(stopa_prvok(k, uid_stopy, s)?);
+            if let Some(z) = super::znacka_na_zapis(s.znacka.as_deref()) {
+                tagy.extend(znacka_stopy(uid_stopy, z));
+            }
+        }
+        if !tagy.is_empty() {
+            tagy = prvok(TAGS, &tagy);
         }
         f.write_all(&prvok(TRACKS, &t))?;
         let mut dalsie_poz = vec![];
-        for (id, telo) in [(TAGS, znacky(doplnky)), (ATTACHMENTS, prilohy(doplnky))] {
+        for (id, telo) in [(TAGS, tagy), (ATTACHMENTS, prilohy(doplnky))] {
             if !telo.is_empty() {
                 dalsie_poz.push((id, f.stream_position()? - seg_data));
                 f.write_all(&telo)?;

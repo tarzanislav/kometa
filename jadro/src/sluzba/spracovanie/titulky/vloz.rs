@@ -18,6 +18,7 @@ use crate::media::{Doplnky, Druh, InfoStopy};
 use crate::sluzba::titulky;
 use crate::spajanie::{self, Vstup};
 use std::path::{Path, PathBuf};
+use tokio_util::sync::CancellationToken;
 
 /// Ktoré titulky sa zapnú ako predvolené (index do `titulky`), alebo žiadne.
 ///
@@ -55,6 +56,7 @@ pub fn vstup(s: &Stopa, predvolena: bool) -> Vstup {
         povodny: s.original.then_some(true),
         predvolena,
         prepis: vec![],
+        znacka: s.znacka.clone(),
     }
 }
 
@@ -352,6 +354,39 @@ pub async fn vloz(
     Ok(Vlozenie::DoSuboru)
 }
 
+/// Výmena jednej stopy titulkov za novú na tom istom mieste.
+#[derive(Clone, Debug)]
+pub struct Vymena {
+    /// index stopy v súbore podľa [`stopy_suboru`]
+    pub stopa: usize,
+    pub nova: Stopa,
+}
+
+/// Vymení stopy titulkov za nové – každá nová príde na miesto starej; ostatné stopy (aj ich
+/// značky), kapitoly, obrázok a údaje ostanú a predvolené titulky sa prepočítajú
+/// ([`predvolene_titulky`]). Keď sa niečo nedá preniesť, kontrola nesedí alebo príde zrušenie,
+/// pôvodný súbor ostane bez zmeny a vráti sa [`Vlozenie::Vedla`] s dôvodom – .srt sa neukladá.
+/// Neplatný index alebo stopa, ktorá nie je titulkami, je chyba.
+pub async fn vymen(
+    cesta: &Path,
+    vymeny: &[Vymena],
+    _zrus: &CancellationToken,
+) -> Vysledok<Vlozenie> {
+    let povodne = stopy_suboru(cesta).await?;
+    for v in vymeny {
+        if povodne.stopy.get(v.stopa).map(|s| s.druh()) != Some(Druh::Titulky) {
+            return Err(Chyba::Format(format!(
+                "stopa {} súboru nie sú titulky",
+                v.stopa
+            )));
+        }
+    }
+    // TODO 2.8.1: samotná výmena príde ďalším commitom tejto vetvy; dovtedy sa súbor nemení
+    Ok(Vlozenie::Vedla(
+        "výmena titulkov v súbore ešte nie je hotová".into(),
+    ))
+}
+
 /// Prebalí súbor s novými titulkami (všetky pôvodné stopy sa skopírujú) cez dočasný súbor, ktorý
 /// sa po zápise skontroluje a až potom nahradí pôvodný (meno ostane).
 async fn prebal(
@@ -397,6 +432,7 @@ async fn prebal(
             nazov: s.nazov.clone(),
             povodny,
             predvolena: zapnut,
+            znacka: s.znacka.clone(),
         });
     }
     let mut vstupy = vec![Vstup {
@@ -532,6 +568,7 @@ mod testy {
             cesta: srt,
             povod: Povod::Autor,
             original: false,
+            znacka: None,
         };
         let video = d.join("Film.mkv");
         assert_eq!(
@@ -598,6 +635,7 @@ mod testy {
             cesta: d.join("a.srt"),
             povod: Povod::PrekladZdroja,
             original: false,
+            znacka: None,
         };
         let r = vloz(&video, &povodne, &[s], None, &Doplnky::default(), false)
             .await

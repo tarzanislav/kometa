@@ -377,6 +377,7 @@ async fn spusti(cli: Cli, zrusenie: CancellationToken) -> Vysledok<()> {
                         povodny,
                         predvolena: false,
                         prepis: vec![],
+                        znacka: None,
                     }
                 })
                 .collect();

@@ -105,6 +105,8 @@ pub struct Stopa {
     pub cesta: PathBuf,
     pub povod: Povod,
     pub original: bool,
+    /// vlastná značka stopy v súbore (pozri [`crate::media::znacka_na_zapis`])
+    pub znacka: Option<String>,
 }
 
 /// Výsledok: získané stopy a chýbajúce jazyky s dôvodom (v poradí CZ, SK, EN, ostatné).
@@ -554,6 +556,7 @@ pub async fn ziskaj(z: &Ziadost<'_>, tmp: &Path, zrus: &CancellationToken) -> Vy
                 cesta,
                 povod,
                 original: c.original,
+                znacka: None,
             }),
             None if odlozene_kody.contains(&c.kod) => {}
             None => chyba.push((
