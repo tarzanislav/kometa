@@ -25,16 +25,18 @@
 //! len výslovným „Zrušiť preklad“ (súbory ostanú).
 
 use super::fronta::PrekladPolozky;
+use super::spracovanie::titulky::evidencia;
 use super::spracovanie::titulky::iris::IrisPrekladac;
+use super::spracovanie::titulky::povod::{self, Stitok};
 use super::spracovanie::titulky::vloz::{self, Vlozenie};
-use super::spracovanie::titulky::ziskaj::{self, Stopa};
+use super::spracovanie::titulky::ziskaj::{self, Prekladac, Stopa};
 use super::spracovanie::ulohy::Rad;
 use super::titulky::Povod;
-use super::Vnutro;
+use super::{vymena, Vnutro};
 use crate::chyba::{Chyba, Vysledok};
 use crate::jazyk::zaklad;
 use crate::media::srt::Titulok;
-use crate::media::{Doplnky, Kapitola, Obal};
+use crate::media::Doplnky;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -126,6 +128,19 @@ pub fn v_prekladoch(koren: &Path, cesta: &Path) -> bool {
 /// Je cesta v „1 Na preklad“ alebo „2 Prekladá sa“ (tam Kometa nič nemaže ani nepresúva sama)?
 pub fn chraneny_subor(koren: &Path, cesta: &Path) -> bool {
     v_prekladoch(&koren.join(NA_PREKLAD), cesta) || v_prekladoch(&koren.join(PREKLADA_SA), cesta)
+}
+
+/// Súbor sa nesmie zmazať ani presunúť: čaká na preklad alebo na výmenu prekladu (v ktoromkoľvek
+/// priečinku).
+pub fn chraneny(v: &Vnutro, cesta: &Path) -> bool {
+    chraneny_subor(&koren(v), cesta) || vymena::vo_vymene(v, cesta)
+}
+
+/// Rovnaký súbor (bez ohľadu na zápis cesty)? Najprv podľa mena – pri tisícoch súborov by sa
+/// inak na disk siahalo zbytočne.
+pub fn rovnaka_cesta(a: &Path, b: &Path) -> bool {
+    let meno = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    a == b || meno(a) == meno(b) && na_porovnanie(a) == na_porovnanie(b)
 }
 
 /// Voľné meno priečinka: „Názov“, inak „Názov (2)“…
@@ -263,6 +278,9 @@ pub struct StopaListka {
     /// vloží sa do videa (titulky originálu len ako podklad prekladu sa nevkladajú)
     #[serde(default = "ano")]
     pub vlozit: bool,
+    /// štítok strojového prekladu – značka stopy vo videu (pozri [`Stitok`])
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub znacka: String,
 }
 
 fn ano() -> bool {
@@ -301,6 +319,7 @@ impl StopaListka {
             z,
             original,
             vlozit,
+            znacka: String::new(),
         }
     }
     pub fn povod(&self) -> Povod {
@@ -345,30 +364,6 @@ impl DoplnkyListka {
             kapitoly: d.kapitoly.iter().map(|k| (k.od, k.nazov.clone())).collect(),
             obal: obal.to_string(),
             trvanie: d.trvanie,
-        }
-    }
-
-    fn na_doplnky(&self, priecinok: &Path) -> Doplnky {
-        Doplnky {
-            titul: self.titul.clone(),
-            povodny_titul: self.povodny_titul.clone(),
-            autor: self.autor.clone(),
-            datum: self.datum.clone(),
-            zdroj: self.zdroj.clone(),
-            popis: self.popis.clone(),
-            kapitoly: self
-                .kapitoly
-                .iter()
-                .map(|(od, nazov)| Kapitola {
-                    od: *od,
-                    nazov: nazov.clone(),
-                })
-                .collect(),
-            obal: (!self.obal.is_empty())
-                .then(|| std::fs::read(priecinok.join(&self.obal)).ok())
-                .flatten()
-                .and_then(Obal::z_dat),
-            trvanie: self.trvanie,
         }
     }
 }
@@ -420,6 +415,9 @@ pub struct Listok {
     /// titulky sú už vložené do videa (po reštarte sa nevkladajú znova, len sa video presunie)
     #[serde(default)]
     pub vlozene: bool,
+    /// výmena staršieho prekladu na mieste (súbor sa nikam nepresúva) – pozri [`super::vymena`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vymena: Option<vymena::VymenaListka>,
     /// caka | bezi | prelozene | chyba | hotovo | zastavene | zrusene
     pub stav: String,
     #[serde(default)]
@@ -472,31 +470,62 @@ pub fn listok_vedla(video: &Path) -> PathBuf {
     video.with_file_name(format!("{meno}.{PRIPONA_LISTKA}"))
 }
 
-fn zapis_json(cesta: &Path, l: &Listok) -> io::Result<()> {
-    if let Some(d) = cesta.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let tmp = cesta.with_extension("tmp");
-    std::fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(l).map_err(io::Error::other)?,
-    )?;
-    std::fs::rename(&tmp, cesta)
-}
-
-/// Uloží lístok vedľa videa aj do radu (kópia v radu je hlavná – podľa nej sa rad obnoví).
+/// Uloží lístok vedľa videa aj do radu (kópia v radu je hlavná – podľa nej sa rad obnoví). Pri
+/// výmene na mieste a po skončení len do radu – do priečinkov človeka sa nič nepridáva.
 pub fn uloz_listok(l: &Listok) -> io::Result<()> {
-    zapis_json(&priecinok_radu().join(format!("{}.json", l.id)), l)?;
-    if !l.video.is_empty() && l.priecinok().is_dir() {
-        let _ = zapis_json(&listok_vedla(&l.video()), l);
+    evidencia::zapis_json(&priecinok_radu().join(format!("{}.json", l.id)), l)?;
+    if l.vymena.is_none() && !l.skoncila() && !l.video.is_empty() && l.priecinok().is_dir() {
+        let _ = evidencia::zapis_json(&listok_vedla(&l.video()), l);
     }
     Ok(())
+}
+
+/// Ako [`uloz_listok`], ale lístok v rade prežije aj výpadok prúdu – pred nahradením videa.
+pub fn uloz_listok_trvalo(l: &Listok) -> io::Result<()> {
+    uloz_listok(l)?;
+    evidencia::zapis_json_trvalo(&priecinok_radu().join(format!("{}.json", l.id)), l)
 }
 
 /// Zmaže lístok z radu aj vedľa videa.
 fn zmaz_listok(l: &Listok) {
     let _ = std::fs::remove_file(priecinok_radu().join(format!("{}.json", l.id)));
-    let _ = std::fs::remove_file(listok_vedla(&l.video()));
+    if l.vymena.is_none() {
+        let _ = std::fs::remove_file(listok_vedla(&l.video()));
+    }
+}
+
+/// Lístky, ktoré Kometa 2.8.0 zabudla v „3 Preložené“ (po preložení celého priečinka): zmaže len
+/// súbor „<video>.preklad.json“, ktorý je naozaj lístkom **skončenej** úlohy toho videa a v rade už
+/// nie je.
+fn uprac_zabudnute_listky(prelozene: &Path) {
+    fn prejdi(d: &Path, hlbka: usize) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let (p, typ) = (e.path(), e.file_type());
+            if typ.as_ref().is_ok_and(|t| t.is_dir()) {
+                if hlbka < 6 {
+                    prejdi(&p, hlbka + 1);
+                }
+                continue;
+            }
+            let meno = e.file_name().to_string_lossy().into_owned();
+            let Some(video) = meno.strip_suffix(&format!(".{PRIPONA_LISTKA}")) else {
+                continue;
+            };
+            let nas = std::fs::read(&p)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Listok>(&b).ok())
+                .is_some_and(|l| {
+                    l.skoncila()
+                        && !l.id.is_empty()
+                        && l.video().file_name().is_some_and(|n| n == video)
+                        && nacitaj_listok(&l.id).is_none()
+                });
+            if nas {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+    prejdi(prelozene, 0);
 }
 
 /// Lístky v rade (staršie prvé).
@@ -536,6 +565,12 @@ pub struct UlohaOkna {
     pub dovod: String,
     /// kde je výsledok (po skončení)
     pub vysledok: String,
+    /// „“ = nový preklad, „vymena“ = výmena staršieho prekladu, „vratenie“ = návrat predošlého
+    pub druh: String,
+    /// celá cesta videa (pri výmene – ostáva na mieste)
+    pub cesta: String,
+    /// záznam odloženého prekladu, ktorý sa dá vrátiť (po výmene)
+    pub predosly: String,
 }
 
 /// Stav prekladov.
@@ -544,18 +579,27 @@ pub struct StavPrekladov {
     pub ulohy: Vec<UlohaOkna>,
     /// úlohy zrušené človekom („Zrušiť preklad“) – zrušenie nie je pauza
     zrusene: HashSet<String>,
+    /// ukážka pred výmenou starších prekladov
+    pub ukazka: vymena::StavUkazky,
 }
 
 impl StavPrekladov {
-    fn uprav(&mut self, id: &str, f: impl FnOnce(&mut UlohaOkna)) {
+    pub fn uprav(&mut self, id: &str, f: impl FnOnce(&mut UlohaOkna)) {
         if let Some(u) = self.ulohy.iter_mut().find(|u| u.id == id) {
             f(u);
         }
     }
 }
 
-/// Rad úloh prekladu; výsledok úlohy = preklad sa podaril.
-static RAD: LazyLock<Rad<bool>> = LazyLock::new(Rad::default);
+/// Výsledok úlohy pre súhrn dávky.
+struct Vysledok1 {
+    ok: bool,
+    /// výmena alebo vrátenie prekladu (nie nový preklad)
+    vymena: bool,
+}
+
+/// Rad úloh prekladu.
+static RAD: LazyLock<Rad<Vysledok1>> = LazyLock::new(Rad::default);
 
 fn uloha_okna(l: &Listok) -> UlohaOkna {
     UlohaOkna {
@@ -576,6 +620,17 @@ fn uloha_okna(l: &Listok) -> UlohaOkna {
         podiel: None,
         dovod: l.dovod.clone(),
         vysledok: String::new(),
+        druh: l
+            .vymena
+            .as_ref()
+            .map(|x| x.druh.clone())
+            .unwrap_or_default(),
+        cesta: l
+            .vymena
+            .as_ref()
+            .map(|_| l.video.clone())
+            .unwrap_or_default(),
+        predosly: String::new(),
     }
 }
 
@@ -601,6 +656,7 @@ fn nastav_stav(v: &Vnutro, l: &Listok, stav: &str, dovod: &str, vysledok: Option
     f.uprav(&l.polozka, |x| {
         let p = x.preklad.get_or_insert_with(PrekladPolozky::default);
         p.stav = stav.into();
+        p.vymena = l.vymena.is_some();
         p.dovod = dovod.into();
         p.uloha = l.id.clone();
         p.jazyky = l.ciele.clone();
@@ -613,7 +669,7 @@ fn nastav_stav(v: &Vnutro, l: &Listok, stav: &str, dovod: &str, vysledok: Option
     f.uloz(true);
 }
 
-fn hlas_priebeh(v: &Vnutro, l: &Listok, text: &str, podiel: Option<f64>) {
+pub(super) fn hlas_priebeh(v: &Vnutro, l: &Listok, text: &str, podiel: Option<f64>) {
     v.preklady.lock().unwrap().uprav(&l.id, |u| {
         u.stav = "bezi".into();
         u.text = text.into();
@@ -632,13 +688,16 @@ fn hlas_priebeh(v: &Vnutro, l: &Listok, text: &str, podiel: Option<f64>) {
 
 /// Stav pre okno (`stav.preklady`).
 pub fn pre_okno(v: &Vnutro) -> Value {
+    let koren = koren(v);
     let s = v.preklady.lock().unwrap();
     let (bezi, caka) = RAD.stav();
     json!({
         "ulohy": s.ulohy,
         "bezi": bezi,
         "caka": caka,
-        "priecinok": koren(v).to_string_lossy(),
+        "priecinok": koren.to_string_lossy(),
+        "prelozene": koren.join(PRELOZENE).to_string_lossy(),
+        "ukazka": s.ukazka.pre_okno(),
     })
 }
 
@@ -678,6 +737,13 @@ pub fn spusti(v: &Arc<Vnutro>, id: &str) {
 
 /// Po štarte Komety: obnoví rad z lístkov v `~/.kometa/preklad/rad/`.
 pub fn obnov(v: &Arc<Vnutro>) {
+    // skôr než sa čokoľvek posúdi: zvyšky po prerušenom nahradení súboru
+    for c in super::spracovanie::titulky::nahradenie::uprac_po_starte() {
+        v.zapis(format!(
+            "ℹ Obnovený súbor po prerušenom zápise: {}",
+            c.display()
+        ));
+    }
     let mut skupiny: Vec<(String, String)> = vec![];
     for l in listky() {
         if l.skoncila() {
@@ -698,10 +764,15 @@ pub fn obnov(v: &Arc<Vnutro>) {
         }
         zarad(v, &l);
     }
+    vymena::uprac_zvysky();
     skupiny.dedup();
     for (k, s) in skupiny {
         skus_presunut_skupinu(v, Path::new(&k), &s);
     }
+    let prelozene = koren(v).join(PRELOZENE);
+    v.rt_spawn(async move {
+        let _ = tokio::task::spawn_blocking(move || uprac_zabudnute_listky(&prelozene)).await;
+    });
     // položka frontu čaká na preklad, ale lístok zmizol: chyba s dôvodom (ochrana ostane, kým
     // človek preklad nezruší)
     let rad = priecinok_radu();
@@ -763,14 +834,21 @@ fn ukonci_zrusenu(v: &Arc<Vnutro>, l: &Listok) {
         let _ = uloz_listok(&l);
         skus_presunut_skupinu(v, Path::new(&l.koren), &l.skupina);
     }
-    nastav_stav(
-        v,
-        &l,
-        "zrusene",
-        "Preklad zrušený – súbory ostali na mieste.",
-        None,
-    );
-    v.zapis(format!("✖ {} – preklad zrušený (súbory ostali)", l.nazov));
+    let vymenene = l.vymena.is_some() && vymena::uprac(&l);
+    let sprava = match (&l.vymena, vymenene) {
+        (None, _) => "Preklad zrušený – súbory ostali na mieste.",
+        (_, false) => "Zrušené – video ostalo, ako bolo.",
+        // napr. .srt vedľa videa sa nedalo prepísať
+        (_, true) => {
+            "Zrušené, ale preklad vo videu (alebo jeho časť) už je vymenený. Predošlý sa dá vrátiť."
+        }
+    };
+    nastav_stav(v, &l, "zrusene", sprava, None);
+    if vymenene {
+        let id = l.id.clone();
+        v.preklady.lock().unwrap().uprav(&l.id, |u| u.predosly = id);
+    }
+    v.zapis(format!("✖ {} – {sprava}", l.nazov));
 }
 
 /// Úloha s chybou znova do radu. Vráti, či sa zaradila.
@@ -802,16 +880,21 @@ pub fn vycisti(v: &Vnutro) {
 }
 
 /// Súhrn po dávke prekladov.
-fn suhrn(v: &Vnutro, vysledky: &[bool]) {
+fn suhrn(v: &Vnutro, vysledky: &[Vysledok1]) {
     let spolu = vysledky.len();
-    let ok = vysledky.iter().filter(|x| **x).count();
+    let ok = vysledky.iter().filter(|x| x.ok).count();
     if spolu == 0 {
         return;
     }
-    let t = if ok == spolu {
-        format!("Preložené titulky pri {spolu} videách.")
+    let co = if vysledky.iter().all(|x| x.vymena) {
+        "Výmena prekladov je hotová"
     } else {
-        format!("Preložené titulky pri {ok} z {spolu} videí.")
+        "Preložené titulky"
+    };
+    let t = if ok == spolu {
+        format!("{co} pri {spolu} videách.")
+    } else {
+        format!("{co} pri {ok} z {spolu} videí.")
     };
     v.zapis(format!("🏁 Preklad titulkov IRIS: {t}"));
     v.prostredie
@@ -819,29 +902,48 @@ fn suhrn(v: &Vnutro, vysledky: &[bool]) {
 }
 
 /// Ako úloha skončila.
-enum Koniec {
+pub(super) enum Koniec {
     /// preložené a presunuté (cesta k výsledku)
     Hotovo(PathBuf),
     /// zastavená (video zmizlo/zmenilo sa) – dôvod a kam sa uložili .srt
     Zastavene(String, PathBuf),
+    /// výmena na mieste – čo sa zmenilo a záznam, z ktorého sa dá vrátiť predošlý preklad
+    Vymenene { sprava: String, predosly: String },
 }
 
-async fn uloha(v: &Arc<Vnutro>, id: &str, zrus: CancellationToken) -> bool {
+async fn uloha(v: &Arc<Vnutro>, id: &str, zrus: CancellationToken) -> Vysledok1 {
     let Some(mut l) = nacitaj_listok(id) else {
-        return false;
+        return Vysledok1 {
+            ok: false,
+            vymena: false,
+        };
     };
-    hlas_priebeh(v, &l, "Pripravujem preklad…", None);
-    let r = vykonaj(v, &mut l, &zrus).await;
-    let zrusena = v.preklady.lock().unwrap().zrusene.remove(id);
+    Vysledok1 {
+        ok: uloha_s_listkom(v, &mut l, zrus).await,
+        vymena: l.vymena.is_some(),
+    }
+}
+
+async fn uloha_s_listkom(v: &Arc<Vnutro>, l: &mut Listok, zrus: CancellationToken) -> bool {
+    hlas_priebeh(v, l, "Pripravujem preklad…", None);
+    let r = if l.vymena.is_some() {
+        match pockaj_pre_skusku(&zrus).await {
+            Ok(()) => vymena::vykonaj(v, l, &zrus).await,
+            Err(e) => Err(e),
+        }
+    } else {
+        vykonaj(v, l, &zrus).await
+    };
+    let zrusena = v.preklady.lock().unwrap().zrusene.remove(&l.id);
     match r {
         Ok(Koniec::Hotovo(c)) => {
             l.stav = "hotovo".into();
             if l.skupina.is_empty() {
-                zmaz_listok(&l);
+                zmaz_listok(l);
             } else {
-                let _ = uloz_listok(&l);
+                let _ = uloz_listok(l);
             }
-            nastav_stav(v, &l, "hotovo", "", Some(&c));
+            nastav_stav(v, l, "hotovo", "", Some(&c));
             v.zapis(format!(
                 "💬 {} – titulky IRIS {}: {}",
                 l.nazov,
@@ -857,44 +959,78 @@ async fn uloha(v: &Arc<Vnutro>, id: &str, zrus: CancellationToken) -> bool {
             }
             true
         }
+        Ok(Koniec::Vymenene { sprava, predosly }) => {
+            l.stav = "hotovo".into();
+            zmaz_listok(l);
+            nastav_stav(v, l, "hotovo", &sprava, Some(&l.video()));
+            v.preklady
+                .lock()
+                .unwrap()
+                .uprav(&l.id, |u| u.predosly = predosly);
+            v.zapis(format!("🔁 {} – {sprava}", l.nazov));
+            true
+        }
         Ok(Koniec::Zastavene(dovod, kam)) => {
             l.stav = "zastavene".into();
             l.dovod = dovod.clone();
             if l.skupina.is_empty() {
-                zmaz_listok(&l);
+                zmaz_listok(l);
             } else {
-                let _ = uloz_listok(&l);
+                let _ = uloz_listok(l);
                 skus_presunut_skupinu(v, Path::new(&l.koren), &l.skupina);
             }
-            nastav_stav(v, &l, "zastavene", &dovod, Some(&kam));
+            nastav_stav(v, l, "zastavene", &dovod, Some(&kam));
             v.zapis(format!("ℹ {} – preklad zastavený: {dovod}", l.nazov));
             false
         }
         Err(Chyba::Pauza) if zrusena => {
-            ukonci_zrusenu(v, &l);
+            ukonci_zrusenu(v, l);
             false
         }
         Err(Chyba::Pauza) => {
             // zastavené bez zrušenia (zatvorenie): ostane v rade na ďalšie spustenie
-            let _ = uloz_listok(&l);
+            let _ = uloz_listok(l);
             false
         }
         Err(e) => {
             let dovod = e.to_string().lines().next().unwrap_or("").to_string();
             l.stav = "chyba".into();
             l.dovod = dovod.clone();
-            let _ = uloz_listok(&l);
-            nastav_stav(v, &l, "chyba", &dovod, None);
+            let _ = uloz_listok(l);
+            nastav_stav(v, l, "chyba", &dovod, None);
             v.zapis(format!("✖ {} – preklad titulkov: {dovod}", l.nazov));
             false
         }
     }
 }
 
-fn citaj_srt(p: &Path) -> Vysledok<Vec<Titulok>> {
+pub(super) fn citaj_srt(p: &Path) -> Vysledok<Vec<Titulok>> {
     let t = std::fs::read_to_string(p)
         .map_err(|e| Chyba::Ine(format!("titulky originálu sa nedajú prečítať: {e}")))?;
     Ok(crate::media::srt::z_vtt(t.trim_start_matches('\u{feff}')))
+}
+
+/// Preložené titulky jazyka so štítkom.
+pub(super) type Oznacene = (String, Vec<Titulok>, Stitok);
+
+/// Pridá k prekladom IRIS štítky (čím a akou cestou vznikli). Číta súbory modelov – volaj mimo
+/// vlákien async.
+pub(super) fn oznac(
+    p: &IrisPrekladac,
+    hotove: Vec<(String, Vec<Titulok>)>,
+    z: &str,
+    sposob: &str,
+    original: &str,
+) -> Vec<Oznacene> {
+    hotove
+        .into_iter()
+        .map(|(kod, t)| {
+            let zaznam = p.povod(&zaklad(z), &zaklad(&kod)).unwrap_or_default();
+            let mut s = Stitok::novy(povod::IRIS, z, &kod, sposob, zaznam, &t);
+            s.original = original.to_string();
+            (kod, t, s)
+        })
+        .collect()
 }
 
 /// Poradie titulkov vo videu: CZ, SK, EN, ostatné, originál na konci.
@@ -906,6 +1042,22 @@ fn poradie(t: &StopaListka) -> (bool, usize) {
             .position(|j| zaklad(&t.kod) == *j)
             .unwrap_or(super::titulky::JAZYKY.len()),
     )
+}
+
+/// Sú vo videu už všetky preklady tejto úlohy? Spoznajú sa podľa štítku stopy – má v sebe čas
+/// a odtlačok textu, takže iná úloha rovnaký nemá.
+fn uz_vlozene(l: &Listok) -> bool {
+    let nase: Vec<&str> = l
+        .titulky
+        .iter()
+        .filter(|t| t.vlozit && !t.znacka.is_empty())
+        .map(|t| t.znacka.as_str())
+        .collect();
+    !nase.is_empty()
+        && crate::media::otvor(&l.video()).is_ok_and(|c| {
+            nase.iter()
+                .all(|z| c.stopy().iter().any(|s| s.znacka.as_deref() == Some(*z)))
+        })
 }
 
 /// Len pre skúšky: kým existuje súbor z premennej `KOMETA_SKUSKA_PREKLAD_CAKA`, úloha čaká (skúšky
@@ -947,19 +1099,27 @@ async fn vykonaj(v: &Arc<Vnutro>, l: &mut Listok, zrus: &CancellationToken) -> V
         let (v2, l2, zr) = (v.clone(), l.clone(), zrus.clone());
         let pocet = ciele.len().max(1) as f64;
         let ciele2 = ciele.clone();
+        // titulky originálu nebudú vo videu ani vedľa neho: odložia sa do evidencie, aby sa video
+        // dalo v budúcnosti preložiť znova
+        let original = if l.doplnky.is_some() && l.titulky.iter().any(|t| t.original && !t.vlozit) {
+            evidencia::odloz_original(&zdroj)
+        } else {
+            String::new()
+        };
         let hotove = tokio::task::spawn_blocking(move || {
-            ziskaj::preloz_iris(&p, &zdroj, &z, &ciele2, &zr, &|j, h, s| {
+            let hotove = ziskaj::preloz_iris(&p, &zdroj, &z, &ciele2, &zr, &|j, h, s| {
                 let i = ciele2.iter().position(|c| zaklad(c) == j).unwrap_or(0) as f64;
                 let podiel = (i + h as f64 / s.max(1) as f64) / pocet;
                 hlas_priebeh(&v2, &l2, &ziskaj::text_priebehu(j, h, s), Some(podiel));
-            })
+            })?;
+            Ok(oznac(&p, hotove, &z, "rad", &original))
         })
         .await
         .map_err(|e| Chyba::Ine(format!("preklad sa prerušil: {e}")))?;
         if zrus.is_cancelled() {
             return Err(Chyba::Pauza);
         }
-        let hotove = hotove.map_err(|e| match e {
+        let hotove: Vec<Oznacene> = hotove.map_err(|e| match e {
             Chyba::Pauza => Chyba::Pauza,
             e => Chyba::Ine(format!(
                 "strojový preklad IRIS zlyhal: {}",
@@ -979,10 +1139,11 @@ async fn vykonaj(v: &Arc<Vnutro>, l: &mut Listok, zrus: &CancellationToken) -> V
         } else {
             kmen
         };
-        for (kod, t) in hotove {
+        for (kod, t, stitok) in hotove {
             if t.is_empty() {
                 continue;
             }
+            evidencia::zapis(&stitok);
             let c = vloz::jedinecna(priecinok.join(format!("{kmen}.{}.srt", zaklad(&kod))));
             tokio::fs::write(&c, crate::media::srt::na_srt(&t)).await?;
             let meno = c
@@ -995,8 +1156,10 @@ async fn vykonaj(v: &Arc<Vnutro>, l: &mut Listok, zrus: &CancellationToken) -> V
                     .unwrap_or("und"),
             };
             l.titulky.retain(|x| !(x.povod == "iris" && x.kod == kod));
-            l.titulky
-                .push(StopaListka::z_povodu(&kod, &meno, povod, false, true));
+            l.titulky.push(StopaListka {
+                znacka: stitok.znacka(),
+                ..StopaListka::z_povodu(&kod, &meno, povod, false, true)
+            });
         }
         if !l.titulky.iter().any(|t| t.povod == "iris") {
             return Err(Chyba::Ine("strojový preklad IRIS je prázdny".into()));
@@ -1012,6 +1175,15 @@ async fn vykonaj(v: &Arc<Vnutro>, l: &mut Listok, zrus: &CancellationToken) -> V
     let ciel_priecinok = koren.join(PRELOZENE).join(&l.cast);
     // 2. video sa medzitým nesmie zmeniť (po vložení titulkov má lístok nový odtlačok)
     let teraz = odtlacok(&video);
+    if let Some(o) = teraz {
+        // Kometa sa zatvorila tesne po nahradení videa, ešte pred zápisom lístka: titulky už v ňom
+        // sú (rozhoduje štítok – čas súboru sa nahradením nemení)
+        if !l.len_titulky && !l.vlozene && uz_vlozene(l) {
+            l.vlozene = true;
+            (l.velkost, l.zmenene_ms) = o;
+            let _ = uloz_listok(l);
+        }
+    }
     let zmena = match teraz {
         None => Some("video v „2 Prekladá sa“ zmizlo".to_string()),
         Some((n, cas)) if n != l.velkost || cas != l.zmenene_ms => {
@@ -1051,30 +1223,16 @@ async fn vykonaj(v: &Arc<Vnutro>, l: &mut Listok, zrus: &CancellationToken) -> V
                 cesta: priecinok.join(&t.subor),
                 povod: t.povod(),
                 original: t.original,
+                znacka: Some(t.znacka.clone()).filter(|z| !z.is_empty()),
             })
             .collect();
+        // štítky v lístku musia byť na disku skôr, než sa video nahradí
+        uloz_listok_trvalo(l)?;
         let povodne = vloz::stopy_suboru(&video).await?;
-        // súbor odinakiaľ: kapitoly, obrázok a údaje Kometa nepozná – prebalenie by ich zahodilo
-        let straty = match &l.doplnky {
-            Some(_) => None,
-            None => {
-                let c = video.clone();
-                tokio::task::spawn_blocking(move || vloz::straty_pri_prebaleni(&c))
-                    .await
-                    .unwrap_or(None)
-            }
-        };
-        let doplnky = match &l.doplnky {
-            Some(d) => d.na_doplnky(&priecinok),
-            None => Doplnky::s_titulom(&l.nazov),
-        };
-        if let Some(d) = straty {
-            vedla = Some(d);
-        } else {
-            match vloz::vloz(&video, &povodne, &stopy, l.orig.as_deref(), &doplnky, false).await? {
-                Vlozenie::DoSuboru => vlozene = true,
-                Vlozenie::Vedla(d) => vedla = Some(d),
-            }
+        // kapitoly, obrázok a údaje ostanú zo súboru; čo sa preniesť nedá, ostane .srt vedľa
+        match vloz::vloz(&video, &povodne, &stopy, l.orig.as_deref(), false).await? {
+            Vlozenie::DoSuboru => vlozene = true,
+            Vlozenie::Vedla(d) => vedla = Some(d),
         }
     }
     if vlozene && !l.vlozene {
@@ -1171,14 +1329,14 @@ fn skus_presunut_skupinu(v: &Vnutro, koren: &Path, skupina: &str) {
 /// Prípony, ktoré karta Titulky a preklad hľadá.
 pub const PRIPONY: [&str; 5] = ["mkv", "mp4", "m4v", "srt", "vtt"];
 
-fn pripona(p: &Path) -> String {
+pub(super) fn pripona(p: &Path) -> String {
     p.extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default()
 }
 
-fn je_titulky(p: &Path) -> bool {
+pub(super) fn je_titulky(p: &Path) -> bool {
     matches!(pripona(p).as_str(), "srt" | "vtt")
 }
 
@@ -1214,7 +1372,7 @@ pub struct NajdenySubor {
 }
 
 /// Jazyk z mena titulkov: „film.ru.srt“ → „ru“.
-fn jazyk_z_mena(p: &Path) -> String {
+pub(super) fn jazyk_z_mena(p: &Path) -> String {
     let kmen = p
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -1225,8 +1383,8 @@ fn jazyk_z_mena(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn zoznam_suborov(p: &Path, hlbka: usize, out: &mut Vec<PathBuf>) {
-    if out.len() >= 2000 {
+pub(super) fn zoznam_suborov(p: &Path, hlbka: usize, najviac: usize, out: &mut Vec<PathBuf>) {
+    if out.len() >= najviac {
         return;
     }
     if p.is_dir() {
@@ -1245,7 +1403,7 @@ fn zoznam_suborov(p: &Path, hlbka: usize, out: &mut Vec<PathBuf>) {
             .collect();
         polozky.sort();
         for x in polozky {
-            zoznam_suborov(&x, hlbka + 1, out);
+            zoznam_suborov(&x, hlbka + 1, najviac, out);
         }
     } else if PRIPONY.contains(&pripona(p).as_str()) {
         out.push(p.to_path_buf());
@@ -1293,7 +1451,7 @@ pub async fn nacitaj(v: &Arc<Vnutro>, cesty: Vec<PathBuf>) -> Value {
         let mut out: Vec<NajdenySubor> = vec![];
         for vybrane in &cesty {
             let mut subory = vec![];
-            zoznam_suborov(vybrane, 0, &mut subory);
+            zoznam_suborov(vybrane, 0, 2000, &mut subory);
             for s in &subory {
                 // titulky pri videu sa neukazujú zvlášť
                 if je_titulky(s)
@@ -1448,7 +1606,9 @@ fn pridaj_blokujuco(
             continue;
         }
         if v_prekladoch(&bezi, &cesta) || v_prekladoch(&koren.join(PRELOZENE), &cesta) {
-            chyby.push(format!("{meno}: už je v priečinku prekladov"));
+            chyby.push(format!(
+                "{meno}: už je v priečinku prekladov – preklad vymeníš v časti „Staršie preklady“"
+            ));
             continue;
         }
         let jazyk = zaklad(&p.jazyk);
@@ -1666,6 +1826,7 @@ fn zaloz_vlastny(
         skupina: skupina.to_string(),
         len_titulky,
         vlozene: false,
+        vymena: None,
         stav: "caka".into(),
         dovod: String::new(),
         vytvorene: super::fronta::teraz(),
@@ -1762,11 +1923,14 @@ pub async fn preloz_subor(
         return Err(Chyba::Ine("titulky už sú v cieľovom jazyku".into()));
     }
     let (z2, c2) = (z.clone(), ciele.clone());
-    let hotove = tokio::task::spawn_blocking(move || {
-        ziskaj::preloz_iris(&p, &zdroj, &z2, &c2, &CancellationToken::new(), &*priebeh)
+    let hotove = tokio::task::spawn_blocking(move || -> Vysledok<Vec<Oznacene>> {
+        let hotove =
+            ziskaj::preloz_iris(&p, &zdroj, &z2, &c2, &CancellationToken::new(), &*priebeh)?;
+        Ok(oznac(&p, hotove, &z2, "prikaz", ""))
     })
     .await
     .map_err(|e| Chyba::Ine(e.to_string()))??;
+    hotove.iter().for_each(|(_, _, s)| evidencia::zapis(s));
     let dir = subor.parent().unwrap_or(Path::new(".")).to_path_buf();
     let kmen = subor
         .file_stem()
@@ -1779,7 +1943,7 @@ pub async fn preloz_subor(
             .map(|(k, _)| k.to_string())
             .unwrap_or(kmen);
         let mut out = vec![];
-        for (kod, t) in hotove {
+        for (kod, t, _) in hotove {
             let c = vloz::jedinecna(dir.join(format!("{kmen}.{kod}.srt")));
             tokio::fs::write(&c, crate::media::srt::na_srt(&t)).await?;
             out.push(c);
@@ -1793,7 +1957,7 @@ pub async fn preloz_subor(
             z: crate::jazyk::podla_kodu(&z).map(|j| j.kod).unwrap_or("und"),
         };
         let mut stopy = vec![];
-        for (kod, t) in &hotove {
+        for (kod, t, stitok) in &hotove {
             let c = tmp.join(format!("{kod}.srt"));
             tokio::fs::write(&c, crate::media::srt::na_srt(t)).await?;
             stopy.push(Stopa {
@@ -1801,37 +1965,25 @@ pub async fn preloz_subor(
                 cesta: c,
                 povod,
                 original: false,
+                znacka: Some(stitok.znacka()),
             });
         }
-        let s3 = subor.to_path_buf();
-        let straty = tokio::task::spawn_blocking(move || vloz::straty_pri_prebaleni(&s3))
-            .await
-            .unwrap_or(None);
-        if let Some(d) = straty {
-            let out = vloz::uloz_vedla(subor, &stopy, vloz::Existujuce::Vedla).await;
-            return Ok((out, Some(d)));
-        }
+        // preklad je hotový – keď sa do videa nedostane, uloží sa vedľa (nič sa neprepíše)
         let povodne = vloz::stopy_suboru(subor).await?;
-        match vloz::vloz(
-            subor,
-            &povodne,
-            &stopy,
-            Some(&z),
-            &Doplnky::s_titulom(&kmen),
-            false,
-        )
-        .await?
-        {
-            Vlozenie::DoSuboru => Ok((vec![subor.to_path_buf()], None)),
-            Vlozenie::Vedla(d) => {
-                let out = stopy
-                    .iter()
-                    .map(|s| dir.join(format!("{kmen}.{}.srt", zaklad(&s.kod))))
-                    .filter(|c| c.is_file())
-                    .collect();
-                Ok((out, Some(d)))
-            }
+        let dovod = vloz::skus_vlozit(subor, &povodne, &stopy, Some(&z))
+            .await
+            .unwrap_or_else(|e| Some(e.to_string()));
+        if dovod.is_none() {
+            return Ok((vec![subor.to_path_buf()], None));
         }
+        let out = vloz::uloz_vedla(subor, &stopy, vloz::Existujuce::Vedla).await;
+        if out.len() < stopy.len() {
+            return Err(Chyba::Ine(format!(
+                "preklad sa nepodarilo uložiť ani vedľa videa ({})",
+                dovod.unwrap_or_default()
+            )));
+        }
+        Ok((out, dovod))
     }
     .await;
     let _ = tokio::fs::remove_dir_all(&tmp).await;
@@ -1868,6 +2020,44 @@ mod testy {
         let novy = presun(&d.join("x.mkv"), &d.join("ciel/x.mkv")).unwrap();
         assert_eq!(novy, d.join("ciel/x (2).mkv"));
         assert_eq!(std::fs::read(d.join("ciel/x.mkv")).unwrap(), b"povodny");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn zabudnute_listky_len_skoncenych_uloh() {
+        let d = docasny("zabudnute");
+        let k = d.join("Seriál");
+        std::fs::create_dir_all(&k).unwrap();
+        let listok = |video: &str, stav: &str| {
+            let l = Listok {
+                id: format!("skuska-{stav}-{}", std::process::id()),
+                video: format!("/x/2 Prekladá sa/Seriál/{video}"),
+                stav: stav.into(),
+                ..Default::default()
+            };
+            serde_json::to_vec(&l).unwrap()
+        };
+        std::fs::write(k.join("a.mkv.preklad.json"), listok("a.mkv", "hotovo")).unwrap();
+        std::fs::write(k.join("b.mkv.preklad.json"), listok("b.mkv", "bezi")).unwrap();
+        std::fs::write(k.join("c.mkv.preklad.json"), listok("ine.mkv", "hotovo")).unwrap();
+        std::fs::write(k.join("d.mkv.preklad.json"), b"{\"moje\": 1}").unwrap();
+        std::fs::write(k.join("poznamky.json"), b"{}").unwrap();
+        uprac_zabudnute_listky(&d);
+        let mut ostalo: Vec<String> = std::fs::read_dir(&k)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        ostalo.sort();
+        assert_eq!(
+            ostalo,
+            [
+                "b.mkv.preklad.json",
+                "c.mkv.preklad.json",
+                "d.mkv.preklad.json",
+                "poznamky.json"
+            ]
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -950,7 +950,7 @@ async fn cez_ytdlp(
                 .then(|| if f.pripona == "webm" { "Opus" } else { "AAC" }.to_string()),
             povodny: None,
             predvolena: false,
-            prepis: vec![],
+            znacka: None,
         });
     }
     let mut doplnky = super::doplnky::z_info(&info, volby).await;
@@ -1378,7 +1378,7 @@ pub fn stiahnute_subory(v: &Vnutro, ids: Option<&[String]>) -> (Vec<PathBuf>, u6
             continue;
         }
         let c = PathBuf::from(&p.subor);
-        if super::preklady::v_prekladoch(&koren, &c) {
+        if super::preklady::v_prekladoch(&koren, &c) || super::vymena::vo_vymene(v, &c) {
             continue;
         }
         if let Ok(m) = std::fs::metadata(&c) {

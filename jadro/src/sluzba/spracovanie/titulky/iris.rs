@@ -7,16 +7,22 @@
 //!   jedna úloha (preklad zaberie procesor – doplnenie titulkov, rad prekladov aj sťahovanie
 //!   z karty Jazykové stopy čakajú na seba).
 //! - Zrušenie sa kontroluje medzi dávkami viet ([`DAVKA_VIET`]), priebeh sa hlási po vetách.
+//! - Ku každému prekladu dá záznam o pôvode ([`Prekladac::povod`]): modely reťaze (názov, revízia,
+//!   SHA-256), verzia jadra a nastavenia – z neho je štítok stopy ([`super::povod`]).
 
+use super::povod::{self, Krok, Rezim};
 use super::ziskaj::Prekladac;
 use crate::chyba::{Chyba, Vysledok};
 use crate::preklad::katalog::{self, Katalog};
-use crate::preklad::modely::Sklad;
+use crate::preklad::konfig::KonfigMarian;
+use crate::preklad::modely::{sha256_suboru, Sklad};
 use crate::preklad::prekladac::{trasa_z, Par, PrekladTrasou};
 use crate::preklad::prikaz::preloz_riadky;
+use crate::preklad::subor::SuborModelu;
 use crate::sluzba::nastavenia::Nastavenia;
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -39,6 +45,10 @@ pub struct IrisPrekladac {
     /// `Some(1)` = greedy (rýchly), `None` = lúče modelu (presný)
     luce: Option<usize>,
     vlakna: usize,
+    /// modely, ktoré sú overené z katalógu (o ostatných sa údaje zistia zo súboru)
+    z_katalogu: HashSet<Par>,
+    /// čakať na iný práve bežiaci preklad (krátka ukážka nečaká)
+    cakat: bool,
 }
 
 /// Voľby prekladu z nastavení: (zapnutý, lúče, vlákna).
@@ -58,7 +68,15 @@ impl IrisPrekladac {
             modely,
             luce,
             vlakna: vlakna.max(1),
+            z_katalogu: HashSet::new(),
+            cakat: true,
         }
+    }
+
+    /// Prekladač na ukážku pár viet: nečaká, kým dobehne bežiaci preklad celého videa.
+    pub fn bez_cakania(mut self) -> Self {
+        self.cakat = false;
+        self
     }
 
     /// Nájde nainštalované modely katalógu (vlastné alebo z aplikácie IRIS). Môže chvíľu počítať
@@ -66,7 +84,7 @@ impl IrisPrekladac {
     pub fn najdi(luce: Option<usize>, vlakna: usize) -> Self {
         let katalog = Katalog::aktualny();
         let sklad = Sklad::predvoleny();
-        let modely = katalog
+        let modely: HashMap<Par, PathBuf> = katalog
             .modely
             .iter()
             .filter_map(|m| {
@@ -74,7 +92,11 @@ impl IrisPrekladac {
                 sklad.najdi(m).map(|n| (par, n.cesta))
             })
             .collect();
-        Self::new(modely, luce, vlakna)
+        let z_katalogu = modely.keys().cloned().collect();
+        IrisPrekladac {
+            z_katalogu,
+            ..Self::new(modely, luce, vlakna)
+        }
     }
 
     /// Prekladač podľa nastavení, ak je offline preklad zapnutý a modely aspoň pre jeden z cieľov
@@ -118,11 +140,78 @@ impl IrisPrekladac {
     fn pary(&self) -> HashSet<Par> {
         self.modely.keys().cloned().collect()
     }
+
+    /// Údaje o modeli smeru: z katalógu (súbor je overený súčtom), inak zo samotného súboru.
+    fn krok(&self, par: &Par, cesta: &Path) -> Krok {
+        let subor = SuborModelu::otvor(cesta).ok();
+        let luce = self.luce.unwrap_or_else(|| {
+            subor
+                .as_ref()
+                .and_then(|s| KonfigMarian::zo_suboru(s).ok())
+                .map(|k| k.hladanie.luce)
+                .unwrap_or(0)
+        });
+        let par_text = par.to_string();
+        let katalog = Katalog::aktualny();
+        let sha256 = if self.z_katalogu.contains(par) {
+            katalog
+                .model(&par_text)
+                .map(|m| m.sha256.clone())
+                .unwrap_or_default()
+        } else {
+            sha256_suboru(cesta).unwrap_or_default()
+        };
+        if let Some(m) = katalog
+            .modely
+            .iter()
+            .find(|m| m.par == par_text && !sha256.is_empty() && m.sha256 == sha256)
+        {
+            return Krok {
+                par: par_text,
+                model: m.model.clone(),
+                revizia: m.revizia.clone(),
+                sha256,
+                luce,
+            };
+        }
+        let udaj = |k: &[&str]| {
+            let p = subor.as_ref()?.povod()?;
+            k.iter()
+                .find_map(|k| p.get(*k)?.as_str().map(str::to_string))
+        };
+        Krok {
+            par: par_text,
+            model: udaj(&["repo", "source"]).unwrap_or_else(|| {
+                cesta
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            }),
+            revizia: udaj(&["revision"]).unwrap_or_default(),
+            sha256,
+            luce,
+        }
+    }
 }
 
 impl Prekladac for IrisPrekladac {
     fn cesta(&self, z: &str, do_: &str) -> Option<Vec<(String, String)>> {
         trasa_z(&self.pary(), z, do_).map(|t| t.into_iter().map(|p| (p.zdroj, p.ciel)).collect())
+    }
+
+    fn povod(&self, z: &str, do_: &str) -> Option<Value> {
+        let kroky: Vec<Krok> = trasa_z(&self.pary(), z, do_)?
+            .iter()
+            .map(|p| self.krok(p, &self.modely[p]))
+            .collect();
+        Some(povod::zostav(
+            &kroky,
+            if self.luce == Some(1) {
+                Rezim::Rychly
+            } else {
+                Rezim::Presny
+            },
+        ))
     }
 
     fn preloz(
@@ -139,9 +228,12 @@ impl Prekladac for IrisPrekladac {
             if zrus.is_cancelled() {
                 return Err(Chyba::Pauza);
             }
+            if !self.cakat {
+                break None;
+            }
             match ZAMOK.try_lock() {
-                Ok(z) => break z,
-                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Ok(z) => break Some(z),
+                Err(std::sync::TryLockError::Poisoned(e)) => break Some(e.into_inner()),
                 Err(std::sync::TryLockError::WouldBlock) => {
                     std::thread::sleep(Duration::from_millis(100))
                 }

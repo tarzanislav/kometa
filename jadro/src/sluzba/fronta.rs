@@ -79,6 +79,9 @@ pub struct PrekladPolozky {
     /// cieľové jazyky
     #[serde(default)]
     pub jazyky: Vec<String>,
+    /// výmena staršieho prekladu na mieste (video sa nikam nepresúva)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vymena: bool,
     /// dôvod chyby alebo zastavenia
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dovod: String,

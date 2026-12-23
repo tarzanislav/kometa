@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 /// Prípony zvukových súborov, ktoré karta načíta.
@@ -1263,7 +1263,7 @@ pub struct UlohaZvuku {
     pub skryta: bool,
 }
 
-type Odtlacok = (u64, Option<SystemTime>);
+use konverzia::Odtlacok;
 
 #[derive(Default)]
 pub struct KonverzieZvuku {
@@ -2126,8 +2126,9 @@ async fn konvertuj(
             }
         }
     }
-    // originál v priečinku prekladov („1 Na preklad“, „2 Prekladá sa“) sa do Koša nedáva
-    let chraneny = super::preklady::chraneny_subor(&super::preklady::koren(v), &u.zdroj);
+    // originál v priečinku prekladov („1 Na preklad“, „2 Prekladá sa“) alebo súbor, ktorý čaká na
+    // výmenu prekladu, sa do Koša nedáva
+    let chraneny = super::preklady::chraneny(v, &u.zdroj);
     if u.volby.do_kosa && chraneny {
         text.push_str(", originál ostal (čaká na preklad titulkov)");
     } else if u.volby.do_kosa {

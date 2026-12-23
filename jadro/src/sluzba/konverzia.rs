@@ -1284,7 +1284,7 @@ pub struct Konverzie {
     pub ulohy: Vec<Uloha>,
     bezi: Option<(String, CancellationToken)>,
     pracovnik: bool,
-    rozbory: HashMap<PathBuf, (u64, Option<SystemTime>, Rozbor)>,
+    rozbory: HashMap<PathBuf, (Odtlacok, Rozbor)>,
     pub akcelerator: Option<Akcelerator>,
     kodery: Option<Kodery>,
 }
@@ -1310,17 +1310,21 @@ impl Konverzie {
     }
 }
 
-pub(crate) fn odtlacok(p: &Path) -> (u64, Option<SystemTime>) {
+/// Veľkosť, čas zmeny a počet nahradení súboru Kometou (výmena titulkov čas súboru nemení).
+pub(crate) type Odtlacok = (u64, Option<SystemTime>, u64);
+
+pub(crate) fn odtlacok(p: &Path) -> Odtlacok {
+    let n = super::spracovanie::titulky::nahradenie::pocet_zmien(p);
     std::fs::metadata(p)
-        .map(|m| (m.len(), m.modified().ok()))
-        .unwrap_or((0, None))
+        .map(|m| (m.len(), m.modified().ok(), n))
+        .unwrap_or((0, None, n))
 }
 
 /// Rozbor zo zapamätaných (kým sa súbor nezmenil), inak ffprobe.
 pub async fn rozbor(v: &Vnutro, ff: &Path, subor: &Path) -> Result<Rozbor, String> {
     let o = odtlacok(subor);
-    if let Some((d, t, r)) = v.konverzia.lock().unwrap().rozbory.get(subor) {
-        if (*d, *t) == o {
+    if let Some((d, r)) = v.konverzia.lock().unwrap().rozbory.get(subor) {
+        if *d == o {
             return Ok(r.clone());
         }
     }
@@ -1329,7 +1333,7 @@ pub async fn rozbor(v: &Vnutro, ff: &Path, subor: &Path) -> Result<Rozbor, Strin
     if k.rozbory.len() > 20_000 {
         k.rozbory.clear();
     }
-    k.rozbory.insert(subor.to_path_buf(), (o.0, o.1, r.clone()));
+    k.rozbory.insert(subor.to_path_buf(), (o, r.clone()));
     Ok(r)
 }
 
@@ -2231,8 +2235,9 @@ async fn konvertuj(v: &Arc<Vnutro>, u: &Uloha, t: &CancellationToken) -> Result<
     if upravene.iter().any(|p| p.znizeny) {
         text.push_str(" – cieľ mierne znížený, aby sa zvuk neskreslil");
     }
-    // originál v priečinku prekladov („1 Na preklad“, „2 Prekladá sa“) sa do Koša nedáva
-    let chraneny = super::preklady::chraneny_subor(&super::preklady::koren(v), &u.zdroj);
+    // originál v priečinku prekladov („1 Na preklad“, „2 Prekladá sa“) alebo súbor, ktorý čaká na
+    // výmenu prekladu, sa do Koša nedáva
+    let chraneny = super::preklady::chraneny(v, &u.zdroj);
     if u.volby.do_kosa && chraneny {
         text.push_str(", originál ostal (čaká na preklad titulkov)");
     } else if u.volby.do_kosa {

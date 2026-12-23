@@ -18,10 +18,10 @@ use std::path::Path;
 
 /// Box: typ, začiatok obsahu a koniec (v bufferi).
 #[derive(Clone, Copy, Debug)]
-struct BoxInfo {
-    typ: [u8; 4],
-    obsah: u64,
-    koniec: u64,
+pub(super) struct BoxInfo {
+    pub typ: [u8; 4],
+    pub obsah: u64,
+    pub koniec: u64,
 }
 
 fn box_v_bufferi(d: &[u8], od: usize) -> Option<BoxInfo> {
@@ -51,7 +51,7 @@ fn box_v_bufferi(d: &[u8], od: usize) -> Option<BoxInfo> {
 }
 
 /// Deti boxu v bufferi.
-fn deti(d: &[u8], od: usize, koniec: usize) -> Vec<BoxInfo> {
+pub(super) fn deti(d: &[u8], od: usize, koniec: usize) -> Vec<BoxInfo> {
     let mut out = vec![];
     let mut i = od;
     while let Some(b) = box_v_bufferi(&d[..koniec], i) {
@@ -61,14 +61,14 @@ fn deti(d: &[u8], od: usize, koniec: usize) -> Vec<BoxInfo> {
     out
 }
 
-fn najdi<'a>(d: &'a [u8], od: usize, koniec: usize, typ: &[u8; 4]) -> Option<&'a [u8]> {
+pub(super) fn najdi<'a>(d: &'a [u8], od: usize, koniec: usize, typ: &[u8; 4]) -> Option<&'a [u8]> {
     deti(d, od, koniec)
         .into_iter()
         .find(|b| &b.typ == typ)
         .map(|b| &d[b.obsah as usize..b.koniec as usize])
 }
 
-fn vnorene<'a>(d: &'a [u8], typy: &[&[u8; 4]]) -> Option<&'a [u8]> {
+pub(super) fn vnorene<'a>(d: &'a [u8], typy: &[&[u8; 4]]) -> Option<&'a [u8]> {
     let mut aktualne = d;
     for t in typy {
         aktualne = najdi(aktualne, 0, aktualne.len(), t)?;
@@ -77,7 +77,7 @@ fn vnorene<'a>(d: &'a [u8], typy: &[&[u8; 4]]) -> Option<&'a [u8]> {
 }
 
 /// Vzorka bežného MP4: (ofset, veľkosť, dts, posun prezentácie, kľúčová).
-type ZaznamVzorky = (u64, u32, i64, i32, bool);
+pub(super) type ZaznamVzorky = (u64, u32, i64, i32, bool);
 
 #[derive(Clone, Debug, Default)]
 struct Trex {
@@ -179,7 +179,7 @@ fn esds(d: &[u8]) -> Option<(u8, Vec<u8>)> {
 }
 
 /// Jazyk z mdhd (zbalený ISO 639-2/T) → ISO 639-2/B, ako ho používa Kometa.
-fn jazyk_mdhd(zbaleny: u16) -> Option<String> {
+pub(super) fn jazyk_mdhd(zbaleny: u16) -> Option<String> {
     if zbaleny < 0x400 || zbaleny == 0x7FFF {
         return None;
     }
@@ -209,6 +209,7 @@ fn info_stopy(stsd: &[u8], tkhd: &[u8]) -> Vysledok<Option<InfoStopy>> {
             kanaly: 0,
             jazyk: None,
             nazov: None,
+            znacka: None,
         }));
     }
     let telo = &stsd[z.obsah as usize..z.koniec as usize];
@@ -325,11 +326,12 @@ fn info_stopy(stsd: &[u8], tkhd: &[u8]) -> Vysledok<Option<InfoStopy>> {
         kanaly,
         jazyk: None,
         nazov: None,
+        znacka: None,
     }))
 }
 
 /// ID stopy z tkhd.
-fn id_stopy(tkhd: &[u8]) -> u32 {
+pub(super) fn id_stopy(tkhd: &[u8]) -> u32 {
     match tkhd.first() {
         Some(1) if tkhd.len() >= 24 => be32(&tkhd[20..]),
         Some(_) if tkhd.len() >= 16 => be32(&tkhd[12..]),
@@ -338,7 +340,7 @@ fn id_stopy(tkhd: &[u8]) -> u32 {
 }
 
 /// Stopy, na ktoré táto stopa odkazuje ako na kapitoly (tref/chap).
-fn odkazy_chap(trak: &[u8]) -> Vec<u32> {
+pub(super) fn odkazy_chap(trak: &[u8]) -> Vec<u32> {
     vnorene(trak, &[b"tref", b"chap"])
         .map(|c| {
             c.as_chunks::<4>()
@@ -364,8 +366,21 @@ fn nazov_stopy(d: &[u8]) -> Option<String> {
     (!t.is_empty()).then_some(t)
 }
 
+/// Vlastná značka stopy z `udta` (box `uuid`, pozri [`super::mp4zapis::ZNACKA_STOPY`]).
+fn znacka_stopy(trak: &[u8]) -> Option<String> {
+    let udta = najdi(trak, 0, trak.len(), b"udta")?;
+    deti(udta, 0, udta.len())
+        .into_iter()
+        .filter(|b| &b.typ == b"uuid")
+        .find_map(|b| {
+            udta[b.obsah as usize..b.koniec as usize]
+                .strip_prefix(&super::mp4zapis::ZNACKA_STOPY[..])
+                .and_then(super::znacka_z_bajtov)
+        })
+}
+
 /// Vzorka tx3g/text → text titulku (UTF-8 alebo UTF-16 so značkou poradia); None = bez textu.
-fn text_vzorky(d: &[u8]) -> Option<String> {
+pub(super) fn text_vzorky(d: &[u8]) -> Option<String> {
     let n = be16(d.get(..2)?) as usize;
     let t = &d[2..(2 + n).min(d.len())];
     let text = if t.starts_with(&[0xFE, 0xFF]) {
@@ -642,6 +657,7 @@ impl CitacMp4 {
             };
             info.jazyk = jazyk_mdhd(jazyk);
             info.nazov = vnorene(t, &[b"udta", b"name"]).and_then(nazov_stopy);
+            info.znacka = znacka_stopy(t);
             if info.kodek == Kodek::Mp3 && info.frekvencia == 0 {
                 info.frekvencia = 44100;
             }
@@ -733,7 +749,7 @@ impl CitacMp4 {
     }
 
     /// Tabuľky vzoriek bežného MP4 (stts, ctts, stsc, stsz, stco/co64, stss).
-    fn tabulky(stbl: &[u8]) -> Vysledok<(Vec<ZaznamVzorky>, i64)> {
+    pub(super) fn tabulky(stbl: &[u8]) -> Vysledok<(Vec<ZaznamVzorky>, i64)> {
         let tab = |t: &[u8; 4]| najdi(stbl, 0, stbl.len(), t);
         let (Some(stts), Some(stsc)) = (tab(b"stts"), tab(b"stsc")) else {
             return Ok((vec![], 0));

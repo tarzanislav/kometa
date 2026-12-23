@@ -6,11 +6,27 @@
 //! zátvorkách, medzery), potom sa z nich **postavia vety** – pri titulkoch s interpunkciou podľa
 //! [`super::vety`] aj cez hranice titulkov, pri automatických podľa pauzy (≥ 0,6 s), najviac
 //! 3 titulky alebo 20 slov na úsek; riadky dialógu („– …“) ostávajú zvlášť – a rovnaká veta sa
-//! prekladá raz. Preklad vety sa **rozdelí späť** medzi jej titulky podľa ich trvania (rez na
-//! medzere, radšej za čiarkou či bodkou; v češtine a slovenčine nie za jednopísmenovou predložkou),
-//! zalomí sa na 2 × 42 znakov a pri rýchlosti nad 20 znakov za sekundu sa najprv presunú slová
-//! do susedného titulku tej istej vety, potom sa predĺži koniec do voľnej medzery. **Časy
-//! titulkov sa inak nemenia a text sa nikdy nekráti.**
+//! prekladá raz. Preklad vety sa **rozdelí späť** medzi jej titulky podľa ich trvania a zalomí sa
+//! na 2 × 42 znakov.
+//!
+//! **Kde sa delí** (riadky aj titulky) určujú váhy, nie zákazy; pri konflikte vyhráva vyššie:
+//! 1. text sa nikdy nekráti,
+//! 2. dĺžka riadka (2 × 42 znakov),
+//! 3. rýchlosť čítania (20 znakov za sekundu),
+//! 4. zvratné zámeno pri svojom slovese, predložka a spojka pri ďalšom slove (čeština, slovenčina),
+//! 5. číslo s jednotkou, meno a priezvisko, dátum a skratka spolu (čeština, slovenčina),
+//! 6. rez za čiarkou alebo na konci vety,
+//! 7. vyvážené riadky, pri titulkoch podiel podľa trvania.
+//!
+//! Keď sa pri delení vety medzi titulky nedá splniť všetko, ide sa po krokoch: (1) celá veta sa
+//! rozloží nanovo cez všetky jej titulky, (2) dva veľmi krátke titulky bez pauzy sa spoja, ak sa ich
+//! text zmestí do jedného riadka, (3) koniec titulku sa predĺži do voľnej medzery (najviac 0,5 s,
+//! odstup 80 ms), (4) rýchlosť sa prekročí najviac o 10 %, (5) až potom ostane slovo na konci titulku.
+//! Rýchlosť sa počíta za celý titulok; keď je v ňom aj iná veta, táto v ňom nemusí mať nič (namiesto
+//! osamoteného „V“ na konci).
+//! Titulok, ktorý je aj tak príliš rýchly, sa predĺži do celej voľnej medzery. **Časy titulkov sa inak
+//! nemenia.** Kroky 2 a 3 vypínajú [`Volby::spajat`] a [`Volby::predlzit_ms`].
+//! (Predĺženie príliš rýchleho titulku ostáva.)
 //!
 //! Dve fázy, aby sa slovenčina robila z celých českých viet, nie z rozdelených českých titulkov:
 //! [`Rozbor::new`] → [`Rozbor::vety`] (preložiť) → [`Rozbor::poskladaj`] (pre každý jazyk zvlášť).
@@ -65,7 +81,20 @@ pub struct Volby {
     pub riadkov: usize,
     pub znakov_na_riadok: usize,
     pub znakov_za_sekundu: f64,
+    /// smú sa spojiť dva veľmi krátke titulky tej istej vety (mení počet titulkov)
+    pub spajat: bool,
+    /// o koľko (ms) sa pri delení vety smie rátať s predĺžením titulku do voľnej medzery
+    pub predlzit_ms: i64,
 }
+
+/// Spájajú sa len titulky najviac takto dlhé (ms).
+const SPOJIT_TRVANIE_MS: i64 = 1500;
+/// Väčšia medzera medzi titulkami (ms) je pauza – cez ňu sa titulky nespájajú.
+const SPOJIT_MEDZERA_MS: i64 = 100;
+/// Odstup od ďalšieho titulku (ms), ktorý ostane pri predĺžení kvôli deleniu vety.
+const ODSTUP_MS: i64 = 80;
+/// O koľko sa smie prekročiť rýchlosť čítania, aby slovo neostalo na konci titulku.
+const TOLERANCIA_RYCHLOSTI: f64 = 1.1;
 
 impl Default for Volby {
     fn default() -> Self {
@@ -80,6 +109,8 @@ impl Default for Volby {
             riadkov: 2,
             znakov_na_riadok: 42,
             znakov_za_sekundu: 20.0,
+            spajat: true,
+            predlzit_ms: 500,
         }
     }
 }
@@ -101,6 +132,8 @@ pub struct Hlasenie {
     pub presuny: usize,
     /// titulkov s koncom predĺženým do voľnej medzery
     pub predlzenia: usize,
+    /// dvojíc veľmi krátkych titulkov spojených do jedného
+    pub spojene: usize,
     /// titulkov rýchlejších než limit (zn/s) aj po úpravách
     pub rychle: usize,
     /// titulkov s riadkom dlhším než limit alebo s viac riadkami
@@ -117,7 +150,7 @@ impl fmt::Display for Hlasenie {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} titulkov → {} ({}), viet {} (na preklad {}), presuny {}, predĺženia {}, nad limit zn/s {}, dlhé {}, poznámky vynechané {} / ponechané {}, prázdne {}",
+            "{} titulkov → {} ({}), viet {} (na preklad {}), presuny {}, predĺženia {}, spojené {}, nad limit zn/s {}, dlhé {}, poznámky vynechané {} / ponechané {}, prázdne {}",
             self.vstup,
             self.titulky,
             if self.autor { "autor" } else { "automatické" },
@@ -125,6 +158,7 @@ impl fmt::Display for Hlasenie {
             self.preklady,
             self.presuny,
             self.predlzenia,
+            self.spojene,
             self.rychle,
             self.dlhe,
             self.poznamky_vynechane,
@@ -301,7 +335,8 @@ impl Rozbor {
     }
 
     /// Poskladá titulky z prekladov [`Rozbor::vety`] (rovnaký počet a poradie) do jazyka `jazyk`
-    /// (rozhoduje o pravidle jednopísmenových predložiek v češtine a slovenčine).
+    /// (v češtine a slovenčine rozhoduje o predložkách, spojkách a zvratných zámenách). Titulkov môže
+    /// byť menej než na vstupe: prázdne sa vynechajú a veľmi krátke sa môžu spojiť.
     pub fn poskladaj(
         &self,
         preklady: &[String],
@@ -315,35 +350,44 @@ impl Rozbor {
                 self.texty.len()
             )));
         }
-        let cs_sk = cs_alebo_sk(jazyk);
+        let rec = Rec::podla(jazyk);
         let mut h = self.hlasenie();
-        let max_titulku = (volby.riadkov * volby.znakov_na_riadok) as f64;
+        // koniec titulku po spojení s nasledujúcim
+        let mut konce: Vec<i64> = self.titulky.iter().map(|t| t.do_).collect();
+
+        let preklady: Vec<String> = self
+            .vety
+            .iter()
+            .map(|v| {
+                let preklad = ocisti_preklad(&preklady[v.kluc]);
+                if v.poznamka {
+                    uprav_poznamku(&preklad)
+                } else {
+                    preklad
+                }
+            })
+            .collect();
 
         // preklad každej vety rozdelený na časti (jedna časť = jeden titulok)
         let mut casti: Vec<Vec<String>> = Vec::with_capacity(self.vety.len());
-        for v in &self.vety {
-            let mut preklad = ocisti_preklad(&preklady[v.kluc]);
-            if v.poznamka {
-                preklad = uprav_poznamku(&preklad);
-            }
+        for (v, preklad) in self.vety.iter().zip(&preklady) {
             if v.casti.len() == 1 {
-                casti.push(vec![preklad]);
+                casti.push(vec![preklad.clone()]);
                 continue;
             }
             let slova: Vec<&str> = preklad.split_whitespace().collect();
-            let vahy: Vec<f64> = v.casti.iter().map(|c| c.vaha).collect();
-            let kapacity: Vec<f64> = vahy
-                .iter()
-                .map(|ms| (volby.znakov_za_sekundu * ms / 1000.0).min(max_titulku))
-                .collect();
-            let rezy = rozdel_slova(&slova, &vahy, None, cs_sk);
-            let rezy = if pretecie(&slova, &rezy, &kapacity) {
-                let nove = rozdel_slova(&slova, &vahy, Some(&kapacity), cs_sk);
-                h.presuny += rezy.iter().zip(&nove).filter(|(a, b)| a != b).count();
-                nove
-            } else {
-                rezy
-            };
+            let zlomy = zlomy(&slova, rec, false);
+            let useky = self.useky(&preklady, &casti, volby);
+            let (mut rezy, presuny) = rozdel_vetu(&slova, &zlomy, &useky);
+            h.presuny += presuny;
+            if volby.spajat && vazby_v_rozpore(&slova, &zlomy, &rezy, &useky) {
+                if let Some((i, nove)) = self.spoj(v, &slova, &zlomy, &useky, volby) {
+                    let (prvy, druhy) = (v.casti[i].titulok, v.casti[i + 1].titulok);
+                    konce[prvy] = konce[prvy].max(konce[druhy]);
+                    h.spojene += 1;
+                    rezy = nove;
+                }
+            }
             casti.push(
                 rezy.windows(2)
                     .map(|w| slova[w[0]..w[1]].join(" "))
@@ -352,7 +396,7 @@ impl Rozbor {
         }
 
         let mut out: Vec<Titulok> = Vec::with_capacity(self.titulky.len());
-        for t in &self.titulky {
+        for (t, &koniec) in self.titulky.iter().zip(&konce) {
             let mut riadky: Vec<String> = Vec::new();
             for kus in &t.kusy {
                 let text = &casti[kus.veta][kus.cast];
@@ -373,14 +417,16 @@ impl Rozbor {
             let text = if t.riadky_zvlast {
                 riadky.join("\n")
             } else {
-                zalom(&riadky.join(" "), volby.znakov_na_riadok, cs_sk)
+                // prvé slovo titulku nemusí byť začiatok vety (veta pokračuje z predošlého)
+                let pokracuje = t.kusy.first().is_some_and(|k| k.cast > 0);
+                zalom(&riadky.join(" "), volby.znakov_na_riadok, rec, pokracuje)
             };
             if text.is_empty() {
                 continue;
             }
             out.push(Titulok {
                 od: t.od,
-                do_: t.do_,
+                do_: koniec,
                 text,
             });
         }
@@ -421,6 +467,78 @@ impl Rozbor {
             .count();
         h.titulky = out.len();
         Ok((out, h))
+    }
+
+    /// Titulky vety, ktorá je na rade (`casti.len()`), ako úseky na delenie: váha a koľko znakov sa
+    /// v nich dá prečítať popri iných vetách toho istého titulku. `casti` = predošlé vety už rozdelené.
+    fn useky(&self, preklady: &[String], casti: &[Vec<String>], volby: &Volby) -> Vec<Usek> {
+        let tato = casti.len();
+        let max = (volby.riadkov * volby.znakov_na_riadok) as f64;
+        self.vety[tato]
+            .casti
+            .iter()
+            .map(|c| {
+                let t = &self.titulky[c.titulok];
+                let volno = match self.titulky.get(c.titulok + 1) {
+                    Some(d) => (d.od - ODSTUP_MS - t.do_).clamp(0, volby.predlzit_ms),
+                    None => volby.predlzit_ms,
+                };
+                let trvanie = (t.do_ - t.od).max(1) as f64;
+                let mut usek = Usek::novy(trvanie, volno as f64, volby.znakov_za_sekundu, max);
+                usek.vaha = c.vaha;
+                for kus in t.kusy.iter().filter(|k| k.veta != tato) {
+                    let ina = &self.vety[kus.veta].casti;
+                    let cely = preklady[kus.veta].chars().count() as f64;
+                    let znakov = if let Some(hotova) = casti.get(kus.veta) {
+                        hotova[kus.cast].chars().count() as f64
+                    } else {
+                        // ešte nerozdelená veta: odhad podľa trvania
+                        let suma: f64 = ina.iter().map(|c| c.vaha).sum();
+                        cely * ina[kus.cast].vaha / suma.max(1.0)
+                    };
+                    let isty = casti.get(kus.veta).is_some() || ina.len() == 1;
+                    usek.moze_prazdny |= isty && znakov > 0.0;
+                    usek.kapacita = (usek.kapacita - znakov - 1.0).max(0.0);
+                    usek.najviac = (usek.najviac - znakov - 1.0).max(0.0);
+                }
+                usek
+            })
+            .collect()
+    }
+
+    /// Skúsi spojiť dva susedné veľmi krátke titulky vety (bez pauzy, len s touto vetou, spolu na
+    /// jeden riadok) tak, aby bolo splnené všetko. Vráti index prvého z nich a hranice všetkých
+    /// častí – druhý zo spojených ostane prázdny.
+    fn spoj(
+        &self,
+        v: &Veta,
+        slova: &[&str],
+        zlomy: &[Zlom],
+        useky: &[Usek],
+        volby: &Volby,
+    ) -> Option<(usize, Vec<usize>)> {
+        let kratky = |c: &Cast| {
+            let t = &self.titulky[c.titulok];
+            t.kusy.len() == 1 && !t.riadky_zvlast && t.do_ - t.od <= SPOJIT_TRVANIE_MS
+        };
+        (0..v.casti.len() - 1).find_map(|i| {
+            let (a, b) = (&v.casti[i], &v.casti[i + 1]);
+            let (ta, tb) = (&self.titulky[a.titulok], &self.titulky[b.titulok]);
+            if !kratky(a) || !kratky(b) || tb.od - ta.do_ > SPOJIT_MEDZERA_MS {
+                return None;
+            }
+            let spolu = (tb.do_.max(ta.do_) - ta.od).max(1) as f64;
+            let riadok = volby.znakov_na_riadok as f64;
+            let mut nove = useky.to_vec();
+            nove[i] = Usek::novy(spolu, 0.0, volby.znakov_za_sekundu, riadok);
+            nove.remove(i + 1);
+            let (mut rezy, _) = rozdel_vetu(slova, zlomy, &nove);
+            if !v_poriadku(slova, zlomy, &rezy, &nove) {
+                return None;
+            }
+            rezy.insert(i + 1, rezy[i + 1]);
+            Some((i, rezy))
+        })
     }
 
     fn pridaj_vetu(&mut self, casti: Vec<Cast>, poznamka: bool) {
@@ -833,36 +951,609 @@ fn ma_interpunkciu(titulky: &[Ocisteny]) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Delenie prekladu a zalamovanie
 
-fn cs_alebo_sk(jazyk: &str) -> bool {
-    matches!(
-        zaklad(jazyk).as_str(),
-        "cs" | "sk" | "cz" | "ces" | "cze" | "slk" | "slo"
-    )
+/// Jazyk, pre ktorý platia pravidlá delenia (4) a (5) z úvodu súboru.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rec {
+    Cs,
+    Sk,
 }
 
-/// Za týmto slovom sa nereže (nesmie ostať na konci riadku či titulku): jednopísmenová predložka
-/// alebo spojka v češtine a slovenčine, a „>>“ (značka novej reči).
-fn nerezat_za(slovo: &str, cs_sk: bool) -> bool {
-    slovo == ">>"
-        || (cs_sk
-            && matches!(
-                slovo,
-                "a" | "i"
-                    | "k"
-                    | "o"
-                    | "s"
-                    | "u"
-                    | "v"
-                    | "z"
-                    | "A"
-                    | "I"
-                    | "K"
-                    | "O"
-                    | "S"
-                    | "U"
-                    | "V"
-                    | "Z"
-            ))
+impl Rec {
+    fn podla(jazyk: &str) -> Option<Self> {
+        match zaklad(jazyk).as_str() {
+            "cs" | "cz" | "ces" | "cze" => Some(Rec::Cs),
+            "sk" | "slk" | "slo" => Some(Rec::Sk),
+            _ => None,
+        }
+    }
+}
+
+/// Predložky a spojky, ktoré nesmú ostať na konci riadka ani titulku.
+const VIAZE_OBE: &[&str] = &[
+    "a", "i", "k", "o", "s", "u", "v", "z", "na", "do", "od", "po", "pod", "nad", "za", "bez",
+    "že", "ale", "aby", "proti",
+];
+const VIAZE_SK: &[&str] = &[
+    "pri", "pre", "pred", "zo", "so", "ku", "vo", "cez", "keď", "medzi", "okrem", "podľa", "počas",
+    "vedľa", "kvôli",
+];
+const VIAZE_CS: &[&str] = &[
+    "při", "pro", "před", "ze", "ke", "ve", "přes", "když", "mezi", "kromě", "podle", "během",
+    "vedle", "kvůli",
+];
+/// Spojky, za ktorými už býva iné sloveso – hľadanie slovesa k zámenu sa pri nich zastaví.
+const SPOJKY: &[&str] = &[
+    "a", "i", "že", "ale", "aby", "keď", "když", "alebo", "nebo", "ani", "lebo",
+];
+/// Krátke slová, ktoré bývajú medzi slovesom a zvratným zámenom („vrátil som sa“).
+const PRIKLONKY: &[&str] = &[
+    "som", "si", "sme", "ste", "by", "jsem", "jsi", "jsme", "jste", "bych", "bys", "bychom",
+    "byste",
+];
+/// Príslovky na s/z, pred ktorými je české „se“ zámeno, nie predložka („vrátil se zpět“).
+const PRISLOVKY_CS: &[&str] = &[
+    "zpět",
+    "zpátky",
+    "zase",
+    "znovu",
+    "zde",
+    "sem",
+    "spolu",
+    "společně",
+    "stále",
+    "skoro",
+    "snad",
+];
+/// Slová, pred ktorými je české „se“ vždy predložka (okrem slov na s/z/š/ž).
+const PO_PREDLOZKE_SE: &[&str] = &[
+    "mnou", "vším", "všemi", "všim", "psem", "psy", "lvem", "lvy", "dvěma", "třemi", "čtyřmi",
+];
+/// Skratky, ktoré patria k ďalšiemu slovu („r. 1961“, „napr. dnes“).
+const SKRATKY: &[&str] = &[
+    "r.", "č.", "str.", "sv.", "napr.", "např.", "tzv.", "tj.", "ing.", "mgr.", "bc.", "dr.",
+    "prof.", "doc.", "mudr.", "judr.", "rndr.", "phdr.", "gen.", "plk.", "pplk.", "mjr.", "kpt.",
+    "por.", "npor.", "ul.", "nám.", "obr.", "tab.", "kap.", "hl.", "max.", "min.", "mil.", "mld.",
+    "tis.", "roč.", "odst.", "cca",
+];
+/// Začiatky titulov a povolaní, za ktorými býva iniciála („pán J. Novák“, „inžiniera J. Nováka“).
+const TITULY: &[&str] = &[
+    "pán",
+    "pan",
+    "slečn",
+    "doktor",
+    "profesor",
+    "inžinier",
+    "inžen",
+    "docent",
+    "generál",
+    "plukovn",
+    "major",
+    "kapitán",
+    "poručík",
+    "prezident",
+    "minist",
+    "veliteľ",
+    "velitel",
+    "kozmonaut",
+    "kosmonaut",
+    "astronaut",
+    "konštruktér",
+    "konstruktér",
+    "akademik",
+    "spisovateľ",
+    "spisovatel",
+];
+/// Slová, za ktorými je písmeno označením, nie iniciálou („vitamín C.“).
+const OZNACENIA: &[&str] = &[
+    "vitamín",
+    "vitamin",
+    "hepatit",
+    "skupin",
+    "tried",
+    "třid",
+    "tříd",
+    "kategóri",
+    "kategori",
+    "typ",
+    "bod",
+    "blok",
+    "sektor",
+    "plán",
+    "variant",
+];
+/// Značky jednotiek („s“ tu nie je – je to aj predložka: „v roku 1961 s posádkou“).
+const ZNACKY_JEDNOTIEK: &[&str] = &[
+    "%", "‰", "°", "°C", "°F", "€", "$", "£", "Kč", "Kčs", "Sk", "EUR", "USD", "km", "m", "cm",
+    "mm", "µm", "nm", "km/h", "m/s", "km/s", "kg", "g", "mg", "t", "l", "ml", "hl", "h", "hod",
+    "min", "ms", "ha", "m²", "m³", "km²", "V", "kV", "W", "kW", "MW", "GW", "kWh", "Hz", "kHz",
+    "MHz", "GHz", "Pa", "hPa", "kPa", "MPa", "J", "kJ", "N", "kN", "K", "kB", "MB", "GB", "TB",
+    "tis", "mil", "mld", "ks",
+];
+/// Začiatky vypísaných jednotiek a veličín („metrov“, „kilometrů“, „hodinách“).
+const ZACIATKY_JEDNOTIEK: &[&str] = &[
+    "metr", "metro", "meter", "kilomet", "centimet", "milimet", "kilogram", "gram", "liter",
+    "litr", "ton", "stup", "sekund", "minút", "minut", "hodin", "hodín", "percent", "procent",
+    "tisíc", "milión", "milion", "miliard", "miliárd", "eur", "korun", "korún", "dolár", "dolar",
+    "wat", "kilowat", "megawat", "volt", "uzl", "uzol", "míľ", "mil", "mílí", "palc", "stôp",
+    "stop", "ľud", "lid", "osob", "osôb",
+];
+/// Vypísané jednotky, ktorých začiatok by bol priveľmi všeobecný.
+const CASOVE_JEDNOTKY: &[&str] = &[
+    "deň",
+    "dni",
+    "dní",
+    "dňoch",
+    "dňami",
+    "den",
+    "dny",
+    "dnů",
+    "dnech",
+    "týždne",
+    "týždňov",
+    "týždňoch",
+    "týdny",
+    "týdnů",
+    "týdnech",
+    "mesiac",
+    "mesiace",
+    "mesiacov",
+    "mesiacoch",
+    "měsíc",
+    "měsíce",
+    "měsíců",
+    "měsících",
+    "rok",
+    "roky",
+    "rokov",
+    "rokoch",
+    "roků",
+    "let",
+    "letech",
+];
+/// Podstatné mená a príslovky (bez koncového a/o/i/y), ktoré vyzerajú ako tvar slovesa na -l.
+const NIE_SLOVESA: &[&str] = &[
+    "škol",
+    "sil",
+    "síl",
+    "skal",
+    "vil",
+    "čísl",
+    "svetl",
+    "světl",
+    "skl",
+    "mydl",
+    "mýdl",
+    "krídl",
+    "křídl",
+    "tel",
+    "těl",
+    "tiel",
+    "čel",
+    "kol",
+    "okol",
+    "chvíl",
+    "jestl",
+    "cel",
+    "zcel",
+    "cíl",
+    "tabul",
+    "hal",
+    "stol",
+    "stôl",
+    "uhol",
+    "úhl",
+    "uhl",
+    "kotol",
+    "kotl",
+    "sokol",
+    "orol",
+    "orl",
+    "anjel",
+    "anděl",
+    "posl",
+    "manžel",
+    "titul",
+    "modul",
+    "konzul",
+    "kúzl",
+    "kouzl",
+    "masl",
+    "vesl",
+    "hesl",
+    "kresl",
+    "křesl",
+    "tepl",
+    "rýchl",
+    "skvel",
+    "symbol",
+    "alkohol",
+    "futbal",
+    "fotbal",
+    "metal",
+    "detail",
+    "mail",
+    "email",
+    "profil",
+    "štýl",
+    "styl",
+    "týl",
+    "textil",
+    "civil",
+    "omyl",
+    "mysl",
+    "smysl",
+    "zmysel",
+    "zmysl",
+    "priemysel",
+    "priemysl",
+    "průmysl",
+    "úmysl",
+    "úmysel",
+    "panel",
+    "tunel",
+    "model",
+    "hotel",
+    "motel",
+    "level",
+    "úhel",
+    "účel",
+    "popel",
+    "popol",
+    "uhel",
+    "kábel",
+    "kabel",
+    "kontrol",
+    "konzol",
+    "formul",
+    "perl",
+    "strel",
+    "včel",
+    "kobyl",
+    "goril",
+    "krystal",
+    "bicykl",
+    "cykl",
+    "zdol",
+    "díl",
+    "míl",
+    "april",
+    "debakl",
+];
+/// Tvary na -ál, ktoré sú slovesá (ostatné sú mená: signál, kanál, generál).
+const SLOVESA_AL: &[&str] = &[
+    "stál", "bál", "smál", "zdál", "hrál", "přál", "hřál", "prál",
+];
+
+/// Slovo malými písmenami bez úvodzoviek a zátvoriek na začiatku.
+fn holy(slovo: &str) -> String {
+    bez_uvodzoviek(slovo).to_lowercase()
+}
+
+fn bez_uvodzoviek(slovo: &str) -> &str {
+    slovo.trim_start_matches(['„', '“', '"', '\'', '‚', '«', '»', '('])
+}
+
+fn bez_konca(slovo: &str) -> &str {
+    slovo.trim_end_matches(|c: char| !c.is_alphanumeric())
+}
+
+/// Predložka alebo spojka (malými aj veľkými písmenami), ktorá patrí k ďalšiemu slovu, a „>>“
+/// (značka novej reči). Slovo s interpunkciou na konci („vitamín A,“) sa neráta.
+fn viaze_dalsie(slovo: &str, rec: Option<Rec>) -> bool {
+    if slovo == ">>" {
+        return true;
+    }
+    let Some(rec) = rec else { return false };
+    let s = holy(slovo);
+    let zvlast = match rec {
+        Rec::Cs => VIAZE_CS,
+        Rec::Sk => VIAZE_SK,
+    };
+    VIAZE_OBE.contains(&s.as_str()) || zvlast.contains(&s.as_str())
+}
+
+/// Zjavné sloveso: tvar na -l, -la, -lo, -li (v češtine aj -ly) alebo neurčitok. `slovo` je malými
+/// písmenami bez interpunkcie. Radšej nespoznané sloveso než podstatné meno.
+fn sloveso(slovo: &str, rec: Rec) -> bool {
+    let ma = |konce: &[&str]| konce.iter().any(|k| slovo.ends_with(k));
+    let dlzka = slovo.chars().count();
+    if dlzka < 3 {
+        return false;
+    }
+    // neurčitok
+    match rec {
+        Rec::Sk if slovo.ends_with('ť') => {
+            return ["byť", "mať", "ísť", "jesť", "biť", "piť", "žiť", "šiť"].contains(&slovo)
+                || (dlzka >= 4
+                    && ma(&[
+                        "ať", "iť", "ieť", "úť", "nuť", "yť", "ýť", "cť", "ásť", "iesť",
+                    ])
+                    && !ma(&["desať", "dsať", "násť", "sieť", "pečať"]));
+        }
+        Rec::Cs if slovo.ends_with('t') => {
+            return ["být", "mít", "jít", "žít", "pít"].contains(&slovo)
+                || (dlzka >= 5
+                    && ma(&[
+                        "at", "it", "nout", "ýt", "ít", "oct", "éct", "íct", "idět", "ědět",
+                        "htět", "umět", "etět", "edět",
+                    ])
+                    && !ma(&["štít", "limit", "kredit", "omat"]));
+        }
+        _ => {}
+    }
+    // minulý čas
+    let kmen = if slovo.ends_with('l') {
+        slovo
+    } else {
+        let bez = slovo.strip_suffix(['a', 'o', 'i']);
+        let bez = bez.or_else(|| slovo.strip_suffix('y').filter(|_| rec == Rec::Cs));
+        match bez {
+            Some(k) if k.ends_with('l') => k,
+            _ => return false,
+        }
+    };
+    let konci = |konce: &[&str]| konce.iter().any(|k| kmen.ends_with(k));
+    if kmen == "šl" {
+        return true;
+    }
+    if kmen.chars().count() < 3 || NIE_SLOVESA.contains(&kmen) {
+        return false;
+    }
+    if konci(&["ál"]) {
+        return konci(SLOVESA_AL);
+    }
+    if konci(&["adl"]) {
+        // divadlo, lietadlo, zrkadlo – ale padlo, ukradlo, kladlo
+        return konci(&["padl", "kradl", "kladl", "sadl"]);
+    }
+    let meno = konci(&["idl", "ídl", "diel", "díl", "mobil"])
+        || slovo.ends_with("koli")
+        || (rec == Rec::Cs && konci(&["tel"]))
+        || ["jedlo", "dielo", "dílo", "dělo"].contains(&slovo);
+    !meno
+}
+
+/// Číslo zapísané číslicami („150“, „3,8“, „-5“), bez interpunkcie na konci.
+fn cislo(slovo: &str) -> bool {
+    let s = bez_uvodzoviek(slovo).trim_start_matches(['+', '-', '\u{2212}', '\u{2013}', '~']);
+    s.starts_with(|c: char| c.is_ascii_digit())
+        && s.ends_with(|c: char| c.is_ascii_digit())
+        && s.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | ':' | '/' | '-' | '\u{2013}'))
+}
+
+fn jednotka(slovo: &str) -> bool {
+    let s = slovo.trim_end_matches(['.', ',', '!', '?', ';', ':', '\u{2026}', ')', '"', '“', '”']);
+    let m = s.to_lowercase();
+    ZNACKY_JEDNOTIEK.contains(&s)
+        || CASOVE_JEDNOTKY.contains(&m.as_str())
+        || (m.chars().count() >= 3 && ZACIATKY_JEDNOTIEK.iter().any(|z| m.starts_with(z)))
+}
+
+/// Slovo s veľkým začiatočným písmenom a ďalej malými („Peter“, nie „NASA“).
+fn vlastne_meno(slovo: &str) -> bool {
+    let mut z = slovo.chars();
+    z.next().is_some_and(char::is_uppercase) && z.next().is_some_and(char::is_lowercase)
+}
+
+/// Pred písmenom s bodkou na mieste `i` je meno, iný začiatok mena, titul alebo predložka
+/// („John F.“, „pán J.“, „s J.“) – vtedy je to iniciála, inak koniec vety („vitamín C. Potom“).
+fn pred_inicialou(slova: &[&str], i: usize) -> bool {
+    let Some(pred) = i.checked_sub(1).map(|k| bez_uvodzoviek(slova[k])) else {
+        return true; // prvé slovo textu
+    };
+    let m = pred.to_lowercase();
+    if OZNACENIA.iter().any(|z| m.starts_with(z)) {
+        return false;
+    }
+    let ine_pismeno =
+        pred.ends_with('.') && pred.chars().count() == 2 && pred.starts_with(char::is_uppercase);
+    ine_pismeno
+        || (vlastne_meno(pred) && pred.ends_with(char::is_alphabetic))
+        || SKRATKY.contains(&m.as_str())
+        || TITULY.iter().any(|z| m.starts_with(z))
+        || (pred.starts_with(char::is_lowercase)
+            && [Rec::Cs, Rec::Sk]
+                .iter()
+                .any(|&r| viaze_dalsie(pred, Some(r)) && !matches!(m.as_str(), "a" | "i")))
+}
+
+/// Slová `slova[i]` a `slova[i + 1]` tvoria celok: číslo a jednotka, dátum, skratka, meno
+/// a priezvisko. `zaciatok` = `slova[i]` je začiatok vety (veľké písmeno tam nič neznamená).
+fn celok(slova: &[&str], i: usize, zaciatok: bool) -> bool {
+    let (a, b) = (bez_uvodzoviek(slova[i]), slova[i + 1]);
+    let male = b.starts_with(char::is_lowercase);
+    let cislica = b.starts_with(|c: char| c.is_ascii_digit());
+    if a == "/" || b == "/" {
+        return true; // „500 km / h“
+    }
+    if cislo(a) {
+        // „3 800“: skupina troch číslic po najviac trojcifernom čísle
+        let skupina = |s: &str| s.len() == 3 && s.bytes().all(|c| c.is_ascii_digit());
+        let tisice = a.chars().filter(char::is_ascii_digit).count() <= 3
+            && a.chars().all(|c| c.is_ascii_digit())
+            && skupina(b.split(|c: char| !c.is_ascii_digit()).next().unwrap_or(""));
+        return tisice || jednotka(b);
+    }
+    if let Some(s) = a.strip_suffix('.') {
+        // „20. 12. 2026“, „20. decembra“
+        if (1..=2).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_digit()) {
+            return cislica || male;
+        }
+        // „t. j.“, „J. Novák“
+        if s.chars().count() == 1 && s.chars().all(char::is_alphabetic) {
+            let iniciala = s.chars().all(char::is_uppercase);
+            return if iniciala {
+                vlastne_meno(b) && (zaciatok || pred_inicialou(slova, i))
+            } else {
+                cislica || male
+            };
+        }
+    }
+    if SKRATKY.contains(&a.to_lowercase().as_str()) {
+        // „5 min. Potom“ je koniec vety, „5 mil. eur“ nie
+        return i == 0 || !cislo(slova[i - 1]) || male;
+    }
+    !zaciatok
+        && vlastne_meno(a)
+        && vlastne_meno(b)
+        && a.ends_with(char::is_alphabetic)
+        && !viaze_dalsie(a, Some(Rec::Sk))
+        && !viaze_dalsie(a, Some(Rec::Cs))
+}
+
+/// Ako silno drží pohromade miesto medzi dvoma slovami.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Puto {
+    #[default]
+    Ziadne,
+    /// číslo s jednotkou, meno a priezvisko, dátum, skratka
+    Celok,
+    /// slovo pred zvratným zámenom, keď nevieme, na ktorej strane je sloveso
+    Zameno,
+    /// predložka či spojka s ďalším slovom, zvratné zámeno so slovesom
+    Viazane,
+}
+
+/// Miesto, kde sa dá text rozdeliť (medzera medzi slovami).
+#[derive(Clone, Copy, Debug, Default)]
+struct Zlom {
+    puto: Puto,
+    /// nevýhoda rezu v znakoch posunu (zámeno a sloveso ďalej od seba)
+    nevyhoda: f64,
+    /// interpunkcia pred rezom ([`interpunkcia`])
+    interpunkcia: u8,
+}
+
+/// Posúdi všetky miesta rezu; `zlomy[c]` je rez za `c` slovami (0 a n sa nepoužívajú).
+/// `pokracuje` = prvé slovo nie je začiatok vety.
+fn zlomy(slova: &[&str], rec: Option<Rec>, pokracuje: bool) -> Vec<Zlom> {
+    let n = slova.len();
+    let mut z = vec![Zlom::default(); n + 1];
+    let mut zaciatok = !pokracuje;
+    for i in 0..n.saturating_sub(1) {
+        let uvodna_pomlcka = i == 0 && matches!(slova[0], "-" | "\u{2013}" | "\u{2014}");
+        let c = &mut z[i + 1];
+        c.interpunkcia = interpunkcia(slova[i]);
+        if uvodna_pomlcka || viaze_dalsie(slova[i], rec) {
+            c.puto = Puto::Viazane;
+        } else if rec.is_some() && celok(slova, i, zaciatok) {
+            c.puto = Puto::Celok;
+            c.interpunkcia = 0; // bodka v dátume či skratke nie je koniec vety
+        }
+        zaciatok = uvodna_pomlcka || slova[i] == ">>" || c.interpunkcia == 2;
+    }
+    if let Some(rec) = rec {
+        for p in 0..n {
+            zvratne_zameno(slova, p, rec, &mut z);
+        }
+    }
+    z
+}
+
+/// Doplní do `zlomy` väzby zvratného zámena na mieste `p` (sa/si, se/si). Sloveso spoľahlivo
+/// nepoznáme a môže stáť pred zámenom aj za ním („vracia sa“, „sa vracia“):
+/// - zjavné sloveso hneď pred zámenom: zámeno ostáva pri ňom (aj na konci riadka),
+/// - zjavné sloveso až za zámenom a žiadne pred ním: dá sa rezať pred zámenom, ale radšej až za
+///   slovesom („Teprve po třech dnech / se počasí nad horami umoudřilo.“),
+/// - inak sa nereže pred zámenom ani za ním; za ním je to vždy horšie.
+fn zvratne_zameno(slova: &[&str], p: usize, rec: Rec, zlomy: &mut [Zlom]) {
+    let n = slova.len();
+    let zameno = holy(slova[p]);
+    let cele = bez_konca(&zameno);
+    if cele != "si" && cele != if rec == Rec::Cs { "se" } else { "sa" } {
+        return;
+    }
+    let posledne = cele.len() < zameno.len(); // interpunkcia za zámenom: „vracia sa.“
+    let male = |i: usize| holy(slova[i]);
+    // sloveso vnútri vety nemá veľké písmeno (Michal, Karola)
+    let je_sloveso = |i: usize| {
+        let velke = bez_uvodzoviek(slova[i]).starts_with(char::is_uppercase);
+        let vnutri = i > 0 && interpunkcia(slova[i - 1]) != 2;
+        !(velke && vnutri) && sloveso(bez_konca(&male(i)), rec)
+    };
+    if cele == "se" && !posledne && p + 1 < n {
+        let dalsie = male(p + 1);
+        let d = bez_konca(&dalsie);
+        // druhé „se“ v tej istej časti vety: „vrátila se na základnu se vzorky“
+        let druhe = (0..p)
+            .rev()
+            .take_while(|&i| interpunkcia(slova[i]) == 0 && !SPOJKY.contains(&male(i).as_str()))
+            .any(|i| male(i) == "se");
+        let predlozka = druhe
+            || PO_PREDLOZKE_SE.contains(&d)
+            || (d.starts_with(['s', 'z', 'š', 'ž'])
+                && !viaze_dalsie(d, Some(rec))
+                && !PRISLOVKY_CS.contains(&d)
+                && d != "se"
+                && d != "si"
+                && !je_sloveso(p + 1));
+        if predlozka {
+            zlomy[p + 1].puto = Puto::Viazane;
+            return;
+        }
+    }
+    // sloveso hneď pred zámenom, medzi nimi najviac dve príklonky („bál jsem se“)
+    let mut v = p;
+    while v > 0 && p - v < 2 && PRIKLONKY.contains(&male(v - 1).as_str()) {
+        v -= 1;
+    }
+    if v > 0 && interpunkcia(slova[v - 1]) == 0 && je_sloveso(v - 1) {
+        for z in &mut zlomy[v..=p] {
+            z.puto = Puto::Viazane;
+        }
+        return;
+    }
+    // príklonky sa od zámena neodtrhnú („by se“); ďalej ide o rez pred celou skupinou
+    if v > 0 {
+        for z in &mut zlomy[v + 1..=p] {
+            z.puto = Puto::Viazane;
+        }
+    } else {
+        v = p;
+    }
+    if posledne {
+        if p > 0 && zlomy[p].interpunkcia == 0 {
+            zlomy[p].puto = Puto::Viazane;
+        }
+        return;
+    }
+    if p + 1 >= n {
+        return;
+    }
+    zlomy[p + 1].puto = Puto::Viazane;
+    // najbližšie zjavné sloveso za zámenom v tej istej časti vety
+    let mut neskor = None;
+    for (i, slovo) in slova.iter().enumerate().take(p + 9).skip(p + 1) {
+        if SPOJKY.contains(&holy(slovo).as_str()) {
+            break;
+        }
+        if je_sloveso(i) {
+            neskor = Some(i);
+            break;
+        }
+        if interpunkcia(slovo) > 0 {
+            break;
+        }
+    }
+    if let Some(s) = neskor {
+        for z in &mut zlomy[p + 2..=s] {
+            z.nevyhoda += 15.0;
+        }
+    }
+    if v == 0 || interpunkcia(slova[v - 1]) > 0 {
+        return;
+    }
+    let pred: Vec<usize> = (0..v)
+        .rev()
+        .take_while(|&i| interpunkcia(slova[i]) == 0 && !SPOJKY.contains(&male(i).as_str()))
+        .collect();
+    if neskor.is_some() && !pred.iter().any(|&i| je_sloveso(i)) {
+        // po jednom či dvoch slovách („v ktorom / sa“) je rez pred zámenom menej prirodzený
+        zlomy[v].nevyhoda += if pred.len() > 2 { 1.0 } else { 5.0 };
+    } else {
+        zlomy[v].puto = zlomy[v].puto.max(Puto::Zameno);
+    }
 }
 
 /// Interpunkcia na konci slova: 2 = koniec vety či „; :“, 1 = čiarka, 0 = nič.
@@ -874,10 +1565,10 @@ fn interpunkcia(slovo: &str) -> u8 {
     }
 }
 
-/// Bonus za rez za slovom s interpunkciou v znakoch posunu: za bodkou až 10 znakov (najviac 30 %
+/// Bonus za rez za interpunkciou ([`interpunkcia`]) v znakoch posunu: za bodkou až 10 znakov (najviac 30 %
 /// vety), za čiarkou až 6 (najviac 20 %).
-fn bonus(slovo: &str, spolu: f64) -> f64 {
-    match interpunkcia(slovo) {
+fn bonus(interpunkcia: u8, spolu: f64) -> f64 {
+    match interpunkcia {
         2 => (0.3 * spolu).min(10.0),
         1 => (0.2 * spolu).min(6.0),
         _ => 0.0,
@@ -897,20 +1588,91 @@ fn dlzka_slov(dlzky: &[usize], a: usize, b: usize) -> usize {
     }
 }
 
-/// Niektorá časť je dlhšia než jej kapacita.
-fn pretecie(slova: &[&str], rezy: &[usize], kapacity: &[f64]) -> bool {
-    let dlzky: Vec<usize> = slova.iter().map(|s| s.chars().count()).collect();
-    rezy.windows(2)
-        .zip(kapacity)
-        .any(|(w, &k)| dlzka_slov(&dlzky, w[0], w[1]) as f64 > k + 1e-9)
+/// Titulok ako miesto pre časť vety.
+#[derive(Clone, Copy, Debug)]
+struct Usek {
+    /// trvanie pripadajúce na vetu (ms)
+    vaha: f64,
+    /// najviac znakov podľa rýchlosti čítania (a miesta v titulku)
+    kapacita: f64,
+    /// to isté s predĺžením do voľnej medzery a prekročením rýchlosti o 10 %
+    najviac: f64,
+    /// v titulku je aj iná veta, takže z tejto v ňom nemusí byť nič (namiesto osamoteného „V“)
+    moze_prazdny: bool,
 }
 
-/// Rozdelí slová prekladu na `vahy.len()` častí podľa váh (podiel trvania): vráti hranice
-/// `[0, r1, …, n]`. Rez je čo najbližšie k cieľu, radšej za interpunkciou, nikdy (ak sa dá) za
-/// jednopísmenovou predložkou ani do prázdnej časti. S `kapacity` sa navyše trestá prekročenie
-/// rýchlosti čítania – slová sa tak presunú do susednej časti tej istej vety.
-fn rozdel_slova(slova: &[&str], vahy: &[f64], kapacity: Option<&[f64]>, cs_sk: bool) -> Vec<usize> {
-    let k = vahy.len();
+impl Usek {
+    fn novy(vaha: f64, volno: f64, rychlost: f64, max: f64) -> Self {
+        Usek {
+            vaha,
+            kapacita: (rychlost * vaha / 1000.0).min(max),
+            najviac: (TOLERANCIA_RYCHLOSTI * rychlost * (vaha + volno) / 1000.0).min(max),
+            moze_prazdny: false,
+        }
+    }
+}
+
+/// O koľko znakov spolu sú časti dlhšie než ich kapacita.
+fn navyse(slova: &[&str], rezy: &[usize], useky: &[Usek]) -> f64 {
+    let dlzky: Vec<usize> = slova.iter().map(|s| s.chars().count()).collect();
+    rezy.windows(2)
+        .zip(useky)
+        .map(|(w, u)| (dlzka_slov(&dlzky, w[0], w[1]) as f64 - u.kapacita).max(0.0))
+        .sum()
+}
+
+/// Niektorá časť je dlhšia než jej kapacita.
+fn pretecie(slova: &[&str], rezy: &[usize], useky: &[Usek]) -> bool {
+    navyse(slova, rezy, useky) > 1e-9
+}
+
+/// Rozdelenie spĺňa všetko: rýchlosť čítania a žiadny rez netrhá slová, ktoré patria k sebe.
+fn v_poriadku(slova: &[&str], zlomy: &[Zlom], rezy: &[usize], useky: &[Usek]) -> bool {
+    let n = slova.len();
+    rezy.iter()
+        .all(|&c| c == 0 || c == n || zlomy[c].puto == Puto::Ziadne)
+        && !pretecie(slova, rezy, useky)
+}
+
+/// Rozdelenie nesplnilo naraz väzby slov aj rýchlosť čítania: niektorý rez trhá slová, ktoré patria
+/// k sebe, alebo by bez väzieb bola veta pomalšia. (Vetu, ktorá je rýchla tak či tak, to nemení.)
+fn vazby_v_rozpore(slova: &[&str], zlomy: &[Zlom], rezy: &[usize], useky: &[Usek]) -> bool {
+    if v_poriadku(slova, zlomy, rezy, useky) {
+        return false;
+    }
+    if !pretecie(slova, rezy, useky) {
+        return true;
+    }
+    let volne: Vec<Zlom> = zlomy
+        .iter()
+        .map(|z| Zlom {
+            puto: Puto::Ziadne,
+            ..*z
+        })
+        .collect();
+    let (bez_vazieb, _) = rozdel_vetu(slova, &volne, useky);
+    v_poriadku(slova, &volne, &bez_vazieb, useky)
+        || navyse(slova, &bez_vazieb, useky) + 0.5 < navyse(slova, rezy, useky)
+}
+
+/// Rozdelí vetu medzi titulky; druhá hodnota je počet rezov posunutých kvôli rýchlosti čítania.
+fn rozdel_vetu(slova: &[&str], zlomy: &[Zlom], useky: &[Usek]) -> (Vec<usize>, usize) {
+    let rezy = rozdel_slova(slova, zlomy, useky, false);
+    if !pretecie(slova, &rezy, useky) {
+        return (rezy, 0);
+    }
+    let nove = rozdel_slova(slova, zlomy, useky, true);
+    let presuny = rezy.iter().zip(&nove).filter(|(a, b)| a != b).count();
+    (nove, presuny)
+}
+
+/// Rozdelí slová prekladu na `useky.len()` častí podľa váh (podiel trvania): vráti hranice
+/// `[0, r1, …, n]`. Rez je čo najbližšie k cieľu, radšej za interpunkciou, nie (ak sa dá) medzi
+/// slovami, ktoré patria k sebe, ani do prázdnej časti. S `rychlost` sa navyše trestá prekročenie
+/// rýchlosti čítania – slová sa tak presunú do susednej časti tej istej vety. Do hranice
+/// [`Usek::najviac`] je dôležitejšie nechať slová spolu, nad ňou rýchlosť.
+fn rozdel_slova(slova: &[&str], zlomy: &[Zlom], useky: &[Usek], rychlost: bool) -> Vec<usize> {
+    let k = useky.len();
     let n = slova.len();
     if k <= 1 || n == 0 {
         let mut r = vec![0; k + 1];
@@ -921,12 +1683,17 @@ fn rozdel_slova(slova: &[&str], vahy: &[f64], kapacity: Option<&[f64]>, cs_sk: b
     }
     let dlzky: Vec<usize> = slova.iter().map(|s| s.chars().count()).collect();
     let spolu = dlzka_slov(&dlzky, 0, n).max(1) as f64;
-    let suma: f64 = vahy.iter().sum();
+    let suma: f64 = useky.iter().map(|u| u.vaha).sum();
     let ciele: Vec<f64> = {
         let mut kum = 0.0;
-        vahy.iter()
-            .map(|v| {
-                kum += if suma > 0.0 { v / suma } else { 1.0 / k as f64 };
+        useky
+            .iter()
+            .map(|u| {
+                kum += if suma > 0.0 {
+                    u.vaha / suma
+                } else {
+                    1.0 / k as f64
+                };
                 kum * spolu
             })
             .collect()
@@ -936,28 +1703,28 @@ fn rozdel_slova(slova: &[&str], vahy: &[f64], kapacity: Option<&[f64]>, cs_sk: b
         let poz = dlzka_slov(&dlzky, 0, c) as f64 + if c > 0 && c < n { 0.5 } else { 0.0 };
         let mut cena = (poz - ciele[j]).abs() / spolu;
         if c > 0 && c < n {
-            cena -= bonus(slova[c - 1], spolu) / spolu;
-            if nerezat_za(slova[c - 1], cs_sk) {
-                cena += 50.0;
-            }
+            let z = &zlomy[c];
+            cena -= bonus(z.interpunkcia, spolu) / spolu;
+            cena += z.nevyhoda.min(0.4 * spolu) / spolu;
+            cena += match z.puto {
+                Puto::Ziadne => 0.0,
+                Puto::Celok => 200.0,
+                Puto::Zameno => 400.0,
+                Puto::Viazane => 500.0,
+            };
         }
         cena
     };
     let cena_casti = |j: usize, a: usize, b: usize| -> f64 {
         if b == a {
-            return 100.0;
+            return if useky[j].moze_prazdny { 100.0 } else { 1e7 };
         }
-        match kapacity {
-            Some(kap) => {
-                let navyse = dlzka_slov(&dlzky, a, b) as f64 - kap[j];
-                if navyse > 0.0 {
-                    3.0 * navyse / spolu
-                } else {
-                    0.0
-                }
-            }
-            None => 0.0,
+        if !rychlost {
+            return 0.0;
         }
+        let znakov = dlzka_slov(&dlzky, a, b) as f64;
+        20.0 * (znakov - useky[j].kapacita).max(0.0) / spolu
+            + 5000.0 * (znakov - useky[j].najviac).max(0.0).ceil()
     };
     // najlepsia[j][c] = najnižšia cena, keď prvých j častí končí za slovom c
     let mut najlepsia = vec![vec![f64::INFINITY; n + 1]; k + 1];
@@ -990,10 +1757,11 @@ fn rozdel_slova(slova: &[&str], vahy: &[f64], kapacity: Option<&[f64]>, cs_sk: b
     rezy
 }
 
-/// Zalomí text na dva riadky, keď je dlhší než `max` – rez na medzere čo najbližšie k stredu,
-/// radšej za interpunkciou, nie za jednopísmenovou predložkou. Text sa nekráti; keď je dlhší než
-/// dva riadky, riadky ostanú dlhšie (započíta sa v hlásení).
-fn zalom(text: &str, max: usize, cs_sk: bool) -> String {
+/// Zalomí text na dva riadky, keď je dlhší než `max`: predovšetkým tak, aby sa oba riadky zmestili,
+/// potom nie medzi slovami, ktoré patria k sebe, radšej za interpunkciou a čo najbližšie k stredu.
+/// Text sa nekráti; keď je dlhší než dva riadky, riadky ostanú dlhšie (započíta sa v hlásení).
+/// `pokracuje` = text nezačína začiatkom vety.
+fn zalom(text: &str, max: usize, rec: Option<Rec>, pokracuje: bool) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }
@@ -1003,19 +1771,23 @@ fn zalom(text: &str, max: usize, cs_sk: bool) -> String {
     }
     let dlzky: Vec<usize> = slova.iter().map(|s| s.chars().count()).collect();
     let n = slova.len();
+    let zlomy = zlomy(&slova, rec, pokracuje);
     let mut najlepsi = (f64::INFINITY, 1);
-    for b in 1..n {
+    for (b, z) in zlomy.iter().enumerate().take(n).skip(1) {
         let l1 = dlzka_slov(&dlzky, 0, b);
         let l2 = dlzka_slov(&dlzky, b, n);
-        let mut cena = (l1 as f64 - l2 as f64).abs();
+        let mut cena = (l1 as f64 - l2 as f64).abs() + 2.0 * z.nevyhoda;
         if l1.max(l2) > max {
-            cena += 1000.0;
+            cena += 10_000.0;
         } else {
-            cena -= [0.0, 4.0, 6.0][usize::from(interpunkcia(slova[b - 1]))];
+            cena -= [0.0, 18.0, 24.0][usize::from(z.interpunkcia)];
         }
-        if nerezat_za(slova[b - 1], cs_sk) {
-            cena += 500.0;
-        }
+        cena += match z.puto {
+            Puto::Ziadne => 0.0,
+            Puto::Celok => 1000.0,
+            Puto::Zameno => 2000.0,
+            Puto::Viazane => 3000.0,
+        };
         if cena < najlepsi.0 {
             najlepsi = (cena, b);
         }
@@ -1256,7 +2028,7 @@ mod skusky {
         assert!(a.abs_diff(b) <= 12, "{riadky:?}");
         for r in &riadky {
             let posledne = r.split(' ').next_back().unwrap();
-            assert!(!nerezat_za(posledne, true), "{riadky:?}");
+            assert!(!viaze_dalsie(posledne, Some(Rec::Cs)), "{riadky:?}");
         }
         assert_eq!(out[0].text.replace('\n', " "), dlhy);
         assert_eq!(h.dlhe, 0);
@@ -1378,7 +2150,9 @@ mod skusky {
         assert_eq!(zaznam, ["привет как дела", ">> нормально спасибо"]);
         assert!(out[1].text.starts_with(">> "));
         // za „>>“ sa nereže ani pri delení vety
-        let r = rozdel_slova(&[">>", "Dobré", "ráno"], &[1.0, 9.0], None, false);
+        let slova = [">>", "Dobré", "ráno"];
+        let useky = [1.0, 9.0].map(|v| Usek::novy(v, 0.0, 20.0, 84.0));
+        let r = rozdel_slova(&slova, &zlomy(&slova, None, false), &useky, false);
         assert_eq!(r, [0, 2, 3]);
     }
 
@@ -1488,6 +2262,560 @@ mod skusky {
             preloz_titulky(&[t(0, 1000, " ")], "ru", "cs", &mut nikdy, &autor()).unwrap();
         assert!(out.is_empty());
         assert_eq!(h.prazdne, 1);
+    }
+
+    /// Jedna veta cez titulky s časmi `casy` (ms), preložená ako `preklad`.
+    fn veta_cez(casy: &[(i64, i64)], preklad: &str, jazyk: &str) -> (Vec<Titulok>, Hlasenie) {
+        let n = casy.len();
+        let vstup: Vec<Titulok> = casy
+            .iter()
+            .enumerate()
+            .map(|(i, &(od, do_))| {
+                t(
+                    od,
+                    do_,
+                    if i + 1 == n {
+                        "слово."
+                    } else {
+                        "слово"
+                    },
+                )
+            })
+            .collect();
+        let rozbor = Rozbor::new(&vstup, &autor());
+        assert_eq!(rozbor.vety().len(), 1);
+        rozbor
+            .poskladaj(&[preklad.into()], jazyk, &autor())
+            .unwrap()
+    }
+
+    /// Zalomí text „prvý riadok / druhý riadok“ a porovná s očakávaným miestom zlomu.
+    fn zalomi_sa(jazyk: &str, ocakavane: &str) {
+        let text = ocakavane.replace(" / ", " ");
+        assert_eq!(
+            zalom(&text, 42, Rec::podla(jazyk), false).replace('\n', " / "),
+            ocakavane
+        );
+    }
+
+    /// Príklady schválené spolu s projektom IRIS (jeden titulok, dva riadky).
+    #[test]
+    fn schvalene_zalomenia() {
+        for v in [
+            "Posádka sa po dlhom lete vrátila / na Zem a okamžite začala s výskumom.",
+            "Veliteľ letu po spojení oznámil, / že všetky motory pracujú normálne.",
+            "Ponorka klesla do hĺbky / 150 metrov a zamierila k vraku.",
+            "Na stanicu priletel inžinier / Peter Novák so svojím tímom.",
+            "Signál bol slabý a zašumený, / ale operátor ho napokon zachytil.",
+            "Technici pracovali celú noc, / aby loď mohla ráno vyplávať.",
+            "Výprava sa vrátila po šiestich mesiacoch, / unavená, ale bez strát.",
+        ] {
+            zalomi_sa("sk", v);
+        }
+        for v in [
+            "Kosmonauti se připravovali na start / při teplotě minus dvacet stupňů.",
+            "Posádka se vrátila na základnu / se vzorky hornin z měsíčního povrchu.",
+            "Teprve po třech dnech / se počasí nad horami umoudřilo.",
+            "Spojení se přerušilo ve chvíli, / když loď vstupovala do atmosféry.",
+        ] {
+            zalomi_sa("cs", v);
+        }
+        // schválený príklad delil pred „20 kilometrů“ (27 a 42 znakov); podľa poradia váh vyhráva
+        // čiarka, ktorá je aj vyváženejšia (41 a 28) – číslo ostáva s jednotkou tak či tak
+        zalomi_sa(
+            "cs",
+            "Trosečníci urazili na člunu 20 kilometrů, / než je našla hlídková loď.",
+        );
+    }
+
+    /// Príklady schválené spolu s projektom IRIS (jedna veta cez dva titulky).
+    #[test]
+    fn schvalene_delenia_medzi_titulky() {
+        let casy = [(70_000, 73_000), (73_200, 76_000)];
+        let (out, h) = veta_cez(
+            &casy,
+            "Raketa odštartovala skoro ráno pred východom slnka z kozmodrómu.",
+            "sk",
+        );
+        assert_eq!(
+            out,
+            [
+                t(70_000, 73_000, "Raketa odštartovala skoro ráno"),
+                t(73_200, 76_000, "pred východom slnka z kozmodrómu.")
+            ]
+        );
+        assert_eq!((h.presuny, h.predlzenia, h.spojene), (0, 0, 0));
+
+        let casy = [(125_000, 128_000), (128_100, 130_600)];
+        let (out, _) = veta_cez(
+            &casy,
+            "Signál z majáku prošel bez rušení přes celé pohoří až k táboru.",
+            "cs",
+        );
+        assert_eq!(
+            out,
+            [
+                t(125_000, 128_000, "Signál z majáku prošel bez rušení"),
+                t(128_100, 130_600, "přes celé pohoří až k táboru.")
+            ]
+        );
+    }
+
+    #[test]
+    fn kratke_titulky_sa_spoja() {
+        let veta = "Pilot hlásil, že pristátie je isté.";
+        let casy = [(180_000, 181_000), (181_000, 182_000)];
+        let (out, h) = veta_cez(&casy, veta, "sk");
+        assert_eq!(out, [t(180_000, 182_000, veta)]);
+        assert_eq!((h.titulky, h.spojene, h.rychle), (1, 1, 0));
+
+        // cez pauzu sa nespája a vypnuté spájanie zachová počet titulkov aj časy
+        let (out, h) = veta_cez(&[(0, 1000), (1400, 2400)], veta, "sk");
+        assert_eq!((out.len(), h.spojene), (2, 0));
+        let presne = Volby {
+            spajat: false,
+            predlzit_ms: 0,
+            ..autor()
+        };
+        let vstup = [t(0, 1000, "слово"), t(1000, 2000, "слово.")];
+        let (out, h) = Rozbor::new(&vstup, &presne)
+            .poskladaj(&[veta.into()], "sk", &presne)
+            .unwrap();
+        // slovo „že“ neostane na konci – radšej 21 znakov za sekundu (do 10 %)
+        assert_eq!(texty(&out), ["Pilot hlásil,", "že pristátie je isté."]);
+        assert_eq!((out[0].do_, out[1].od), (1000, 1000));
+        assert_eq!(h.spojene, 0);
+
+        // tri titulky: spoja sa len dva krátke, tretí ostane
+        let (out, h) = veta_cez(
+            &[(0, 900), (900, 1800), (1800, 4300)],
+            "Maják svietil a neprehliadnuteľne volal rybárov domov z rozbúreného mora.",
+            "sk",
+        );
+        assert_eq!((out.len(), h.spojene), (2, 1), "{out:?}");
+        assert_eq!((out[0].od, out[0].do_, out[1].od), (0, 1800, 1800));
+    }
+
+    #[test]
+    fn predlzenie_a_tolerancia_pred_slovom_na_konci() {
+        // prvý titulok unesie 20 znakov, „v prístave“ by bolo rýchle; je za ním voľná medzera
+        let veta = "Rybárske lode stáli v prístave, more bolo rozbúrené a studené až do rána.";
+        let (out, h) = veta_cez(&[(0, 1300), (1900, 4000)], veta, "sk");
+        assert_eq!(out[0].text, "Rybárske lode stáli v prístave,");
+        assert_eq!((out[0].od, out[0].do_), (0, 1550));
+        assert_eq!((h.predlzenia, h.rychle), (1, 0));
+        // bez medzery sa slová presunú do druhého titulku
+        let (out, _) = veta_cez(&[(0, 1300), (1300, 3400)], veta, "sk");
+        assert_eq!(out[0].text, "Rybárske lode stáli");
+        assert_eq!(slova(&out), veta);
+        assert_eq!((out[0].do_, out[1].od), (1300, 1300));
+    }
+
+    #[test]
+    fn zvratne_zameno_pri_slovese() {
+        zalomi_sa("sk", "Po dlhom lete vrátila sa / na Zem celá posádka.");
+        zalomi_sa("cs", "Po dlouhém letu vrátila se / na Zemi celá posádka.");
+        // príklonka medzi slovesom a zámenom
+        zalomi_sa(
+            "sk",
+            "Po dlhej ceste vrátil som sa / domov k rodičom na večeru.",
+        );
+        // sloveso ďaleko od zámena: láme sa až za slovesom
+        let v = "Posádka sa po dlhom lete vrátila na Zem.";
+        assert_eq!(
+            zalom(v, 35, Some(Rec::Sk), false),
+            "Posádka sa po dlhom lete vrátila\nna Zem."
+        );
+        let (out, _) = veta_cez(&[(0, 2000), (2000, 4000)], v, "sk");
+        assert_eq!(texty(&out), ["Posádka sa po dlhom lete vrátila", "na Zem."]);
+        // nespoznané sloveso: zámeno neostane na konci titulku
+        let (out, _) = veta_cez(&[(0, 2000), (2000, 4000)], "Zajtra ráno sa vraciame", "sk");
+        assert_eq!(texty(&out), ["Zajtra", "ráno sa vraciame"]);
+        zalomi_sa(
+            "sk",
+            "Unavená posádka vracia sa domov / cez rozbúrené a studené more.",
+        );
+        zalomi_sa(
+            "sk",
+            "Unavená posádka starej lode / vracia sa domov cez studené more.",
+        );
+        // české „se“ ako predložka ide na ďalší riadok aj po slovese, ako zámeno nie
+        let z = |v: &str| {
+            let s: Vec<&str> = v.split(' ').collect();
+            zlomy(&s, Some(Rec::Cs), false)
+                .iter()
+                .map(|z| z.puto == Puto::Viazane)
+                .collect::<Vec<_>>()
+        };
+        // pred zámenom sa smie rezať, len keď je zjavné sloveso až za ním; za ním je to horšie
+        let v = |v: &str| {
+            let s: Vec<&str> = v.split(' ').collect();
+            let z = zlomy(&s, Some(Rec::Sk), false);
+            let i = s.iter().position(|x| *x == "sa").unwrap();
+            (z[i].puto, z[i + 1].puto)
+        };
+        assert_eq!(v("Loď vracia sa domov"), (Puto::Zameno, Puto::Viazane));
+        assert_eq!(v("Loď sa vracia domov"), (Puto::Zameno, Puto::Viazane));
+        assert_eq!(v("Loď sa včera vrátila"), (Puto::Ziadne, Puto::Viazane));
+        assert_eq!(v("Vrátila loď sa vrátiť"), (Puto::Zameno, Puto::Viazane));
+        assert_eq!(v("Vie, že loď sa vrátila"), (Puto::Ziadne, Puto::Viazane));
+        assert_eq!(v("Kto prežil, sa vrátil"), (Puto::Ziadne, Puto::Viazane));
+        // príklonka pred zámenom ostáva s ním
+        assert_eq!(v("Loď by sa vrátila"), (Puto::Viazane, Puto::Viazane));
+        assert_eq!(z("Přišla se starostou"), [false, false, true, false]);
+        assert_eq!(z("Počítal se mnou"), [false, false, true, false]);
+        assert_eq!(z("Vrátila se domů"), [false, true, false, false]);
+        assert_eq!(z("Vrátila se zpět"), [false, true, false, false]);
+        assert_eq!(z("Bál se psem"), [false, false, true, false]);
+        assert_eq!(z("Loď se zastavila"), [false, false, true, false]);
+        assert_eq!(
+            z("Vrátila se ze stanice"),
+            [false, true, false, true, false]
+        );
+    }
+
+    #[test]
+    fn zjavne_slovesa() {
+        for s in [
+            "vrátila", "bol", "začali", "otvorilo", "bál", "vrátiť", "niesť", "letel", "padlo",
+        ] {
+            assert!(sloveso(s, Rec::Sk), "{s}");
+        }
+        for s in [
+            "signál",
+            "divadlo",
+            "lietadlo",
+            "číslo",
+            "škola",
+            "päť",
+            "desať",
+            "dvanásť",
+            "chvíli",
+            "podiel",
+            "rýchly",
+            "sa",
+            "loď",
+            "radosť",
+        ] {
+            assert!(!sloveso(s, Rec::Sk), "{s}");
+        }
+        for s in ["byly", "šla", "umoudřilo", "vrátit", "být", "vědět", "smál"] {
+            assert!(sloveso(s, Rec::Cs), "{s}");
+        }
+        for s in [
+            "velitel", "zpět", "svět", "jestli", "ačkoli", "rozdíl", "chvíli", "dál",
+        ] {
+            assert!(!sloveso(s, Rec::Cs), "{s}");
+        }
+    }
+
+    #[test]
+    fn predlozky_spojky_a_celky() {
+        let puto = |jazyk: &str, v: &str| {
+            let s: Vec<&str> = v.split(' ').collect();
+            zlomy(&s, Rec::podla(jazyk), true)[1].puto
+        };
+        for v in [
+            "že prišiel",
+            "Medzi nimi",
+            "POČAS noci",
+            "„na Zemi",
+            "keď prší",
+            "so psom",
+        ] {
+            assert_eq!(puto("sk", v), Puto::Viazane, "{v}");
+        }
+        for v in ["když prší", "Přes most", "kvůli tomu", "ve vodě"] {
+            assert_eq!(puto("cs", v), Puto::Viazane, "{v}");
+            assert_eq!(puto("de", v), Puto::Ziadne, "{v}");
+        }
+        assert_eq!(puto("cs", "keď prší"), Puto::Ziadne);
+        for v in [
+            "150 metrov",
+            "20 km",
+            "3 800",
+            "5 %",
+            "3,5 milióna",
+            "-20 °C",
+            "Peter Novák",
+            "20. 12.",
+            "12. 2026",
+            "20. decembra",
+            "r. 1961",
+            "t. j.",
+            "J. Novák",
+            "napr. dnes",
+        ] {
+            assert_eq!(puto("sk", v), Puto::Celok, "{v}");
+        }
+        for v in [
+            "A, potom",
+            "2026. Potom",
+            "1961 posádka",
+            "1961 300",
+            "Peter, Pavol",
+            "NASA Peter",
+            "peter Novák",
+            "Novák prišiel",
+        ] {
+            assert_eq!(puto("sk", v), Puto::Ziadne, "{v}");
+        }
+        // písmeno s bodkou: iniciála po mene, titule či predložke, inak koniec vety
+        let pred_dalsim = |v: &str, i: usize| {
+            let s: Vec<&str> = v.split(' ').collect();
+            let z = zlomy(&s, Some(Rec::Sk), false)[i];
+            (z.puto, z.interpunkcia)
+        };
+        for (v, i) in [
+            ("Vedúci letu bol pán J. Novák", 5),
+            ("List podpísal inžinier J. Novák", 4),
+            ("Stretli sme sa s J. Novákom", 5),
+            ("Prehovoril John F. Kennedy", 3),
+            ("Potom vystúpil Ing. J. R. Novák", 5),
+            ("J. Novák prišiel neskoro", 1),
+        ] {
+            assert_eq!(pred_dalsim(v, i), (Puto::Celok, 0), "{v}");
+        }
+        for (v, i) in [
+            ("Chýbal im vitamín C. Potom ochoreli", 4),
+            ("Vitamín C. Potom voda", 2),
+            ("Loď zakotvila v bode A. Posádka čakala", 5),
+            ("Vybrali možnosť B. Potom odleteli", 3),
+        ] {
+            assert_eq!(pred_dalsim(v, i), (Puto::Ziadne, 2), "{v}");
+        }
+        // na začiatku vety veľké písmeno neznamená meno
+        let s = ["Potom", "Peter", "Novák"];
+        let p: Vec<Puto> = zlomy(&s, Some(Rec::Sk), false)
+            .iter()
+            .map(|z| z.puto)
+            .collect();
+        assert_eq!(p[1..3], [Puto::Ziadne, Puto::Celok]);
+
+        // spojka „a“ neostane na konci, písmeno s čiarkou áno
+        zalomi_sa(
+            "sk",
+            "Námorníkom chýbal hlavne vitamín A, / čerstvá voda a teplé oblečenie.",
+        );
+        zalomi_sa(
+            "sk",
+            "Do prístavu sa loď vrátila / 20. 12. 2026 krátko po polnoci.",
+        );
+        zalomi_sa(
+            "sk",
+            "Prvý človek letel do vesmíru / r. 1961 na palube malej lode.",
+        );
+        zalomi_sa(
+            "sk",
+            "Najvyšší vrch v okolí meria / 3 800 m a je stále zasnežený.",
+        );
+        zalomi_sa(
+            "sk",
+            "POSÁDKA CELÚ NOC ČAKALA / NA SIGNÁL Z RIADIACEHO STREDISKA.",
+        );
+    }
+
+    #[test]
+    fn dialog_sa_neodtrhne_od_pomlcky() {
+        let rozbor = Rozbor::new(&[t(0, 5000, "– Да.")], &autor());
+        let dlhy = "Neviem, či sa posádka stihne vrátiť na základňu pred búrkou.";
+        let (out, _) = rozbor.poskladaj(&[dlhy.into()], "sk", &autor()).unwrap();
+        assert_eq!(
+            out[0].text,
+            "– Neviem, či sa posádka stihne vrátiť\nna základňu pred búrkou."
+        );
+        let s = ["–", "Neviem,", "kde"];
+        assert_eq!(zlomy(&s, None, false)[1].puto, Puto::Viazane);
+        // dva hlasy ostanú každý na svojom riadku
+        let rozbor = Rozbor::new(&[t(0, 3000, "– Да?\n– Нет.")], &autor());
+        let (out, _) = rozbor
+            .poskladaj(&["Vrátili sa?".into(), "Nie.".into()], "sk", &autor())
+            .unwrap();
+        assert_eq!(out[0].text, "– Vrátili sa?\n– Nie.");
+    }
+
+    /// Titulok s koncom jednej a začiatkom druhej vety: prvé slovo vety v ňom neostane osamotené
+    /// a posledné neodíde od svojej predložky, keď je v titulku miesto.
+    #[test]
+    fn viac_viet_v_titulku() {
+        let vstup = [
+            t(0, 3000, "Слово слово слово слово. В"),
+            t(3000, 6000, "слово слово слово слово."),
+        ];
+        let rozbor = Rozbor::new(&vstup, &autor());
+        let preklady = [
+            "Maják svietil celú noc.".to_string(),
+            "V prístave čakali rybári.".into(),
+        ];
+        let (out, _) = rozbor.poskladaj(&preklady, "sk", &autor()).unwrap();
+        assert_eq!(
+            texty(&out),
+            ["Maják svietil celú noc. V prístave", "čakali rybári."]
+        );
+        // niet kde rezať: celá veta ide do druhého titulku
+        let preklady = ["Maják svietil celú noc.".into(), "Loď sa vracia.".into()];
+        let (out, _) = rozbor.poskladaj(&preklady, "sk", &autor()).unwrap();
+        assert_eq!(texty(&out), preklady);
+
+        let vstup = [
+            t(0, 3000, "Слово слово слово слово"),
+            t(3000, 6000, "слово. Потом слово слово слово."),
+        ];
+        let rozbor = Rozbor::new(&vstup, &autor());
+        let preklady = [
+            "Vlna zahnala rybárov na pevninu.".to_string(),
+            "Maják svietil celú noc.".into(),
+        ];
+        let (out, _) = rozbor.poskladaj(&preklady, "sk", &autor()).unwrap();
+        assert_eq!(
+            texty(&out),
+            [
+                "Vlna zahnala rybárov",
+                "na pevninu. Maják svietil celú noc."
+            ]
+        );
+    }
+
+    /// Viac náhodných viet v spoločných titulkoch: text sa nestratí a žiadny titulok nezmizne.
+    #[test]
+    fn nahodne_vety_v_spolocnych_titulkoch() {
+        const SLOVA: &[&str] = &[
+            "V",
+            "na",
+            "sa",
+            "loď",
+            "vrátila",
+            "medzi",
+            "neprehliadnuteľný",
+            "20",
+        ];
+        let mut stav = 777u64;
+        let mut nahoda = |do_: usize| {
+            stav = stav
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (stav >> 33) as usize % do_
+        };
+        for _ in 0..2000 {
+            let k = 2 + nahoda(5);
+            let mut cas = 0i64;
+            let vstup: Vec<Titulok> = (0..k)
+                .map(|i| {
+                    let text =
+                        ["слово слово", "слово. Слово", "слово.", "Б. слово слово. В"][nahoda(4)];
+                    let text = if i + 1 == k { "слово." } else { text };
+                    let od = cas;
+                    cas += 400 + nahoda(3000) as i64;
+                    t(od, cas, text)
+                })
+                .collect();
+            let rozbor = Rozbor::new(&vstup, &autor());
+            let preklady: Vec<String> = rozbor
+                .vety()
+                .iter()
+                .enumerate()
+                .map(|(i, _)| {
+                    let n = k + nahoda(12);
+                    let s: Vec<&str> = (0..n).map(|_| SLOVA[nahoda(SLOVA.len())]).collect();
+                    format!("{} v{i}.", s.join(" "))
+                })
+                .collect();
+            let (out, h) = rozbor.poskladaj(&preklady, "sk", &autor()).unwrap();
+            assert_eq!(out.len() + h.spojene, k, "{vstup:?} {out:?}");
+            let ocakavane: Vec<&str> = rozbor
+                .vety
+                .iter()
+                .map(|v| preklady[v.kluc].as_str())
+                .collect();
+            assert_eq!(slova(&out), ocakavane.join(" "));
+            assert!(out.windows(2).all(|w| w[0].do_ <= w[1].od));
+        }
+    }
+
+    /// Náhodné vety z vymyslených slov: text ani poradie slov sa nestratí, časy sa neprekrývajú,
+    /// riadok je dlhý len vtedy, keď sa to nedá zalomiť inak.
+    #[test]
+    fn nahodne_vety_zachovaju_text_a_casy() {
+        const SLOVA: &[&str] = &[
+            "a",
+            "v",
+            "na",
+            "že",
+            "aby",
+            "keď",
+            "se",
+            "sa",
+            "si",
+            "som",
+            "loď",
+            "vrátila",
+            "vrátiť",
+            "posádka",
+            "Peter",
+            "Novák",
+            "150",
+            "metrov",
+            "20.",
+            "12.",
+            "r.",
+            "1961",
+            "medzi",
+            "najneuveriteľnejšieho",
+            "spojenie,",
+            "potom,",
+            "signál",
+            "mnou",
+            "stále",
+            "ticho",
+            "–",
+            "5",
+            "%",
+            "umoudřilo",
+            "„na",
+            "strediska“",
+        ];
+        let mut stav = 12_345u64;
+        let mut nahoda = |do_: usize| {
+            stav = stav
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (stav >> 33) as usize % do_
+        };
+        for kolo in 0..3000 {
+            let jazyk = ["sk", "cs", "en"][kolo % 3];
+            let k = 1 + nahoda(5);
+            let mut cas = 0i64;
+            let casy: Vec<(i64, i64)> = (0..k)
+                .map(|_| {
+                    let od = cas + [0, 40, 100, 700][nahoda(4)];
+                    cas = od + 300 + nahoda(3500) as i64;
+                    (od, cas)
+                })
+                .collect();
+            let n = 1 + nahoda(28);
+            let preklad = (0..n)
+                .map(|_| SLOVA[nahoda(SLOVA.len())])
+                .collect::<Vec<_>>()
+                .join(" ");
+            let (out, h) = veta_cez(&casy, &preklad, jazyk);
+            assert_eq!(slova(&out), preklad, "{casy:?}");
+            assert_eq!(out.len(), k.min(n) - h.spojene, "{preklad} {casy:?}");
+            for x in &out {
+                assert!(x.od < x.do_ && casy.iter().any(|c| c.0 == x.od));
+                let riadky: Vec<&str> = x.text.split('\n').collect();
+                assert!(riadky.len() <= 2);
+                if riadky.iter().any(|r| r.chars().count() > 42) {
+                    let s: Vec<&str> = x.text.split_whitespace().collect();
+                    let da_sa = (1..s.len()).any(|b| {
+                        [&s[..b], &s[b..]]
+                            .iter()
+                            .all(|r| r.join(" ").chars().count() <= 42)
+                    });
+                    assert!(!da_sa, "{}", x.text);
+                }
+            }
+            assert!(out.windows(2).all(|w| w[0].do_ <= w[1].od), "{out:?}");
+        }
     }
 
     /// Ručná skúška so skutočnými modelmi z vydania IRIS 0.6.2 (nie sú v repozitári):

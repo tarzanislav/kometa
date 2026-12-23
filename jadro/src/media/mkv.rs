@@ -14,22 +14,22 @@ use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 // identifikátory prvkov
-const EBML: u32 = 0x1A45_DFA3;
-const SEGMENT: u32 = 0x1853_8067;
-const SEEKHEAD: u32 = 0x114D_9B74;
-const SEEK: u32 = 0x4DBB;
-const SEEKID: u32 = 0x53AB;
-const SEEKPOS: u32 = 0x53AC;
-const INFO: u32 = 0x1549_A966;
-const TRACKS: u32 = 0x1654_AE6B;
-const CLUSTER: u32 = 0x1F43_B675;
-const CUES: u32 = 0x1C53_BB6B;
-const VOID: u32 = 0xEC;
-const TIMESTAMP: u32 = 0xE7;
-const SIMPLEBLOCK: u32 = 0xA3;
-const CHAPTERS: u32 = 0x1043_A770;
-const ATTACHMENTS: u32 = 0x1941_A469;
-const TAGS: u32 = 0x1254_C367;
+pub(super) const EBML: u32 = 0x1A45_DFA3;
+pub(super) const SEGMENT: u32 = 0x1853_8067;
+pub(super) const SEEKHEAD: u32 = 0x114D_9B74;
+pub(super) const SEEK: u32 = 0x4DBB;
+pub(super) const SEEKID: u32 = 0x53AB;
+pub(super) const SEEKPOS: u32 = 0x53AC;
+pub(super) const INFO: u32 = 0x1549_A966;
+pub(super) const TRACKS: u32 = 0x1654_AE6B;
+pub(super) const CLUSTER: u32 = 0x1F43_B675;
+pub(super) const CUES: u32 = 0x1C53_BB6B;
+pub(super) const VOID: u32 = 0xEC;
+pub(super) const TIMESTAMP: u32 = 0xE7;
+pub(super) const SIMPLEBLOCK: u32 = 0xA3;
+pub(super) const CHAPTERS: u32 = 0x1043_A770;
+pub(super) const ATTACHMENTS: u32 = 0x1941_A469;
+pub(super) const TAGS: u32 = 0x1254_C367;
 
 /// Stopa výsledného súboru: čo o nej vie čítač + jazyk, názov a predvolenosť.
 #[derive(Clone, Debug)]
@@ -41,9 +41,11 @@ pub struct StopaVystupu {
     pub predvolena: bool,
     /// v pôvodnom jazyku videa (Some(true)), preklad/dabing (Some(false)), nevie sa (None)
     pub povodna: Option<bool>,
+    /// vlastná značka stopy (pozri [`super::znacka_na_zapis`])
+    pub znacka: Option<String>,
 }
 
-fn id_bajty(id: u32) -> Vec<u8> {
+pub(super) fn id_bajty(id: u32) -> Vec<u8> {
     let b = id.to_be_bytes();
     let n = if id >= 0x100_0000 {
         4
@@ -57,7 +59,7 @@ fn id_bajty(id: u32) -> Vec<u8> {
     b[4 - n..].to_vec()
 }
 
-fn vint(n: u64) -> Vec<u8> {
+pub(super) fn vint(n: u64) -> Vec<u8> {
     for dlzka in 1..=8u32 {
         if n < (1u64 << (7 * dlzka)) - 1 {
             let mut v = n | (1u64 << (7 * dlzka));
@@ -72,20 +74,20 @@ fn vint(n: u64) -> Vec<u8> {
     vint8(n).to_vec()
 }
 
-fn vint8(n: u64) -> [u8; 8] {
+pub(super) fn vint8(n: u64) -> [u8; 8] {
     let mut b = n.to_be_bytes();
     b[0] = 0x01;
     b
 }
 
-fn prvok(id: u32, telo: &[u8]) -> Vec<u8> {
+pub(super) fn prvok(id: u32, telo: &[u8]) -> Vec<u8> {
     let mut o = id_bajty(id);
     o.extend(vint(telo.len() as u64));
     o.extend_from_slice(telo);
     o
 }
 
-fn uint(id: u32, v: u64) -> Vec<u8> {
+pub(super) fn uint(id: u32, v: u64) -> Vec<u8> {
     let b = v.to_be_bytes();
     let z = b.iter().position(|&x| x != 0).unwrap_or(7);
     prvok(id, &b[z..])
@@ -95,11 +97,11 @@ fn float(id: u32, v: f64) -> Vec<u8> {
     prvok(id, &v.to_be_bytes())
 }
 
-fn text(id: u32, s: &str) -> Vec<u8> {
+pub(super) fn text(id: u32, s: &str) -> Vec<u8> {
     prvok(id, s.as_bytes())
 }
 
-fn void(dlzka: usize) -> Vec<u8> {
+pub(super) fn void(dlzka: usize) -> Vec<u8> {
     // celková dĺžka presne `dlzka` (aspoň 2 bajty)
     let mut o = vec![VOID as u8];
     if dlzka <= 128 {
@@ -151,7 +153,7 @@ fn kodek_id(k: Kodek) -> &'static str {
 }
 
 /// Jednoduchý jedinečný identifikátor (čas + poradie), bez cudzích knižníc.
-fn uid(seme: u64) -> u64 {
+pub(super) fn uid(seme: u64) -> u64 {
     let cas = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
@@ -163,11 +165,11 @@ fn uid(seme: u64) -> u64 {
     (z ^ (z >> 31)) | 1
 }
 
-fn stopa_prvok(cislo: usize, s: &StopaVystupu) -> Vysledok<Vec<u8>> {
+pub(super) fn stopa_prvok(cislo: u64, uid_stopy: u64, s: &StopaVystupu) -> Vysledok<Vec<u8>> {
     let i = &s.info;
     let mut t = vec![];
-    t.extend(uint(0xD7, cislo as u64 + 1));
-    t.extend(uint(0x73C5, uid(cislo as u64 + 7)));
+    t.extend(uint(0xD7, cislo));
+    t.extend(uint(0x73C5, uid_stopy));
     t.extend(uint(
         0x83,
         match i.druh() {
@@ -247,9 +249,23 @@ fn stopa_prvok(cislo: usize, s: &StopaVystupu) -> Vysledok<Vec<u8>> {
     Ok(prvok(0xAE, &t))
 }
 
-const REZERVA_SEEKHEAD: usize = 256;
+/// Meno značky (SimpleTag s cieľom TagTrackUID), v ktorej je vlastná značka stopy Komety.
+pub const ZNACKA_STOPY: &str = "KOMETA_PREKLAD";
 
-/// Tags: údaje o celom videu (cieľ 50 = film/epizóda) – názvy podľa zoznamu značiek Matroska.
+/// Tag s vlastnou značkou stopy (cieľ = UID stopy).
+pub(super) fn znacka_stopy(uid_stopy: u64, hodnota: &str) -> Vec<u8> {
+    let mut ciel = uint(0x68CA, 30);
+    ciel.extend(uint(0x63C5, uid_stopy));
+    let mut st = text(0x45A3, ZNACKA_STOPY);
+    st.extend(text(0x447A, "und"));
+    st.extend(uint(0x4484, 1));
+    st.extend(text(0x4487, hodnota));
+    prvok(0x7373, &[prvok(0x63C0, &ciel), prvok(0x67C8, &st)].concat())
+}
+
+pub(super) const REZERVA_SEEKHEAD: usize = 256;
+
+/// Tag s údajmi o celom videu (cieľ 50 = film/epizóda) – názvy podľa zoznamu značiek Matroska.
 fn znacky(d: &Doplnky) -> Vec<u8> {
     let mut polozky: Vec<(&str, &str)> = vec![];
     if !d.titul.is_empty() {
@@ -293,7 +309,7 @@ fn znacky(d: &Doplnky) -> Vec<u8> {
         st.extend(jednoducha("TITLE", p));
         tag.extend(prvok(0x67C8, &st));
     }
-    prvok(TAGS, &prvok(0x7373, &tag))
+    prvok(0x7373, &tag)
 }
 
 /// Attachments: obrázok videa ako „cover.jpg/png“ – tak ho hľadajú prehrávače a knižnice médií.
@@ -399,12 +415,20 @@ impl ZapisovacMkv {
                                                                // Tracks
         let tracks_poz = f.stream_position()? - seg_data;
         let mut t = vec![];
+        let mut tagy = znacky(doplnky);
         for (k, s) in stopy.iter().enumerate() {
-            t.extend(stopa_prvok(k, s)?);
+            let uid_stopy = uid(k as u64 + 7);
+            t.extend(stopa_prvok(k as u64 + 1, uid_stopy, s)?);
+            if let Some(z) = super::znacka_na_zapis(s.znacka.as_deref()) {
+                tagy.extend(znacka_stopy(uid_stopy, z));
+            }
+        }
+        if !tagy.is_empty() {
+            tagy = prvok(TAGS, &tagy);
         }
         f.write_all(&prvok(TRACKS, &t))?;
         let mut dalsie_poz = vec![];
-        for (id, telo) in [(TAGS, znacky(doplnky)), (ATTACHMENTS, prilohy(doplnky))] {
+        for (id, telo) in [(TAGS, tagy), (ATTACHMENTS, prilohy(doplnky))] {
             if !telo.is_empty() {
                 dalsie_poz.push((id, f.stream_position()? - seg_data));
                 f.write_all(&telo)?;

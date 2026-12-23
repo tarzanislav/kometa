@@ -21,6 +21,8 @@ const SEGMENT: u32 = 0x1853_8067;
 const INFO: u32 = 0x1549_A966;
 const TRACKS: u32 = 0x1654_AE6B;
 const CLUSTER: u32 = 0x1F43_B675;
+const TAGS: u32 = 0x1254_C367;
+const SEEKHEAD: u32 = 0x114D_9B74;
 const TRACK_ENTRY: u32 = 0xAE;
 const TIMESTAMP: u32 = 0xE7;
 const SIMPLE_BLOCK: u32 = 0xA3;
@@ -172,6 +174,50 @@ fn prvky(mut d: &[u8]) -> Vec<(u32, &[u8])> {
     out
 }
 
+/// Najviac bajtov značiek (Tags), ktoré sa čítajú do pamäti.
+const NAJVIAC_TAGS: u64 = 16 << 20;
+
+/// Pozície (od začiatku obsahu Segmentu) prvkov `id` podľa obsahu SeekHead.
+fn odkazy_na(seekhead: &[u8], id: u32) -> Vec<u64> {
+    prvky(seekhead)
+        .into_iter()
+        .filter(|(i, _)| *i == 0x4DBB)
+        .filter_map(|(_, s)| {
+            let p = prvky(s);
+            let najdi = |k: u32| p.iter().find(|(i, _)| *i == k).map(|(_, d)| uint(d));
+            (najdi(0x53AB)? == id as u64)
+                .then(|| najdi(0x53AC))
+                .flatten()
+        })
+        .collect()
+}
+
+/// Vlastné značky stôp z obsahu Tags: (UID stopy, značka). Poškodené sa vynechajú.
+fn znacky_stop(tags: &[u8]) -> Vec<(u64, String)> {
+    let mut out = vec![];
+    for (_, tag) in prvky(tags).into_iter().filter(|(i, _)| *i == 0x7373) {
+        let p = prvky(tag);
+        let ciele: Vec<u64> = p
+            .iter()
+            .filter(|(i, _)| *i == 0x63C0)
+            .flat_map(|(_, c)| prvky(c))
+            .filter(|(i, _)| *i == 0x63C5)
+            .map(|(_, d)| uint(d))
+            .collect();
+        for (_, st) in p.iter().filter(|(i, _)| *i == 0x67C8) {
+            let q = prvky(st);
+            let najdi = |k: u32| q.iter().find(|(i, _)| *i == k).map(|(_, d)| *d);
+            if najdi(0x45A3) != Some(super::mkv::ZNACKA_STOPY.as_bytes()) {
+                continue;
+            }
+            if let Some(z) = najdi(0x4487).and_then(super::znacka_z_bajtov) {
+                out.extend(ciele.iter().map(|&u| (u, z.clone())));
+            }
+        }
+    }
+    out
+}
+
 /// OpusHead (Matroska, Ogg) → dOps (MP4) – rovnaký tvar, aký vracia čítač MP4.
 pub fn dops_z_opushead(h: &[u8]) -> Option<Vec<u8>> {
     if h.len() < 19 || &h[..8] != b"OpusHead" {
@@ -274,6 +320,7 @@ pub fn vpcc_z_vp9(snimka: &[u8], sirka: u32, vyska: u32) -> Option<Vec<u8>> {
 
 struct Stopa {
     cislo: u64,
+    uid: u64,
     info: InfoStopy,
     /// posun začiatku (CodecDelay, Opus) v ns – odpočíta sa, ako to robí zoznam úprav v MP4
     posun: i64,
@@ -402,6 +449,10 @@ impl CitacMkv {
             koniec: false,
             nezname: 0,
         };
+        let segment = c.z.poz;
+        // značky stôp: Tags pred zhlukmi, alebo podľa SeekHead za nimi
+        let mut tagy: Vec<Vec<u8>> = vec![];
+        let mut odkazy: Vec<u64> = vec![];
         // hlavička segmentu až po prvý zhluk
         let mut prvy_zhluk = None;
         while c.z.poz < c.koniec_segmentu {
@@ -418,6 +469,14 @@ impl CitacMkv {
                 TRACKS if n != NEZNAMA => {
                     let d = c.z.citaj(n as usize)?;
                     c.stopy_z(&d)?;
+                }
+                TAGS if n < NAJVIAC_TAGS => {
+                    odkazy.retain(|&o| o != zac);
+                    tagy.push(c.z.citaj(n as usize)?);
+                }
+                SEEKHEAD if n < 1 << 16 => {
+                    let d = c.z.citaj(n as usize)?;
+                    odkazy.extend(odkazy_na(&d, TAGS).into_iter().map(|o| segment + o));
                 }
                 CLUSTER => {
                     prvy_zhluk = Some(zac);
@@ -437,10 +496,35 @@ impl CitacMkv {
         c.dekodovanie = (0..c.detaily.len())
             .map(|_| Dekodovanie::default())
             .collect();
+        for o in odkazy.into_iter().filter(|&o| o > start) {
+            tagy.extend(c.prvok_na(o, TAGS));
+        }
+        for t in &tagy {
+            for (u, z) in znacky_stop(t) {
+                if let Some(s) = c.detaily.iter_mut().find(|s| s.uid == u) {
+                    s.info.znacka.get_or_insert(z);
+                }
+            }
+        }
         c.z.na(start)?;
         c.doplnit_vp9(start)?;
         c.stopy = c.detaily.iter().map(|s| s.info.clone()).collect();
         Ok(c)
+    }
+
+    /// Obsah prvku `id` na pozícii `poz` súboru (podľa SeekHead); čokoľvek nečakané = nič.
+    fn prvok_na(&mut self, poz: u64, id: u32) -> Option<Vec<u8>> {
+        if poz >= self.koniec_segmentu {
+            return None;
+        }
+        self.z.na(poz).ok()?;
+        if self.z.id().ok()?? != id {
+            return None;
+        }
+        let n = self.z.velkost().ok()?;
+        (n < NAJVIAC_TAGS)
+            .then(|| self.z.citaj(n as usize).ok())
+            .flatten()
     }
 
     fn stopy_z(&mut self, d: &[u8]) -> Vysledok<()> {
@@ -466,6 +550,7 @@ impl CitacMkv {
                     .map(text)
                     .filter(|j| !j.is_empty() && j != "und"),
                 nazov: najdi(0x536E).map(text).filter(|n| !n.is_empty()),
+                znacka: None,
             };
             if let Some(v) = najdi(0xE0) {
                 for (i, x) in prvky(v) {
@@ -496,6 +581,7 @@ impl CitacMkv {
             }
             self.detaily.push(Stopa {
                 cislo,
+                uid: najdi(0x73C5).map(uint).unwrap_or(0),
                 info,
                 posun: najdi(0x56AA).map(uint).unwrap_or(0) as i64,
                 predvolene_trvanie: najdi(0x23E383).map(uint).unwrap_or(0) as i64,

@@ -59,6 +59,8 @@ export interface PrekladPolozky {
   podiel?: number | null
   /** chránená pred hromadným mazaním – odstráni ju len „Zrušiť preklad“ */
   chraneny: boolean
+  /** výmena staršieho prekladu na mieste (video sa nepresúva) */
+  vymena?: boolean
 }
 
 /** Úloha radu prekladov (karta Titulky a preklad). */
@@ -75,6 +77,54 @@ export interface UlohaPrekladu {
   dovod: string
   /** kde je výsledok */
   vysledok: string
+  /** '' = nový preklad, výmena staršieho na mieste, vrátenie predošlého */
+  druh: '' | 'vymena' | 'vratenie'
+  /** celá cesta videa pri výmene */
+  cesta: string
+  /** odložený preklad, ktorý sa dá vrátiť (po výmene) */
+  predosly: string
+}
+
+/** Strojový preklad v súbore (Titulky a preklad → Staršie preklady). */
+export interface StarsiPreklad {
+  jazyk: string
+  /** čím je preložený, napr. „IRIS 0.6.2 · rýchly · 23. 12. 2026“ */
+  cim: string
+  /** dá sa zlepšiť / len preložiť znova na želanie */
+  ponuka: 'zlepsit' | 'znova' | ''
+  dovod: string
+  /** .srt vedľa videa */
+  vedla: boolean
+  /** .srt vedľa videa s tými istými titulkami – vymenia sa tiež */
+  kopie: string[]
+}
+
+export interface StarsiSubor {
+  cesta: string
+  meno: string
+  priecinok: string
+  preklady: StarsiPreklad[]
+  /** titulky, ktoré ostanú bez zmeny */
+  ine: string[]
+  stav: 'zlepsit' | 'znova' | 'preskocit'
+  dovod: string
+  /** odložené preklady, ktoré sa dajú vrátiť (najnovšie prvé) */
+  predosle: { id: string; jazyky: string[] }[]
+}
+
+/** Ukážka pred výmenou prekladov. */
+export interface UkazkaVymeny {
+  stav: 'bezi' | 'hotovo' | 'chyba'
+  cesta: string
+  nazov: string
+  chyba: string
+  /** napr. že doterajší preklad mohol byť ručne upravený */
+  poznamka: string
+  miesta: {
+    od: number
+    original: string
+    preklady: { jazyk: string; stary: string; novy: string; ostane_stary: boolean; chyby: string[] }[]
+  }[]
 }
 
 export interface StavRaduPrekladov {
@@ -84,6 +134,9 @@ export interface StavRaduPrekladov {
   caka: number
   /** priečinok prekladov */
   priecinok: string
+  /** podpriečinok „3 Preložené“ */
+  prelozene: string
+  ukazka: UkazkaVymeny | null
 }
 
 export interface Rozbalenie {

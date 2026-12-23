@@ -5,6 +5,7 @@
 
 use super::nazvy_yt::{self, NazvyVidea, Volba};
 use super::preklady::{self, DoplnkyListka, Listok, StopaListka};
+use super::spracovanie::titulky::evidencia;
 use super::spracovanie::titulky::iris::{self, IrisPrekladac};
 use super::spracovanie::titulky::vloz::{self, Existujuce};
 use super::spracovanie::titulky::ziskaj::{self, Ciele, Odlozene, Prekladac, Ziadost};
@@ -1198,9 +1199,11 @@ async fn stiahni_titulky(
         uz_ma: &[],
         prekladac: iris.as_ref().ok().cloned(),
         odlozit_iris: u.polozka.is_some(),
+        sposob: "jazykove_stopy",
         priebeh: Some(priebeh),
     };
     let vysledok = ziskaj::ziskaj(&ziadost, tmp, z).await?;
+    evidencia::zapis_ziskane(&vysledok);
     if !vysledok.stopy.is_empty() {
         r.zapis(format!(
             "💬 Titulky: {}",
@@ -1306,6 +1309,9 @@ async fn zaloz_listok(
             t.original,
             true,
         ));
+        if let (Some(s), Some(z)) = (stopy.last_mut(), &t.znacka) {
+            s.znacka = z.clone();
+        }
     }
     let zdroj = match stopy
         .iter()
@@ -1355,6 +1361,7 @@ async fn zaloz_listok(
         skupina: String::new(),
         len_titulky: false,
         vlozene: false,
+        vymena: None,
         stav: "caka".into(),
         dovod: String::new(),
         vytvorene: super::fronta::teraz(),
@@ -1664,7 +1671,7 @@ async fn prace(
                     nazov: None,
                     povodny: None,
                     predvolena: false,
-                    prepis: vec![],
+                    znacka: None,
                 });
                 let kmen = e
                     .file_stem()
@@ -1683,7 +1690,7 @@ async fn prace(
                     nazov: None,
                     povodny: None,
                     predvolena: false,
-                    prepis: vec![],
+                    znacka: None,
                 });
                 cielovy.join(format!(
                     "{}{} [{znacka}].{pripona}",
@@ -1716,7 +1723,7 @@ async fn prace(
                     )),
                     povodny: u.original.is_some().then_some(t.original),
                     predvolena: false,
-                    prepis: vec![],
+                    znacka: None,
                 });
             }
         }
@@ -1754,7 +1761,7 @@ async fn prace(
                 }),
                 povodny: u.original.is_some().then_some(true),
                 predvolena: false,
-                prepis: vec![],
+                znacka: None,
             });
         }
         {
@@ -1839,7 +1846,7 @@ async fn prace(
                     nazov: Some(t.nazov.clone()),
                     povodny: u.original.is_some().then_some(t.original),
                     predvolena: false,
-                    prepis: vec![],
+                    znacka: None,
                 };
                 if let Ok(x) = spajanie::spoj_s(std::slice::from_ref(&vstup), &c, &doplnky).await {
                     r.zapis(format!(

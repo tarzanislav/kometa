@@ -79,7 +79,11 @@
   async function zrusitPreklad() {
     potvrditZrusenie = false
     const ok = await skus<boolean>('preklad_uloha_zrusit', p.id)
-    if (ok) toast('Preklad je zrušený. Video a titulky ostali v priečinku „2 Prekladá sa“.', 'ok')
+    if (ok)
+      toast(
+        pr?.vymena ? 'Výmena je zrušená.' : 'Preklad je zrušený. Video a titulky ostali v priečinku „2 Prekladá sa“.',
+        'ok',
+      )
   }
 
   async function kopirovat() {
@@ -226,12 +230,18 @@
       <div class="preklad male {pr.stav}" role="status" aria-label="Preklad titulkov IRIS">
         <Ikona meno="jazyky" velkost={15} />
         {#if pr.stav === 'caka'}
-          <span>Čaká na preklad titulkov IRIS ({kodyPrekladu}) – video je v „2 Prekladá sa“</span>
+          <span
+            >{pr.vymena
+              ? `Čaká na výmenu prekladu titulkov (${kodyPrekladu}) – video ostáva na mieste`
+              : `Čaká na preklad titulkov IRIS (${kodyPrekladu}) – video je v „2 Prekladá sa“`}</span
+          >
         {:else if pr.stav === 'bezi'}
           <span>{pr.text || 'Prekladám titulky IRIS…'}</span>
           <div class="priebeh-prekladu"><Kometa hodnota={pr.podiel ?? null} stav="bezi" popis="Priebeh prekladu titulkov" /></div>
         {:else if pr.stav === 'hotovo'}
-          <span>Titulky IRIS {kodyPrekladu} sú vložené – video je v „3 Preložené“</span>
+          <span
+            >{pr.vymena ? pr.dovod : `Titulky IRIS ${kodyPrekladu} sú vložené – video je v „3 Preložené“`}</span
+          >
         {:else if pr.stav === 'chyba'}
           <span class="chyba">Preklad sa nepodaril: {pr.dovod}</span>
           <button class="tl male-tl" onclick={() => skus('preklad_uloha_znova', p.id)}>Skúsiť preklad znova</button>
@@ -241,7 +251,11 @@
         {#if chraneny}
           {#if potvrditZrusenie}
             <span class="potvrdenie" role="alertdialog" aria-label="Zrušiť preklad">
-              <span>Zrušiť preklad? Video a titulky ostanú v „2 Prekladá sa“, zruší sa len úloha.</span>
+              <span
+                >{pr.vymena
+                  ? 'Zrušiť výmenu prekladu? Nič ďalšie sa nezmení.'
+                  : 'Zrušiť preklad? Video a titulky ostanú v „2 Prekladá sa“, zruší sa len úloha.'}</span
+              >
               <button class="tl male-tl nebezpecne" onclick={zrusitPreklad}>Áno, zrušiť preklad</button>
               <button class="tl male-tl tiche" onclick={() => (potvrditZrusenie = false)}>Nie</button>
             </span>

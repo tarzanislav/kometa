@@ -24,10 +24,9 @@ pub struct Vstup {
     /// predvolená stopa titulkov (zapnutá v prehrávači); pri zvuku je predvolený prvý
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub predvolena: bool,
-    /// len vybrané stopy vstupu s vlastnými údajmi (pozri [`crate::media::spajac::Vstup::prepis`]);
-    /// spája len vlastný kód jadra, FFmpeg nie
+    /// vlastná značka stopy (pozri [`crate::media::znacka_na_zapis`]); zapíše ju len vlastný kód
     #[serde(skip)]
-    pub prepis: Vec<crate::media::spajac::PrepisStopy>,
+    pub znacka: Option<String>,
 }
 
 /// Jazyk → ISO 639-2/B pre MKV/MP4 – z registra jazykov ([`crate::jazyk`]).
@@ -92,7 +91,7 @@ pub async fn spoj_s(vstupy: &[Vstup], ciel: &Path, doplnky: &Doplnky) -> Vysledo
                 nazov: v.nazov.clone(),
                 povodny: v.povodny,
                 predvolena: v.predvolena,
-                prepis: v.prepis.clone(),
+                znacka: v.znacka.clone(),
             })
             .collect();
         let (c, d) = (ciel.to_path_buf(), doplnky.clone());
@@ -104,8 +103,6 @@ pub async fn spoj_s(vstupy: &[Vstup], ciel: &Path, doplnky: &Doplnky) -> Vysledo
             Ok(_) => return Ok(ciel.to_path_buf()),
             // šifrovanie a chyby disku sa neobchádzajú
             Err(e @ (Chyba::Drm(_) | Chyba::Io(_))) => return Err(e),
-            // výber stôp s vlastnými údajmi FFmpeg nezopakuje – radšej chyba ako zlý súbor
-            Err(e) if vstupy.iter().any(|v| !v.prepis.is_empty()) => return Err(e),
             Err(e) if ffmpeg().is_none() => return Err(e),
             Err(_) => {} // nepodporovaný alebo nezvyčajný formát → FFmpeg
         }

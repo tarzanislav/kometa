@@ -12,6 +12,7 @@
 //! raz. Pri sťahovaní z frontu sa preklad **odloží** ([`Ziadost::odlozit_iris`]): výsledok povie,
 //! čo a z čoho preložiť ([`Odlozene`]), a preloží to rad prekladov – sťahovanie na výpočet nečaká.
 
+use super::povod::{self, Stitok};
 use crate::chyba::{Chyba, Vysledok};
 use crate::jazyk::zaklad;
 use crate::media::srt::Titulok;
@@ -28,6 +29,11 @@ pub trait Prekladac: Send + Sync {
     /// Cesta prekladu z `z` do `do_` po krokoch, napr. RU→SK = `[("ru","cs"), ("cs","sk")]`;
     /// `None` = tento smer prekladač nevie.
     fn cesta(&self, z: &str, do_: &str) -> Option<Vec<(String, String)>>;
+    /// Záznam o pôvode prekladu z `z` do `do_` (modely reťaze, verzia, nastavenia) – uloží sa celý
+    /// do štítku stopy. Číta súbory modelov, volaj mimo vlákien async.
+    fn povod(&self, _z: &str, _do: &str) -> Option<Value> {
+        None
+    }
     /// Preloží texty z `z` do `do_` celou cestou (počet a poradie textov zachová). Volá sa mimo
     /// vlákien async (`spawn_blocking`); `zrus` treba priebežne kontrolovať, `priebeh(hotovo,
     /// spolu)` hlási počet preložených textov.
@@ -70,6 +76,8 @@ pub struct Ziadost<'a> {
     pub prekladac: Option<Arc<dyn Prekladac>>,
     /// preklad IRIS neprekladať hneď, len povedať čo a z čoho ([`Ziskane::odlozene`])
     pub odlozit_iris: bool,
+    /// akou cestou sa titulky získavajú (do štítku prekladu), napr. „doplnenie“
+    pub sposob: &'static str,
     /// priebeh prekladu IRIS (text, napr. „Prekladám titulky IRIS: CS 132/310“)
     pub priebeh: Option<Priebeh>,
 }
@@ -105,6 +113,8 @@ pub struct Stopa {
     pub cesta: PathBuf,
     pub povod: Povod,
     pub original: bool,
+    /// vlastná značka stopy v súbore (pozri [`crate::media::znacka_na_zapis`])
+    pub znacka: Option<String>,
 }
 
 /// Výsledok: získané stopy a chýbajúce jazyky s dôvodom (v poradí CZ, SK, EN, ostatné).
@@ -114,6 +124,9 @@ pub struct Ziskane {
     pub chybaju: Vec<(String, String)>,
     /// preklad IRIS na neskôr (len pri [`Ziadost::odlozit_iris`])
     pub odlozene: Option<Odlozene>,
+    /// titulky originálu, z ktorých sa prekladalo, keď nie sú medzi stopami („Originál“ nie je
+    /// zvolený) – odložia sa do evidencie, aby sa video dalo preložiť znova
+    pub podklad: Option<Vec<Titulok>>,
 }
 
 impl Ziskane {
@@ -259,6 +272,13 @@ pub fn preloz_iris(
         .collect())
 }
 
+/// Preložené titulky jedného jazyka so záznamom o pôvode prekladu.
+struct Prelozene {
+    kod: String,
+    titulky: Vec<Titulok>,
+    povod: Value,
+}
+
 /// Miesto pre IRIS: prekladač, jazyk originálu (zdroj prekladu) a raz stiahnuté titulky
 /// originálu.
 struct Iris<'a> {
@@ -303,7 +323,7 @@ impl Iris<'_> {
         &mut self,
         ciele: &[String],
         zrus: &CancellationToken,
-    ) -> Vysledok<Result<Vec<(String, Vec<Titulok>)>, Pokus>> {
+    ) -> Vysledok<Result<Vec<Prelozene>, Pokus>> {
         let Some((_, zdroj)) = self.zdroj(zrus).await? else {
             return Ok(Err(bez_zdroja_iris()));
         };
@@ -315,11 +335,19 @@ impl Iris<'_> {
         );
         let hlas = self.ziadost.priebeh.clone();
         let r = tokio::task::spawn_blocking(move || {
-            preloz_iris(&*p, &zdroj, &z, &ciele2, &zr, &|j, h, s| {
+            let hotove = preloz_iris(&*p, &zdroj, &z, &ciele2, &zr, &|j, h, s| {
                 if let Some(f) = &hlas {
                     f(&text_priebehu(j, h, s));
                 }
-            })
+            })?;
+            Ok(hotove
+                .into_iter()
+                .map(|(kod, titulky)| Prelozene {
+                    povod: p.povod(&z, &zaklad(&kod)).unwrap_or_default(),
+                    kod,
+                    titulky,
+                })
+                .collect())
         })
         .await
         .map_err(|e| Chyba::Ine(format!("preklad sa prerušil: {e}")))?;
@@ -346,6 +374,8 @@ struct Rozpracovany {
     /// kroky po IRIS (preklad YouTube) – záloha, keď IRIS nevyjde
     po_iris: Vec<Krok>,
     caka_na_iris: bool,
+    /// štítok strojového prekladu (IRIS aj YouTube)
+    znacka: Option<String>,
 }
 
 /// Skúša kroky (možnosti zo zdroja) cieľa `c`, kým jeden nevyjde; pri kroku IRIS zastaví a vráti
@@ -380,6 +410,18 @@ async fn skusaj(
             Ok(t) => match titulky::uloz_srt(&t, cesta).await {
                 Ok(()) => {
                     r.vysledok = Some(m.povod);
+                    r.znacka = m.povod.je_preklad_zdroja().then(|| {
+                        let orig = titulky::jazyk_originalu(z.info, z.zvuk_originalu);
+                        Stitok::novy(
+                            povod::YOUTUBE,
+                            orig.as_deref().unwrap_or(""),
+                            &c.kod,
+                            z.sposob,
+                            Value::Null,
+                            &t,
+                        )
+                        .znacka()
+                    });
                     return Ok(Some(t));
                 }
                 Err(p) => r.posledny = Some(p),
@@ -454,6 +496,7 @@ pub async fn ziskaj(z: &Ziadost<'_>, tmp: &Path, zrus: &CancellationToken) -> Vy
             posledny: None,
             po_iris: vec![],
             caka_na_iris: false,
+            znacka: None,
         };
         let uz = iris.as_ref().and_then(|x| x.zdroj.clone().flatten());
         let t = skusaj(
@@ -476,6 +519,11 @@ pub async fn ziskaj(z: &Ziadost<'_>, tmp: &Path, zrus: &CancellationToken) -> Vy
     // 2. IRIS: všetky čakajúce jazyky naraz (alebo odložiť)
     let cakaju: Vec<usize> = (0..ciele.len()).filter(|&i| stav[i].caka_na_iris).collect();
     let mut odlozene = None;
+    let mut podklad = None;
+    let s_originalom = ciele
+        .iter()
+        .zip(&stav)
+        .any(|(c, r)| c.original && r.vysledok.is_some());
     if let (false, Some(i)) = (cakaju.is_empty(), iris.as_mut()) {
         let kody: Vec<String> = cakaju.iter().map(|&k| ciele[k].kod.clone()).collect();
         if z.odlozit_iris {
@@ -501,19 +549,36 @@ pub async fn ziskaj(z: &Ziadost<'_>, tmp: &Path, zrus: &CancellationToken) -> Vy
         } else {
             match i.preloz(&kody, zrus).await? {
                 Ok(hotove) => {
+                    if !s_originalom {
+                        podklad = i.zdroj.clone().flatten().map(|(_, t)| t);
+                    }
+                    let original = podklad
+                        .as_deref()
+                        .map(super::evidencia::odtlacok_textu)
+                        .unwrap_or_default();
                     for &k in &cakaju {
-                        let t = hotove
+                        let Some(p) = hotove
                             .iter()
-                            .find(|(kod, _)| *kod == ciele[k].kod)
-                            .map(|(_, t)| t.clone())
-                            .unwrap_or_default();
-                        if t.is_empty() {
+                            .find(|p| p.kod == ciele[k].kod && !p.titulky.is_empty())
+                        else {
                             stav[k].posledny =
                                 Some(Pokus::Chyba("strojový preklad IRIS je prázdny".into()));
                             continue;
-                        }
-                        match titulky::uloz_srt(&t, &cesty[k]).await {
-                            Ok(()) => stav[k].vysledok = Some(Povod::PrekladIris { z: i.z }),
+                        };
+                        match titulky::uloz_srt(&p.titulky, &cesty[k]).await {
+                            Ok(()) => {
+                                stav[k].vysledok = Some(Povod::PrekladIris { z: i.z });
+                                let mut s = Stitok::novy(
+                                    povod::IRIS,
+                                    i.z,
+                                    &p.kod,
+                                    z.sposob,
+                                    p.povod.clone(),
+                                    &p.titulky,
+                                );
+                                s.original = original.clone();
+                                stav[k].znacka = Some(s.znacka());
+                            }
                             Err(p) => stav[k].posledny = Some(p),
                         }
                     }
@@ -537,10 +602,12 @@ pub async fn ziskaj(z: &Ziadost<'_>, tmp: &Path, zrus: &CancellationToken) -> Vy
             posledny: stav[k].posledny.take(),
             po_iris: vec![],
             caka_na_iris: false,
+            znacka: None,
         };
         skusaj(z, &ciele[k], &kroky, &cesty[k], None, zrus, &mut r).await?;
         stav[k].vysledok = r.vysledok;
         stav[k].posledny = r.posledny;
+        stav[k].znacka = r.znacka;
     }
     let mut stopy = vec![];
     let odlozene_kody: Vec<String> = odlozene
@@ -554,6 +621,7 @@ pub async fn ziskaj(z: &Ziadost<'_>, tmp: &Path, zrus: &CancellationToken) -> Vy
                 cesta,
                 povod,
                 original: c.original,
+                znacka: r.znacka,
             }),
             None if odlozene_kody.contains(&c.kod) => {}
             None => chyba.push((
@@ -567,6 +635,7 @@ pub async fn ziskaj(z: &Ziadost<'_>, tmp: &Path, zrus: &CancellationToken) -> Vy
         stopy,
         chybaju: chyba,
         odlozene,
+        podklad,
     })
 }
 
@@ -677,6 +746,7 @@ mod testy {
             uz_ma: &["sk".to_string()],
             prekladac: None,
             odlozit_iris: false,
+            sposob: "skuska",
             priebeh: None,
         };
         let r = ziskaj(&z, &tmp, &CancellationToken::new()).await.unwrap();
@@ -778,6 +848,7 @@ mod testy {
             uz_ma: &[],
             prekladac: Some(Arc::new(Velke)),
             odlozit_iris: false,
+            sposob: "skuska",
             priebeh: Some(Arc::new(move |t: &str| {
                 h2.lock().unwrap().push(t.to_string())
             })),
@@ -813,6 +884,7 @@ mod testy {
         cesty.lock().unwrap().clear();
         let z = Ziadost {
             odlozit_iris: true,
+            sposob: "skuska",
             ciele: Ciele::Vybrane {
                 jazyky: &jazyky,
                 s_originalom: false,
@@ -851,6 +923,7 @@ mod testy {
         }
         let z = Ziadost {
             odlozit_iris: false,
+            sposob: "skuska",
             prekladac: Some(Arc::new(Zly)),
             priebeh: None,
             ..z

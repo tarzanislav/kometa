@@ -30,7 +30,7 @@ pub struct VzorkaMeta {
     pub kluc: bool,
 }
 
-fn bx(typ: &[u8; 4], telo: &[u8]) -> Vec<u8> {
+pub(super) fn bx(typ: &[u8; 4], telo: &[u8]) -> Vec<u8> {
     let mut o = Vec::with_capacity(telo.len() + 8);
     o.extend(((telo.len() + 8) as u32).to_be_bytes());
     o.extend(typ);
@@ -38,7 +38,7 @@ fn bx(typ: &[u8; 4], telo: &[u8]) -> Vec<u8> {
     o
 }
 
-fn plny(typ: &[u8; 4], verzia: u8, priznaky: u32, telo: &[u8]) -> Vec<u8> {
+pub(super) fn plny(typ: &[u8; 4], verzia: u8, priznaky: u32, telo: &[u8]) -> Vec<u8> {
     let mut t = vec![verzia];
     t.extend(&priznaky.to_be_bytes()[1..]);
     t.extend_from_slice(telo);
@@ -174,7 +174,7 @@ fn udta_filmu(d: &Doplnky, kapitoly: &[Kapitola]) -> Vec<u8> {
 
 /// Druh stopy v MP4 (titulky a kapitoly sú obe textové, ale s inou úlohou).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Uloha {
+pub(super) enum Uloha {
     Obraz,
     Zvuk,
     Titulky,
@@ -182,7 +182,7 @@ enum Uloha {
 }
 
 /// Čo treba vedieť na zápis jednej stopy `trak`.
-struct OpisStopy {
+pub(super) struct OpisStopy {
     uloha: Uloha,
     stsd: Vec<u8>,
     jazyk: Option<String>,
@@ -194,9 +194,17 @@ struct OpisStopy {
     roly: Vec<&'static str>,
     /// ID kapitolovej stopy (tref/chap)
     kapitoly: Option<u32>,
+    /// vlastná značka stopy ([`ZNACKA_STOPY`])
+    znacka: Option<String>,
 }
 
+/// Vlastná značka stopy: box `uuid` v `udta` stopy s týmto 16-bajtovým typom, za ním text UTF-8.
+pub(super) const ZNACKA_STOPY: [u8; 16] = *b"KOMETA_PREKLAD\0\x01";
+
 const SCHEMA_ROL: &str = "urn:mpeg:dash:role:2011";
+
+/// Jednotky za sekundu v hlavičke filmu (`mvhd`), ktorú zapisuje Kometa.
+const MIERKA_FILMU: u32 = 1000;
 
 const MATICA: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
 
@@ -328,7 +336,7 @@ fn mierka(s: &StopaVystupu) -> u32 {
     }
 }
 
-struct Tabulky {
+pub(super) struct Tabulky {
     mierka: u32,
     trvanie: u64,
     stts: Vec<(u32, u32)>,
@@ -341,7 +349,12 @@ struct Tabulky {
     media_cas: i64,
 }
 
-fn tabulky(meta: &[VzorkaMeta], stopa: usize, m: u32, ofsety_kuskov: &[(usize, u64)]) -> Tabulky {
+pub(super) fn tabulky(
+    meta: &[VzorkaMeta],
+    stopa: usize,
+    m: u32,
+    ofsety_kuskov: &[(usize, u64)],
+) -> Tabulky {
     let vz: Vec<&VzorkaMeta> = meta.iter().filter(|v| v.stopa as usize == stopa).collect();
     let prve_dts = vz.first().map(|v| v.dts).unwrap_or(0);
     let min_pts = vz.iter().map(|v| v.pts).min().unwrap_or(0);
@@ -405,7 +418,7 @@ fn tabulky(meta: &[VzorkaMeta], stopa: usize, m: u32, ofsety_kuskov: &[(usize, u
 }
 
 /// Opis stopy z výsledku spájania; `ramec` = rozmer obrazu (pre textové pole titulkov).
-fn opis(
+pub(super) fn opis(
     s: &StopaVystupu,
     id: u32,
     ramec: (u32, u32),
@@ -445,17 +458,19 @@ fn opis(
         vyska,
         roly,
         kapitoly,
+        znacka: super::znacka_na_zapis(s.znacka.as_deref()).map(str::to_string),
     })
 }
 
-fn trak(id: u32, o: &OpisStopy, t: &Tabulky, co64: bool) -> Vec<u8> {
-    let trvanie_ms = (t.trvanie as u128 * 1000 / t.mierka as u128) as u64;
-    let oneskorenie_ms = (t.zaciatok_ns / 1_000_000) as u64;
+/// `mierka_filmu` = jednotky za sekundu v `mvhd` (trvanie a úpravy začiatku).
+pub(super) fn trak(id: u32, o: &OpisStopy, t: &Tabulky, co64: bool, mierka_filmu: u32) -> Vec<u8> {
+    let trvanie_f = (t.trvanie as u128 * mierka_filmu as u128 / t.mierka as u128) as u64;
+    let oneskorenie_f = z_ns(t.zaciatok_ns / 1_000_000 * 1_000_000, mierka_filmu) as u64;
     // tkhd
     let mut h = vec![0u8; 8];
     h.extend(id.to_be_bytes());
     h.extend([0u8; 4]);
-    h.extend(((oneskorenie_ms + trvanie_ms).min(u32::MAX as u64) as u32).to_be_bytes());
+    h.extend(((oneskorenie_f + trvanie_f).min(u32::MAX as u64) as u32).to_be_bytes());
     h.extend([0u8; 8]);
     // vrstva: titulky pred obrazom (−1); skupina: zvuky (1) aj titulky (2) sú alternatívy navzájom
     let (vrstva, skupina): (i16, u16) = match o.uloha {
@@ -486,13 +501,13 @@ fn trak(id: u32, o: &OpisStopy, t: &Tabulky, co64: bool) -> Vec<u8> {
     // edts: oneskorenie začiatku a posun prezentácie
     let mut e = vec![];
     let mut pocet = 0u32;
-    if oneskorenie_ms > 0 {
-        e.extend((oneskorenie_ms as u32).to_be_bytes());
+    if oneskorenie_f > 0 {
+        e.extend((oneskorenie_f as u32).to_be_bytes());
         e.extend((-1i32).to_be_bytes());
         e.extend(0x0001_0000u32.to_be_bytes());
         pocet += 1;
     }
-    e.extend((trvanie_ms.min(u32::MAX as u64) as u32).to_be_bytes());
+    e.extend((trvanie_f.min(u32::MAX as u64) as u32).to_be_bytes());
     e.extend((t.media_cas as i32).to_be_bytes());
     e.extend(0x0001_0000u32.to_be_bytes());
     pocet += 1;
@@ -602,6 +617,9 @@ fn trak(id: u32, o: &OpisStopy, t: &Tabulky, co64: bool) -> Vec<u8> {
         k.push(0);
         u.extend(plny(b"kind", 0, 0, &k));
     }
+    if let Some(z) = &o.znacka {
+        u.extend(bx(b"uuid", &[&ZNACKA_STOPY[..], z.as_bytes()].concat()));
+    }
     let udta = bx(b"udta", &u);
     bx(b"trak", &[tkhd, tref, edts, mdia, udta].concat())
 }
@@ -702,7 +720,7 @@ impl ZapisovacMp4 {
                 );
                 // na kapitoly odkazuje prvá stopa (obraz, alebo prvý zvuk)
                 let o = opis(s, k as u32 + 1, ramec, id_kapitol.filter(|_| k == 0))?;
-                traky.extend(trak(k as u32 + 1, &o, &t, co64));
+                traky.extend(trak(k as u32 + 1, &o, &t, co64, MIERKA_FILMU));
             }
             if let Some(id) = id_kapitol {
                 let t = tabulky(&kap_meta, n_kap, 1000, &[(kapitoly.len(), zaklad)]);
@@ -716,11 +734,12 @@ impl ZapisovacMp4 {
                     vyska: 0,
                     roly: vec![],
                     kapitoly: None,
+                    znacka: None,
                 };
-                traky.extend(trak(id, &o, &t, co64));
+                traky.extend(trak(id, &o, &t, co64, MIERKA_FILMU));
             }
             let mut mv = vec![0u8; 8];
-            mv.extend(1000u32.to_be_bytes());
+            mv.extend(MIERKA_FILMU.to_be_bytes());
             mv.extend((film.min(u32::MAX as u64) as u32).to_be_bytes());
             mv.extend(0x0001_0000u32.to_be_bytes());
             mv.extend(0x0100u16.to_be_bytes());
