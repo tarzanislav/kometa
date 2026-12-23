@@ -480,6 +480,12 @@ pub fn uloz_listok(l: &Listok) -> io::Result<()> {
     Ok(())
 }
 
+/// Ako [`uloz_listok`], ale lístok v rade prežije aj výpadok prúdu – pred nahradením videa.
+pub fn uloz_listok_trvalo(l: &Listok) -> io::Result<()> {
+    uloz_listok(l)?;
+    evidencia::zapis_json_trvalo(&priecinok_radu().join(format!("{}.json", l.id)), l)
+}
+
 /// Zmaže lístok z radu aj vedľa videa.
 fn zmaz_listok(l: &Listok) {
     let _ = std::fs::remove_file(priecinok_radu().join(format!("{}.json", l.id)));
@@ -731,6 +737,13 @@ pub fn spusti(v: &Arc<Vnutro>, id: &str) {
 
 /// Po štarte Komety: obnoví rad z lístkov v `~/.kometa/preklad/rad/`.
 pub fn obnov(v: &Arc<Vnutro>) {
+    // skôr než sa čokoľvek posúdi: zvyšky po prerušenom nahradení súboru
+    for c in super::spracovanie::titulky::nahradenie::uprac_po_starte() {
+        v.zapis(format!(
+            "ℹ Obnovený súbor po prerušenom zápise: {}",
+            c.display()
+        ));
+    }
     let mut skupiny: Vec<(String, String)> = vec![];
     for l in listky() {
         if l.skoncila() {
@@ -821,17 +834,21 @@ fn ukonci_zrusenu(v: &Arc<Vnutro>, l: &Listok) {
         let _ = uloz_listok(&l);
         skus_presunut_skupinu(v, Path::new(&l.koren), &l.skupina);
     }
-    if l.vymena.is_some() {
-        vymena::uprac(&l);
+    let vymenene = l.vymena.is_some() && vymena::uprac(&l);
+    let sprava = match (&l.vymena, vymenene) {
+        (None, _) => "Preklad zrušený – súbory ostali na mieste.",
+        (_, false) => "Zrušené – video ostalo, ako bolo.",
+        // napr. .srt vedľa videa sa nedalo prepísať
+        (_, true) => {
+            "Zrušené, ale preklad vo videu (alebo jeho časť) už je vymenený. Predošlý sa dá vrátiť."
+        }
+    };
+    nastav_stav(v, &l, "zrusene", sprava, None);
+    if vymenene {
+        let id = l.id.clone();
+        v.preklady.lock().unwrap().uprav(&l.id, |u| u.predosly = id);
     }
-    nastav_stav(
-        v,
-        &l,
-        "zrusene",
-        "Preklad zrušený – súbory ostali na mieste.",
-        None,
-    );
-    v.zapis(format!("✖ {} – preklad zrušený (súbory ostali)", l.nazov));
+    v.zapis(format!("✖ {} – {sprava}", l.nazov));
 }
 
 /// Úloha s chybou znova do radu. Vráti, či sa zaradila.
@@ -1158,11 +1175,12 @@ async fn vykonaj(v: &Arc<Vnutro>, l: &mut Listok, zrus: &CancellationToken) -> V
     let ciel_priecinok = koren.join(PRELOZENE).join(&l.cast);
     // 2. video sa medzitým nesmie zmeniť (po vložení titulkov má lístok nový odtlačok)
     let teraz = odtlacok(&video);
-    if let Some((n, cas)) = teraz.filter(|t| *t != (l.velkost, l.zmenene_ms)) {
-        // Kometa sa zatvorila tesne po nahradení videa, ešte pred zápisom lístka: titulky už v ňom sú
+    if let Some(o) = teraz {
+        // Kometa sa zatvorila tesne po nahradení videa, ešte pred zápisom lístka: titulky už v ňom
+        // sú (rozhoduje štítok – čas súboru sa nahradením nemení)
         if !l.len_titulky && !l.vlozene && uz_vlozene(l) {
             l.vlozene = true;
-            (l.velkost, l.zmenene_ms) = (n, cas);
+            (l.velkost, l.zmenene_ms) = o;
             let _ = uloz_listok(l);
         }
     }
@@ -1208,6 +1226,8 @@ async fn vykonaj(v: &Arc<Vnutro>, l: &mut Listok, zrus: &CancellationToken) -> V
                 znacka: Some(t.znacka.clone()).filter(|z| !z.is_empty()),
             })
             .collect();
+        // štítky v lístku musia byť na disku skôr, než sa video nahradí
+        uloz_listok_trvalo(l)?;
         let povodne = vloz::stopy_suboru(&video).await?;
         // kapitoly, obrázok a údaje ostanú zo súboru; čo sa preniesť nedá, ostane .srt vedľa
         match vloz::vloz(&video, &povodne, &stopy, l.orig.as_deref(), false).await? {

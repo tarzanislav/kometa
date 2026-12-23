@@ -16,13 +16,17 @@
 //!   nahradenie). Video ostáva v svojom priečinku. Keď sa medzitým zmenilo alebo zmizlo, nemení sa.
 //! - Po prerušení (zatvorenie Komety, výpadok) úloha pokračuje: hotový preklad sa nerobí znova
 //!   a dokončená výmena sa spozná podľa štítku novej stopy ([`Stitok::vymena`]).
+//! - Odložený preklad sa nezmaže, kým nie je isté, že video má ešte starý. K videu sa priradí podľa
+//!   štítku stopy, nie podľa cesty či času – nájde sa aj po presune, obnove zo zálohy alebo pridaní
+//!   ďalšej stopy ([`sediace`]).
 
 use super::preklad;
 use super::preklady::{
     self, citaj_srt, jazyk_z_mena, je_titulky, odtlacok, rovnaka_cesta, Koniec, Listok, Oznacene,
 };
-use super::spracovanie::titulky::evidencia::{self, Miesto, Odlozene, OdlozenyPreklad};
+use super::spracovanie::titulky::evidencia::{self, KopiaSrt, Miesto, Odlozene, OdlozenyPreklad};
 use super::spracovanie::titulky::iris::{self, IrisPrekladac};
+use super::spracovanie::titulky::nahradenie;
 use super::spracovanie::titulky::porovnanie::{self, Suhrn};
 use super::spracovanie::titulky::povod::{self, DruhStopy, Ponuka, Stitok};
 use super::spracovanie::titulky::vloz::{self, Vlozenie, Vymena};
@@ -61,6 +65,9 @@ struct Najdeny {
     jazyk: String,
     miesto: Miesto,
     stitok: Stitok,
+    /// .srt vedľa videa s tým istým textom aj časmi („Titulky aj ako .srt“) – vymenia sa so stopou,
+    /// inak by ich prehrávač zapol namiesto nového prekladu
+    kopie: Vec<String>,
 }
 
 /// Odkiaľ sú titulky originálu.
@@ -78,6 +85,8 @@ struct Rozobrate {
     preklady: Vec<Najdeny>,
     /// jazyk a miesto titulkov originálu
     original: Option<(String, Zdroj)>,
+    /// id výmen zo štítkov stôp (kvôli „Vrátiť predošlý preklad“)
+    zaznamy: Vec<String>,
     /// titulky, ktorých sa Kometa nedotkne („CS – titulky autora alebo neznámy pôvod“)
     ine: Vec<String>,
     titulky: usize,
@@ -119,12 +128,35 @@ fn posud_stopy(
                     jazyk: jazyk.clone(),
                     miesto: k.miesto,
                     stitok: *s,
+                    kopie: vec![],
                 };
-                // viac strojových prekladov jazyka: platí najnovší
-                match out.preklady.iter_mut().find(|p| p.jazyk == jazyk) {
-                    Some(p) if n.stitok.datum > p.stitok.datum => *p = n,
-                    Some(_) => {}
-                    None => out.preklady.push(n),
+                let Some(p) = out.preklady.iter_mut().find(|p| p.jazyk == jazyk) else {
+                    out.preklady.push(n);
+                    continue;
+                };
+                if let (Miesto::Stopa(_), Miesto::Srt(m)) = (&p.miesto, &n.miesto) {
+                    let rovnake = !n.stitok.casy.is_empty()
+                        && n.stitok.casy == p.stitok.casy
+                        && n.stitok.text == p.stitok.text;
+                    if rovnake {
+                        p.kopie.push(m.clone());
+                        continue;
+                    }
+                }
+                // viac strojových prekladov jazyka: platí najnovší, ostatné ostanú
+                let iny = if n.stitok.datum > p.stitok.datum {
+                    std::mem::replace(p, n)
+                } else {
+                    n
+                };
+                for m in iny.kopie.iter().chain(match &iny.miesto {
+                    Miesto::Srt(m) => Some(m),
+                    Miesto::Stopa(_) => None,
+                }) {
+                    out.ine.push(format!(
+                        "{} – starší preklad vedľa videa ({m})",
+                        jazyk.to_uppercase()
+                    ));
                 }
             }
             DruhStopy::Original => povodne.push((jazyk, k.miesto, true)),
@@ -239,11 +271,17 @@ fn kandidat_srt(p: &Path) -> Kandidat {
 /// Číta len hlavičku videa a malé .srt.
 fn rozober(subor: &Path, srt: &[PathBuf]) -> Vysledok<Rozobrate> {
     let mut kandidati = vec![];
+    let mut zaznamy = vec![];
+    let mut stopy = String::new();
     if !je_titulky(subor) {
         let c = crate::media::otvor(subor)?;
+        stopy = vloz::odtlacok_stop(c.stopy());
         for (i, t) in c.stopy().iter().enumerate() {
             if t.druh() != Druh::Titulky {
                 continue;
+            }
+            if let Some(s) = t.znacka.as_deref().and_then(Stitok::z_textu) {
+                zaznamy.extend([s.vymena, s.predtym].into_iter().filter(|x| !x.is_empty()));
             }
             let kod = t.jazyk.clone().unwrap_or_default();
             kandidati.push(Kandidat {
@@ -260,15 +298,21 @@ fn rozober(subor: &Path, srt: &[PathBuf]) -> Vysledok<Rozobrate> {
     kandidati.extend(srt.iter().map(|s| kandidat_srt(s)));
     let mut r = posud_stopy(subor.parent().unwrap_or(Path::new(".")), kandidati, &trasa);
     // nový preklad už raz vyšiel rovnaký – platí jeho štítok
-    if let Some(o) = odtlacok(subor) {
-        let overene = evidencia::overene(subor, o);
-        for p in &mut r.preklady {
-            if let Some(s) = overene.get(&p.jazyk) {
-                p.stitok = s.clone();
-            }
+    r.zaznamy = zaznamy;
+    let overene = evidencia::overene(subor, &odtlacok_videa(subor, &stopy));
+    for p in &mut r.preklady {
+        if let Some(s) = overene.get(&p.jazyk) {
+            p.stitok = s.clone();
         }
     }
     Ok(r)
+}
+
+/// Odtlačok videa na zapamätanie: veľkosť, čas a zoznam stôp (prázdny = súbor nie je).
+fn odtlacok_videa(video: &Path, stopy: &str) -> String {
+    odtlacok(video)
+        .map(|(n, cas)| format!("{n}:{cas}:{stopy}"))
+        .unwrap_or_default()
 }
 
 /// .srt v priečinku súboru, ktoré k nemu patria (aj samotné titulky originálu).
@@ -317,6 +361,15 @@ pub struct StarsiPreklad {
     pub dovod: String,
     /// .srt vedľa videa (nie stopa v ňom)
     pub vedla: bool,
+    /// .srt vedľa videa s tými istými titulkami – vymenia sa tiež
+    pub kopie: Vec<String>,
+}
+
+/// Odložený preklad, ktorý sa dá k súboru vrátiť.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Predosly {
+    pub id: String,
+    pub jazyky: Vec<String>,
 }
 
 /// Súbor v zozname okna.
@@ -333,8 +386,8 @@ pub struct StarsiSubor {
     pub stav: &'static str,
     /// prečo sa preskočí
     pub dovod: String,
-    /// záznam odloženého prekladu, ktorý sa dá vrátiť
-    pub predosly: String,
+    /// odložené preklady, ktoré sa dajú vrátiť (najnovšie prvé)
+    pub predosle: Vec<Predosly>,
 }
 
 /// Prečo sa súbor nedá preložiť znova; prázdne = dá sa.
@@ -366,7 +419,7 @@ fn starsi(
     srt: &[PathBuf],
     zaklad_cesty: &Path,
     koren: &Path,
-    odlozene: &[Odlozene],
+    odlozene: &Zaznamy,
 ) -> StarsiSubor {
     let mut out = StarsiSubor {
         cesta: subor.to_string_lossy().into_owned(),
@@ -396,11 +449,7 @@ fn starsi(
             return out;
         }
     };
-    if let Some(o) = odtlacok(subor) {
-        out.predosly = evidencia::pre_video(odlozene, subor, o)
-            .map(|o| o.id.clone())
-            .unwrap_or_default();
-    }
+    out.predosle = odlozene.pre(subor, &r.zaznamy);
     out.dovod = dovod_preskocenia(&r);
     out.ine = r.ine.clone();
     let z = r.original.map(|(z, _)| z).unwrap_or_default();
@@ -422,6 +471,7 @@ fn starsi(
                 ponuka,
                 dovod,
                 vedla: matches!(p.miesto, Miesto::Srt(_)),
+                kopie: p.kopie.clone(),
             }
         })
         .collect();
@@ -439,7 +489,7 @@ fn starsi(
 pub async fn najdi(v: &Arc<Vnutro>, cesty: Vec<PathBuf>) -> Value {
     let koren = preklady::koren(v);
     let r = tokio::task::spawn_blocking(move || {
-        let odlozene = evidencia::odlozene();
+        let odlozene = Zaznamy::nacitaj();
         let mut out: Vec<StarsiSubor> = vec![];
         let mut videne: HashSet<PathBuf> = HashSet::new();
         for vybrane in &cesty {
@@ -496,10 +546,181 @@ pub async fn najdi(v: &Arc<Vnutro>, cesty: Vec<PathBuf>) -> Value {
         if vo_vymene(v, Path::new(&x.cesta)) {
             x.stav = "preskocit";
             x.dovod = "už je v rade prekladov".into();
-            x.predosly.clear();
+            x.predosle.clear();
         }
     }
     json!({ "subory": r })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ku ktorému videu patrí odložený preklad
+// ---------------------------------------------------------------------------------------------
+
+fn bajty(p: &Path) -> String {
+    std::fs::read(p)
+        .map(|b| evidencia::odtlacok_bajtov(&b))
+        .unwrap_or_default()
+}
+
+/// Odtlačok titulkov originálu súboru (prázdny = nemá ich). Pri videu číta celý súbor.
+fn odtlacok_originalu(subor: &Path) -> String {
+    let Ok(r) = rozober(subor, &srt_vedla(subor)) else {
+        return String::new();
+    };
+    r.original
+        .and_then(|(_, z)| nacitaj_titulky(subor, &z, &[], &CancellationToken::new()).ok())
+        .map(|(t, _)| evidencia::odtlacok_ulozenych(&t))
+        .unwrap_or_default()
+}
+
+/// Ktoré preklady záznamu `o` sú teraz naozaj v súbore a kde: (index v `o.preklady`, miesto).
+/// Stopa sa spozná podľa id výmeny v štítku; keď ju iný program bez štítku prekopíroval, podľa
+/// textu. .srt podľa presného obsahu. Kde štítok nie je, musí sedieť aj originál – rovnaké meno
+/// môže mať iné video.
+fn sediace(subor: &Path, o: &Odlozene) -> Vysledok<Vec<(usize, Miesto)>> {
+    let mut out: Vec<(usize, Miesto)> = vec![];
+    let to_iste_video = {
+        let mut x = None;
+        move || {
+            *x.get_or_insert_with(|| {
+                rovnaka_cesta(Path::new(&o.video), subor)
+                    || !o.original.is_empty() && odtlacok_originalu(subor) == o.original
+            })
+        }
+    };
+    let mut to_iste_video = to_iste_video;
+    if !je_titulky(subor) {
+        let mut bez_stitku: Vec<(usize, usize)> = vec![];
+        let c = crate::media::otvor(subor)?;
+        for (i, t) in c.stopy().iter().enumerate() {
+            if t.druh() != Druh::Titulky {
+                continue;
+            }
+            let jazyk = zaklad(&iso639_1(t.jazyk.as_deref().unwrap_or("")));
+            let Some(k) = o
+                .preklady
+                .iter()
+                .position(|p| p.jazyk == jazyk && matches!(p.miesto, Miesto::Stopa(_)))
+            else {
+                continue;
+            };
+            match t.znacka.as_deref() {
+                Some(z) => {
+                    if Stitok::z_textu(z).is_some_and(|s| s.vymena == o.id || s.predtym == o.id) {
+                        out.push((k, Miesto::Stopa(i)));
+                    }
+                }
+                None => bez_stitku.push((k, i)),
+            }
+        }
+        drop(c);
+        let meno = |p: &Path| p.file_name().map(|n| n.to_owned());
+        bez_stitku.retain(|(k, _)| !out.iter().any(|(j, _)| j == k));
+        if !bez_stitku.is_empty() && meno(subor) == meno(Path::new(&o.video)) {
+            let indexy: Vec<usize> = bez_stitku.iter().map(|x| x.1).collect();
+            let texty = titulky_stop(subor, &indexy, &CancellationToken::new())?;
+            for (k, i) in bez_stitku {
+                let t = &texty[&i];
+                let novy = &o.preklady[k].novy_text;
+                if !t.is_empty()
+                    && (evidencia::odtlacok_textu(t) == *novy
+                        || evidencia::odtlacok_ulozenych(t) == *novy)
+                    && !out.iter().any(|(j, _)| *j == k)
+                    && to_iste_video()
+                {
+                    out.push((k, Miesto::Stopa(i)));
+                }
+            }
+        }
+    }
+    for (k, p) in o.preklady.iter().enumerate() {
+        let Miesto::Srt(meno) = &p.miesto else {
+            continue;
+        };
+        if p.novy_obsah.is_empty() {
+            continue;
+        }
+        let mut vedla = srt_vedla(subor);
+        vedla.sort_by_key(|x| x.file_name().is_none_or(|n| *n != **meno));
+        if let Some(n) = vedla
+            .iter()
+            .find(|x| bajty(x) == p.novy_obsah)
+            .and_then(|x| x.file_name())
+        {
+            if to_iste_video() {
+                out.push((k, Miesto::Srt(n.to_string_lossy().into_owned())));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Odložené preklady pripravené na rýchle hľadanie pri tisícoch videí.
+struct Zaznamy {
+    /// najnovšie prvé
+    vsetky: Vec<Odlozene>,
+    podla_id: HashMap<String, usize>,
+    podla_mena: HashMap<String, Vec<usize>>,
+}
+
+fn male_meno(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+impl Zaznamy {
+    fn nacitaj() -> Self {
+        let vsetky = evidencia::odlozene();
+        let mut podla_mena: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, o) in vsetky.iter().enumerate() {
+            podla_mena
+                .entry(male_meno(Path::new(&o.video)))
+                .or_default()
+                .push(i);
+        }
+        Zaznamy {
+            podla_id: vsetky
+                .iter()
+                .enumerate()
+                .map(|(i, o)| (o.id.clone(), i))
+                .collect(),
+            podla_mena,
+            vsetky,
+        }
+    }
+
+    /// Čo sa dá k súboru vrátiť; `id` = výmeny zo štítkov jeho stôp.
+    fn pre(&self, subor: &Path, id: &[String]) -> Vec<Predosly> {
+        let mut kandidati: Vec<usize> = id
+            .iter()
+            .filter_map(|x| self.podla_id.get(x).copied())
+            .chain(
+                self.podla_mena
+                    .get(&male_meno(subor))
+                    .into_iter()
+                    .flatten()
+                    .copied(),
+            )
+            .collect();
+        kandidati.sort_unstable();
+        kandidati.dedup();
+        kandidati
+            .into_iter()
+            .map(|i| &self.vsetky[i])
+            .filter_map(|o| {
+                let jazyky: Vec<String> = sediace(subor, o)
+                    .ok()?
+                    .iter()
+                    .map(|(k, _)| o.preklady[*k].jazyk.clone())
+                    .collect();
+                (!jazyky.is_empty()).then(|| Predosly {
+                    id: o.id.clone(),
+                    jazyky,
+                })
+            })
+            .collect()
+    }
 }
 
 /// Čaká súbor na výmenu prekladu (alebo sa práve vymieňa)?
@@ -648,6 +869,7 @@ pub struct StavUkazky {
     cesta: String,
     nazov: String,
     chyba: String,
+    poznamka: String,
     miesta: Vec<MiestoUkazky>,
     zrus: Option<CancellationToken>,
 }
@@ -662,6 +884,7 @@ impl StavUkazky {
             "cesta": self.cesta,
             "nazov": self.nazov,
             "chyba": self.chyba,
+            "poznamka": self.poznamka,
             "miesta": self.miesta,
         })
     }
@@ -697,8 +920,9 @@ pub fn ukazka(v: &Arc<Vnutro>, co: NaVymenu) {
             return; // medzitým zavretá alebo nahradená inou
         }
         match r {
-            Ok(m) => {
+            Ok((poznamka, m)) => {
                 s.ukazka.stav = "hotovo";
+                s.ukazka.poznamka = poznamka;
                 s.ukazka.miesta = m;
             }
             Err(e) => {
@@ -744,9 +968,23 @@ fn priprav_ukazku(
     co: &NaVymenu,
     volby: (bool, usize),
     zrus: &CancellationToken,
-) -> Vysledok<Vec<MiestoUkazky>> {
+) -> Vysledok<(String, Vec<MiestoUkazky>)> {
     let subor = Path::new(&co.cesta);
     let (z, zdroj, vybrane) = over_vymenu(co)?;
+    let bez_stitku: Vec<String> = vybrane
+        .iter()
+        .filter(|p| p.stitok.text.is_empty())
+        .map(|p| p.jazyk.to_uppercase())
+        .collect();
+    let poznamka = if bez_stitku.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Pri doterajšom preklade ({}) sa nedá zistiť, či si ho neupravoval ručne – prípadné \
+             úpravy by nahradil nový text (predošlý preklad sa dá vrátiť).",
+            bez_stitku.join(", ")
+        )
+    };
     let ciele: Vec<String> = vybrane.iter().map(|p| p.jazyk.clone()).collect();
     let p = prekladac(volby, &z, &ciele)?.bez_cakania();
     let miesta: Vec<&Miesto> = vybrane.iter().map(|p| &p.miesto).collect();
@@ -765,7 +1003,7 @@ fn priprav_ukazku(
             .cloned()
             .collect()
     };
-    Ok(useky
+    let miesta = useky
         .iter()
         .map(|u| {
             let o = &original[u.original.clone()];
@@ -811,7 +1049,8 @@ fn priprav_ukazku(
                 preklady,
             }
         })
-        .collect())
+        .collect();
+    Ok((poznamka, miesta))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -831,20 +1070,42 @@ pub struct StopaVymeny {
     /// nový text je iný než starý (inak sa v súbore nemení)
     #[serde(default)]
     pub zmeneny: bool,
-    /// .srt vedľa videa s tým istým textom ako stopa („Titulky aj ako .srt“) – vymenia sa s ňou,
-    /// inak by ich prehrávač zapol namiesto nového prekladu
+    /// .srt vedľa videa s tými istými titulkami ako stopa – vymenia sa s ňou
     #[serde(default)]
-    pub kopie: Vec<String>,
+    pub kopie: Vec<Kopia>,
+}
+
+/// .srt vedľa videa, ktoré sa vymieňa spolu so stopou: jeho meno a mená odloženého starého
+/// a pripraveného nového obsahu v priečinku záznamu.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Kopia {
+    pub meno: String,
+    pub stary: String,
+    pub novy: String,
+}
+
+impl Kopia {
+    fn nova(jazyk: &str, i: usize, meno: &str) -> Self {
+        Kopia {
+            meno: meno.to_string(),
+            stary: format!("{jazyk}.kopia{i}.srt"),
+            novy: format!("{jazyk}.kopia{i}.novy.srt"),
+        }
+    }
 }
 
 impl StopaVymeny {
-    /// Mená .srt vedľa videa, ktoré sa majú vymeniť.
-    fn srt(&self) -> impl Iterator<Item = &String> {
+    /// Všetky .srt vedľa videa, ktoré sa majú vymeniť.
+    fn srt(&self) -> Vec<Kopia> {
         let hlavny = match &self.miesto {
-            Miesto::Srt(m) => Some(m),
+            Miesto::Srt(m) => Some(Kopia {
+                meno: m.clone(),
+                stary: format!("{}.srt", self.jazyk),
+                novy: format!("{}.novy.srt", self.jazyk),
+            }),
             Miesto::Stopa(_) => None,
         };
-        hlavny.into_iter().chain(&self.kopie)
+        hlavny.into_iter().chain(self.kopie.clone()).collect()
     }
 }
 
@@ -857,6 +1118,13 @@ pub struct VymenaListka {
     /// pri vrátení: záznam, z ktorého sa berie predošlý preklad
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub zaznam: String,
+    /// odtlačok stôp videa pri zaradení ([`vloz::odtlacok_stop`]) – výmena v inej Komete čas súboru
+    /// nezmení
+    #[serde(default)]
+    pub stopy_videa: String,
+    /// odtlačok titulkov originálu
+    #[serde(default)]
+    pub original: String,
     /// nové preklady sú pripravené v evidencii (po reštarte sa neprekladá znova)
     #[serde(default)]
     pub pripravene: bool,
@@ -872,9 +1140,12 @@ fn subor_novy(id: &str, jazyk: &str) -> PathBuf {
     evidencia::priecinok_odlozenych(id).join(format!("{jazyk}.novy.srt"))
 }
 
-fn novy_listok(v: &Vnutro, subor: &Path, z: &str, vymena: VymenaListka) -> Vysledok<Listok> {
+fn novy_listok(v: &Vnutro, subor: &Path, z: &str, mut vymena: VymenaListka) -> Vysledok<Listok> {
     let (velkost, zmenene_ms) =
         odtlacok(subor).ok_or_else(|| Chyba::Ine("súbor už nie je".into()))?;
+    if !je_titulky(subor) {
+        vymena.stopy_videa = vloz::odtlacok_stop_suboru(subor);
+    }
     // položka frontu, ktorej súbor to je – ochrana pred mazaním a stav pri nej
     let polozka = v
         .fronta
@@ -983,12 +1254,11 @@ pub async fn vymen(v: &Arc<Vnutro>, polozky: Vec<NaVymenu>) -> Vysledok<Value> {
 /// človek zvolil (mohol sa medzitým presunúť; prázdna = kde bol). Vráti id úlohy.
 pub fn vrat(v: &Arc<Vnutro>, id: &str, cesta: &str) -> Vysledok<Value> {
     let o = evidencia::nacitaj_odlozene(id)
-        .filter(|o| o.velkost > 0)
         .ok_or_else(|| Chyba::Ine("Predošlý preklad už v evidencii nie je.".into()))?;
-    let video = najdi_video(v, &o, cesta).ok_or_else(|| {
+    let (video, sediace) = najdi_video(v, &o, cesta).ok_or_else(|| {
         Chyba::Ine(
-            "Video sa od výmeny zmenilo, presunulo alebo zmizlo – vyber ho v časti „Staršie \
-             preklady“ a skús to odtiaľ."
+            "Vo videu už nie je preklad z tejto výmeny, alebo sa video nenašlo – vyber ho v časti \
+             „Staršie preklady“ a skús to odtiaľ."
                 .into(),
         )
     })?;
@@ -1002,18 +1272,24 @@ pub fn vrat(v: &Arc<Vnutro>, id: &str, cesta: &str) -> Vysledok<Value> {
         VymenaListka {
             druh: VRATENIE.into(),
             zaznam: o.id.clone(),
+            original: o.original.clone(),
             ..Default::default()
         },
     )?;
     let mut stopy = vec![];
-    for p in &o.preklady {
+    for (k, miesto) in sediace {
+        let p = &o.preklady[k];
         let mut stary_z = Stitok::z_textu(&p.znacka)
             .unwrap_or_else(|| Stitok::bez_stitku(&p.z, &zaklad(&p.jazyk)));
         stary_z.druh = p.druh.clone();
+        // vrátený preklad vznikol výmenou, ktorá sa dá vrátiť tiež
+        if !stary_z.vymena.is_empty() {
+            stary_z.predtym = stary_z.vymena;
+        }
         stary_z.vymena = l.id.clone();
         stopy.push(StopaVymeny {
             jazyk: zaklad(&p.jazyk),
-            miesto: p.miesto.clone(),
+            miesto,
             // to, čo je vo videu teraz (skontroluje sa podľa textu)
             stary: Stitok {
                 text: p.novy_text.clone(),
@@ -1033,30 +1309,66 @@ pub fn vrat(v: &Arc<Vnutro>, id: &str, cesta: &str) -> Vysledok<Value> {
     Ok(json!(l.id))
 }
 
-/// Video záznamu: na pôvodnom mieste, inak súbor položky frontu či úlohy s rovnakým odtlačkom.
-fn najdi_video(v: &Vnutro, o: &Odlozene, cesta: &str) -> Option<PathBuf> {
-    let sedi = |p: &Path| odtlacok(p) == Some((o.velkost, o.zmenene_ms));
-    let c = PathBuf::from(&o.video);
-    for c in [Path::new(cesta), &c] {
-        if sedi(c) {
-            return Some(c.to_path_buf());
-        }
+/// Video záznamu a preklady, ktoré v ňom z neho sú: zvolené človekom, inak na pôvodnom mieste,
+/// inak súbor frontu s rovnakým menom.
+fn najdi_video(v: &Vnutro, o: &Odlozene, cesta: &str) -> Option<(PathBuf, Vec<(usize, Miesto)>)> {
+    let skus = |p: PathBuf| {
+        let s = sediace(&p, o).ok().filter(|s| !s.is_empty())?;
+        Some((p, s))
+    };
+    if Path::new(cesta).is_file() {
+        return skus(PathBuf::from(cesta));
     }
+    let c = PathBuf::from(&o.video);
     let zname: Vec<String> = {
         let f = v.fronta.lock().unwrap();
         f.polozky.iter().map(|p| p.subor.clone()).collect()
     };
-    zname
-        .into_iter()
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .find(|p| p.file_name() == c.file_name() && sedi(p))
+    std::iter::once(c.clone())
+        .chain(
+            zname
+                .into_iter()
+                .map(PathBuf::from)
+                .filter(|p| p.file_name() == c.file_name()),
+        )
+        .filter(|p| p.is_file())
+        .find_map(skus)
 }
 
-/// Zmaže pracovné súbory nedokončenej úlohy (zrušená alebo neúspešná).
-pub fn uprac(l: &Listok) {
-    if evidencia::nacitaj_odlozene(&l.id).is_none_or(|o| o.velkost == 0) {
-        evidencia::zmaz_odlozene(&l.id);
+/// Zmaže pracovné súbory úlohy, ktorá nič nevymenila. Keď video (alebo .srt pri ňom) už nový
+/// preklad má – alebo sa to nedá zistiť – odložený starý ostane. Vráti, či je niečo vymenené.
+pub fn uprac(l: &Listok) -> bool {
+    uprac_zaznam(&l.id)
+}
+
+fn uprac_zaznam(id: &str) -> bool {
+    let Some(mut o) = evidencia::nacitaj_odlozene(id) else {
+        // záznam, ktorý sa nedá prečítať, ostane (môže byť z novšej Komety)
+        if !evidencia::priecinok_odlozenych(id)
+            .join("zaznam.json")
+            .exists()
+        {
+            evidencia::zmaz_odlozene(id);
+        }
+        return false;
+    };
+    if o.velkost > 0 {
+        return true;
+    }
+    match sediace(Path::new(&o.video), &o) {
+        Ok(s) if s.is_empty() => {
+            evidencia::zmaz_odlozene(id);
+            false
+        }
+        Ok(_) => {
+            if let Some((n, cas)) = odtlacok(Path::new(&o.video)) {
+                (o.velkost, o.zmenene_ms) = (n, cas);
+                let _ = evidencia::uloz_odlozene(&o);
+            }
+            true
+        }
+        // odpojený disk alebo nečitateľný súbor: nemaže sa
+        Err(_) => false,
     }
 }
 
@@ -1071,42 +1383,45 @@ pub fn uprac_zvysky() {
         let v_rade = preklady::priecinok_radu()
             .join(format!("{id}.json"))
             .is_file();
-        // záznam, ktorý sa nedá prečítať, ostane (môže byť z novšej Komety)
-        let nedokonceny = match evidencia::nacitaj_odlozene(&id) {
-            Some(o) => o.velkost == 0,
-            None => !e.path().join("zaznam.json").exists(),
-        };
-        if !v_rade && nedokonceny {
-            evidencia::zmaz_odlozene(&id);
+        if !v_rade {
+            uprac_zaznam(&id);
         }
     }
 }
 
-/// Je vo videu už nový preklad tejto úlohy (Kometa sa zatvorila tesne po nahradení súboru)?
-fn uz_vymenene(l: &Listok, x: &VymenaListka) -> bool {
-    let Ok(c) = crate::media::otvor(&l.video()) else {
-        return false;
-    };
-    let mut nejaka = false;
-    for s in x.stopy.iter().filter(|s| s.zmeneny) {
-        if let Miesto::Stopa(i) = s.miesto {
-            let id = c
-                .stopy()
-                .get(i)
-                .and_then(|t| Stitok::z_textu(t.znacka.as_deref()?))
-                .map(|z| z.vymena);
-            if id.as_deref() != Some(&l.id) {
-                return false;
-            }
-            nejaka = true;
-        }
+/// Štítky stôp, ktoré do videa dala táto úloha, podľa jazyka (Kometa sa zatvorila tesne po
+/// nahradení súboru, alebo sa potom nedalo prepísať .srt vedľa neho).
+fn vymenene_stopy(l: &Listok) -> HashMap<String, Stitok> {
+    let video = l.video();
+    if je_titulky(&video) {
+        return HashMap::new();
     }
-    nejaka
+    crate::media::otvor(&video)
+        .map(|c| {
+            c.stopy()
+                .iter()
+                .filter(|t| t.druh() == Druh::Titulky)
+                .filter_map(|t| {
+                    let s = Stitok::z_textu(t.znacka.as_deref()?)?;
+                    let jazyk = zaklad(&iso639_1(t.jazyk.as_deref()?));
+                    (s.vymena == l.id).then_some((jazyk, s))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn zastav(l: &Listok, dovod: impl Into<String>) -> Koniec {
-    uprac(l);
-    Koniec::Zastavene(dovod.into(), l.video())
+    let dovod = dovod.into();
+    let dovod = if uprac(l) {
+        format!(
+            "časť titulkov už je vymenená, zvyšok nie: {}",
+            dovod.trim_end_matches(" – nič sa nevymenilo")
+        )
+    } else {
+        dovod
+    };
+    Koniec::Zastavene(dovod, l.video())
 }
 
 /// Úloha radu: výmena alebo vrátenie prekladu v jednom súbore.
@@ -1117,13 +1432,32 @@ pub(super) async fn vykonaj(
 ) -> Vysledok<Koniec> {
     let mut x = l.vymena.clone().unwrap_or_default();
     let video = l.video();
-    // 1. video sa nesmelo zmeniť – okrem prípadu, keď ho pred prerušením zmenila táto úloha
-    let nedotknute = |l: &Listok| odtlacok(&l.video()) == Some((l.velkost, l.zmenene_ms));
-    if !nedotknute(l) {
-        if x.pripravene && uz_vymenene(l, &x) {
-            vymen_srt(l, &x)?;
-            return dokonci(l, &x);
+    // 1. video už nový preklad má: pred prerušením ho nahradila táto úloha (čas súboru ani lístok
+    // to nemusia ukázať)
+    let hotove = vymenene_stopy(l);
+    if !hotove.is_empty() {
+        let o = evidencia::nacitaj_odlozene(&l.id).unwrap_or_default();
+        for s in &mut x.stopy {
+            let Some(n) = hotove.get(&s.jazyk) else {
+                continue;
+            };
+            s.novy = Some(n.clone());
+            s.zmeneny = true;
+            let p = o.preklady.iter().find(|p| p.jazyk == s.jazyk);
+            if let Some(p) = p.filter(|_| s.kopie.is_empty()) {
+                s.kopie = (p.kopie.iter().enumerate())
+                    .map(|(i, k)| Kopia::nova(&s.jazyk, i, &k.meno))
+                    .collect();
+            }
         }
+        return dorob(l, x, zrus).await;
+    }
+    // inak sa video nesmelo zmeniť
+    let nedotknute = |l: &Listok, x: &VymenaListka| {
+        odtlacok(&l.video()) == Some((l.velkost, l.zmenene_ms))
+            && (x.stopy_videa.is_empty() || vloz::odtlacok_stop_suboru(&l.video()) == x.stopy_videa)
+    };
+    if !nedotknute(l, &x) {
         let d = if video.exists() {
             "video sa medzitým zmenilo – nič sa nevymenilo"
         } else {
@@ -1150,16 +1484,17 @@ pub(super) async fn vykonaj(
         x.pripravene = true;
         l.vymena = Some(x.clone());
         l.stav = "prelozene".into();
-        preklady::uloz_listok(l)?;
+        preklady::uloz_listok_trvalo(l)?;
     }
     if zrus.is_cancelled() {
         return Err(Chyba::Pauza);
     }
     if !x.stopy.iter().any(|s| s.zmeneny) {
         // rovnaký text: súbor sa nemení, len si Kometa zapamätá, že je preložený novým prekladačom
+        let o = odtlacok_videa(&video, &x.stopy_videa);
         for s in &x.stopy {
             if let Some(n) = &s.novy {
-                evidencia::zapis_overene(&video, (l.velkost, l.zmenene_ms), &s.jazyk, n);
+                evidencia::zapis_overene(&video, &o, &s.jazyk, n);
             }
         }
         uprac(l);
@@ -1176,13 +1511,14 @@ pub(super) async fn vykonaj(
             _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
         }
     }
-    if !nedotknute(l) || !srt_nedotknute(l, &x) {
+    if !nedotknute(l, &x) || !srt_nedotknute(l, &x) {
         return Ok(zastav(
             l,
             "video alebo titulky sa medzitým zmenili – nič sa nevymenilo",
         ));
     }
-    // 4. starý preklad je odložený; záznam zatiaľ nedokončený (veľkosť 0)
+    // 4. starý preklad je odložený; záznam zatiaľ nedokončený (veľkosť 0). Lístok, záznam aj
+    // odložené súbory sú na disku skôr, než sa čokoľvek nahradí.
     evidencia::uloz_odlozene(&zaznam(l, &x, (0, 0)))?;
     // 5. stopy vo videu: nový súbor vedľa → kontrola → nahradenie
     let vymeny: Vec<Vymena> = x
@@ -1204,7 +1540,7 @@ pub(super) async fn vykonaj(
         })
         .collect();
     if !vymeny.is_empty() {
-        match vloz::vymen(&video, &vymeny, zrus).await? {
+        match vloz::vymen(&video, &x.stopy_videa, &vymeny, zrus).await? {
             Vlozenie::DoSuboru => {}
             Vlozenie::Vedla(_) if zrus.is_cancelled() => return Err(Chyba::Pauza),
             Vlozenie::Vedla(d) => {
@@ -1224,50 +1560,99 @@ pub(super) async fn vykonaj(
             }
         }
     }
-    vymen_srt(l, &x)?;
-    dokonci(l, &x)
+    dorob(l, x, zrus).await
 }
 
-/// Text .srt podľa jeho odtlačku (chýbajúci súbor = prázdny).
-fn text_srt(p: &Path) -> String {
-    evidencia::odtlacok_textu(&citaj_srt(p).unwrap_or_default())
+/// Video je vymenené: záznam sa dokončí hneď, potom sa vymenia .srt vedľa neho a uprace sa.
+async fn dorob(l: &Listok, x: VymenaListka, zrus: &CancellationToken) -> Vysledok<Koniec> {
+    let (l, zrus) = (l.clone(), zrus.clone());
+    tokio::task::spawn_blocking(move || {
+        let o = odtlacok(&l.video()).ok_or_else(|| Chyba::Ine("video po výmene zmizlo".into()))?;
+        // záznam spred nahradenia platí celý, len sa označí ako dokončený
+        let mut z = evidencia::nacitaj_odlozene(&l.id).unwrap_or_else(|| zaznam(&l, &x, (0, 0)));
+        if z.velkost == 0 {
+            (z.velkost, z.zmenene_ms) = o;
+            evidencia::uloz_odlozene(&z)?;
+        }
+        let poznamka = vymen_srt(&l, &x, &zrus)?;
+        dokonci(&l, &x, &poznamka)
+    })
+    .await
+    .map_err(|e| Chyba::Ine(e.to_string()))?
+}
+
+fn obsah(id: &str, meno: &str) -> Option<Vec<u8>> {
+    std::fs::read(evidencia::priecinok_odlozenych(id).join(meno)).ok()
 }
 
 /// Sú .srt vedľa videa stále tie, ktoré sa porovnávali (alebo už nové – po prerušení)?
 fn srt_nedotknute(l: &Listok, x: &VymenaListka) -> bool {
     x.stopy.iter().filter(|s| s.zmeneny).all(|s| {
-        let zname = [
-            text_srt(&subor_stary(&l.id, &s.jazyk)),
-            text_srt(&subor_novy(&l.id, &s.jazyk)),
-        ];
-        s.srt()
-            .all(|m| zname.contains(&text_srt(&l.video().with_file_name(m))))
+        s.srt().iter().all(|k| {
+            let teraz = std::fs::read(l.video().with_file_name(&k.meno)).ok();
+            teraz.is_some() && (teraz == obsah(&l.id, &k.stary) || teraz == obsah(&l.id, &k.novy))
+        })
     })
 }
 
-/// Vymení .srt vedľa videa (opakovanie po prerušení nevadí).
-fn vymen_srt(l: &Listok, x: &VymenaListka) -> Vysledok<()> {
-    for s in x.stopy.iter().filter(|s| s.zmeneny) {
-        let novy = subor_novy(&l.id, &s.jazyk);
-        for meno in s.srt().filter(|_| novy.is_file()) {
-            let tmp = l.video().with_file_name(format!(".{meno}.kometa-titulky"));
-            std::fs::copy(&novy, &tmp)?;
-            std::fs::rename(&tmp, l.video().with_file_name(meno))?;
+/// Vymení .srt vedľa videa (opakovanie po prerušení nevadí). Súbor, ktorý človek medzitým zmenil
+/// alebo zmazal, ostane – vráti o tom poznámku. Čo sa nedá prepísať, je chyba (dá sa skúsiť znova).
+fn vymen_srt(l: &Listok, x: &VymenaListka, zrus: &CancellationToken) -> Vysledok<String> {
+    let mut zmenene = vec![];
+    let mut nejde = vec![];
+    let srt: Vec<Kopia> = (x.stopy.iter().filter(|s| s.zmeneny))
+        .flat_map(StopaVymeny::srt)
+        .collect();
+    if srt.is_empty() {
+        return Ok(String::new());
+    }
+    let _zamok = nahradenie::zamkni(&|| zrus.is_cancelled())?;
+    for k in srt {
+        let c = l.video().with_file_name(&k.meno);
+        let (Some(novy), Ok(teraz)) = (obsah(&l.id, &k.novy), std::fs::read(&c)) else {
+            continue;
+        };
+        if teraz == novy {
+            continue;
+        }
+        if Some(&teraz) != obsah(&l.id, &k.stary).as_ref() {
+            zmenene.push(k.meno);
+        } else if let Err(e) = nahradenie::prepis(&c, &novy) {
+            nejde.push(format!("{} – {e}", k.meno));
         }
     }
-    Ok(())
+    if !nejde.is_empty() {
+        let vo_videu = (x.stopy.iter()).any(|s| s.zmeneny && matches!(s.miesto, Miesto::Stopa(_)));
+        return Err(Chyba::Ine(format!(
+            "{}titulky vedľa videa sa nepodarilo prepísať ({}) – sprístupni ich a skús to znova",
+            if vo_videu {
+                "preklad vo videu už je vymenený, ale "
+            } else {
+                ""
+            },
+            nejde.join("; ")
+        )));
+    }
+    Ok(if zmenene.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; {} si medzitým zmenil, ostal bez zmeny",
+            zmenene.join(", ")
+        )
+    })
 }
 
-/// .srt vedľa videa, ktoré majú presne text stopy.
-fn kopie_vedla(video: &Path, miesto: &Miesto, titulky: &[Titulok]) -> Vec<String> {
-    if !matches!(miesto, Miesto::Stopa(_)) || titulky.is_empty() {
-        return vec![];
-    }
-    let h = evidencia::odtlacok_ulozenych(titulky);
-    srt_vedla(video)
-        .into_iter()
-        .filter(|p| text_srt(p) == h)
-        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+/// .srt z `mena`, ktoré majú naozaj text aj časy stopy.
+fn over_kopie(video: &Path, jazyk: &str, mena: &[String], titulky: &[Titulok]) -> Vec<Kopia> {
+    let h = evidencia::odtlacok_casov(titulky);
+    mena.iter()
+        .filter(|m| {
+            citaj_srt(&video.with_file_name(m))
+                .is_ok_and(|t| !t.is_empty() && evidencia::odtlacok_casov(&t) == h)
+        })
+        .enumerate()
+        .map(|(i, m)| Kopia::nova(jazyk, i, m))
         .collect()
 }
 
@@ -1283,7 +1668,9 @@ fn neda_sa_natrvalo(video: &Path) -> bool {
         )
         .is_err()
     });
-    nezname || vloz::doplnky_suboru(video).is_ok_and(|d| !d.nepreniesie.is_empty())
+    nezname
+        || nahradenie::len_na_citanie(video)
+        || vloz::doplnky_suboru(video).is_ok_and(|d| !d.nepreniesie.is_empty())
 }
 
 fn zaznam(l: &Listok, x: &VymenaListka, (velkost, zmenene_ms): (u64, u64)) -> Odlozene {
@@ -1292,6 +1679,7 @@ fn zaznam(l: &Listok, x: &VymenaListka, (velkost, zmenene_ms): (u64, u64)) -> Od
         video: l.video.clone(),
         velkost,
         zmenene_ms,
+        original: x.original.clone(),
         kedy: povod::teraz(),
         cas: super::fronta::teraz(),
         preklady: x
@@ -1307,26 +1695,55 @@ fn zaznam(l: &Listok, x: &VymenaListka, (velkost, zmenene_ms): (u64, u64)) -> Od
                 z: s.stary.z.clone(),
                 popis: s.stary.popis(),
                 novy_text: s.novy.as_ref().map(|n| n.text.clone()).unwrap_or_default(),
+                novy_obsah: match s.miesto {
+                    Miesto::Srt(_) => bajty(&subor_novy(&l.id, &s.jazyk)),
+                    Miesto::Stopa(_) => String::new(),
+                },
+                kopie: (s.kopie.iter())
+                    .map(|k| KopiaSrt {
+                        meno: k.meno.clone(),
+                        subor: k.stary.clone(),
+                        novy_obsah: bajty(&evidencia::priecinok_odlozenych(&l.id).join(&k.novy)),
+                    })
+                    .collect(),
             })
             .collect(),
     }
 }
 
-/// Súbor je vymenený: záznam na vrátenie, štítky do evidencie a upratanie.
-fn dokonci(l: &Listok, x: &VymenaListka) -> Vysledok<Koniec> {
+/// Súbor je vymenený a záznam na vrátenie uložený: štítky do evidencie a upratanie.
+fn dokonci(l: &Listok, x: &VymenaListka, poznamka: &str) -> Vysledok<Koniec> {
     let video = l.video();
-    let o = odtlacok(&video).ok_or_else(|| Chyba::Ine("video po výmene zmizlo".into()))?;
-    evidencia::uloz_odlozene(&zaznam(l, x, o))?;
+    let o = odtlacok_videa(&video, &{
+        if je_titulky(&video) {
+            String::new()
+        } else {
+            vloz::odtlacok_stop_suboru(&video)
+        }
+    });
     for s in &x.stopy {
         let Some(n) = &s.novy else { continue };
         evidencia::zapis(n);
         if !s.zmeneny {
-            evidencia::zapis_overene(&video, o, &s.jazyk, n);
+            evidencia::zapis_overene(&video, &o, &s.jazyk, n);
         }
+        let dir = evidencia::priecinok_odlozenych(&l.id);
         let _ = std::fs::remove_file(subor_novy(&l.id, &s.jazyk));
+        for k in &s.kopie {
+            let _ = std::fs::remove_file(dir.join(&k.novy));
+        }
     }
     if x.druh == VRATENIE {
-        evidencia::zmaz_odlozene(&x.zaznam);
+        // vrátené jazyky zo záznamu preč; ostatné sa dajú vrátiť ďalej
+        if let Some(mut o) = evidencia::nacitaj_odlozene(&x.zaznam) {
+            o.preklady
+                .retain(|p| !x.stopy.iter().any(|s| s.jazyk == p.jazyk));
+            if o.preklady.is_empty() {
+                evidencia::zmaz_odlozene(&x.zaznam);
+            } else {
+                evidencia::uloz_odlozene(&o)?;
+            }
+        }
     }
     let kody = l
         .ciele
@@ -1336,9 +1753,11 @@ fn dokonci(l: &Listok, x: &VymenaListka) -> Vysledok<Koniec> {
         .join(", ");
     Ok(Koniec::Vymenene {
         sprava: if x.druh == VRATENIE {
-            format!("vrátený predošlý preklad {kody}")
+            format!("vrátený predošlý preklad {kody}{poznamka}")
+        } else if x.suhrn.useky == 0 {
+            format!("preklad {kody} vymenený{poznamka}")
         } else {
-            format!("preklad {kody} vymenený: {}", x.suhrn.popis())
+            format!("preklad {kody} vymenený: {}{poznamka}", x.suhrn.popis())
         },
         predosly: l.id.clone(),
     })
@@ -1410,6 +1829,7 @@ fn priprav_vymenu_blokujuco(
     let miesta: Vec<&Miesto> = x.stopy.iter().map(|s| &s.miesto).collect();
     let (original, stare) = nacitaj_titulky(&video, &zdroj, &miesta, zrus)?;
     // preklad, ktorý niekto po Komete upravil, sa nemení
+    x.original = evidencia::odtlacok_ulozenych(&original);
     let mut upravene = vec![];
     let mut s_textom: Vec<(StopaVymeny, Vec<Titulok>)> = vec![];
     for (s, t) in x.stopy.into_iter().zip(stare) {
@@ -1482,10 +1902,21 @@ fn priprav_vymenu_blokujuco(
             )));
         }
         suhrn.pridaj(&r.suhrn);
+        // kópie vedľa videa: len tie, ktoré boli v zozname a majú naozaj aj časy stopy
+        let mena = teraz
+            .iter()
+            .find(|t| t.jazyk == s.jazyk)
+            .map(|t| t.kopie.as_slice())
+            .unwrap_or_default();
+        s.kopie = over_kopie(&video, &s.jazyk, mena, &stary);
         odloz_stary(l, &s, &stary)?;
-        std::fs::write(subor_novy(&l.id, &s.jazyk), na_srt(&r.titulky))?;
+        let novy = na_srt(&r.titulky);
+        evidencia::zapis_trvalo(&subor_novy(&l.id, &s.jazyk), novy.as_bytes())?;
+        for k in &s.kopie {
+            evidencia::zapis_trvalo(&dir.join(&k.novy), novy.as_bytes())?;
+        }
         // odtlačok výsledného textu (na niektorých miestach mohol ostať starý preklad)
-        stitok.text = evidencia::odtlacok_ulozenych(&r.titulky);
+        stitok.nastav_text(&r.titulky);
         stitok.vymena = l.id.clone();
         stitok.original = s.stary.original.clone();
         if r.suhrn.ponechane > 0 {
@@ -1493,7 +1924,6 @@ fn priprav_vymenu_blokujuco(
                 .ostatne
                 .insert("zo_starsieho".into(), json!(r.suhrn.ponechane));
         }
-        s.kopie = kopie_vedla(&video, &s.miesto, &stary);
         s.zmeneny = r.suhrn.zmena();
         s.novy = Some(stitok);
         stopy.push(s);
@@ -1503,12 +1933,15 @@ fn priprav_vymenu_blokujuco(
     Ok(Ok(x))
 }
 
-/// Odloží doterajší preklad do evidencie: .srt vedľa videa ako presnú kópiu, stopu ako .srt.
+/// Odloží doterajší preklad do evidencie: .srt vedľa videa ako presné kópie, stopu ako .srt.
 fn odloz_stary(l: &Listok, s: &StopaVymeny, titulky: &[Titulok]) -> Vysledok<()> {
-    let kam = subor_stary(&l.id, &s.jazyk);
-    match &s.miesto {
-        Miesto::Srt(m) => std::fs::copy(l.video().with_file_name(m), kam).map(|_| ())?,
-        Miesto::Stopa(_) => std::fs::write(kam, na_srt(titulky))?,
+    if matches!(s.miesto, Miesto::Stopa(_)) {
+        evidencia::zapis_trvalo(&subor_stary(&l.id, &s.jazyk), na_srt(titulky).as_bytes())?;
+    }
+    let dir = evidencia::priecinok_odlozenych(&l.id);
+    for k in s.srt() {
+        let obsah = std::fs::read(l.video().with_file_name(&k.meno))?;
+        evidencia::zapis_trvalo(&dir.join(&k.stary), &obsah)?;
     }
     Ok(())
 }
@@ -1573,11 +2006,26 @@ fn priprav_vratenie(l: &Listok, mut x: VymenaListka) -> Vysledok<Result<VymenaLi
             return Ok(Err("odložený preklad je prázdny".into()));
         }
         if let Some(n) = s.novy.as_mut() {
-            n.text = evidencia::odtlacok_ulozenych(&povodny);
+            n.nastav_text(&povodny);
         }
-        s.kopie = kopie_vedla(&video, &s.miesto, &teraz);
+        // .srt vedľa videa, ktoré výmena zmenila a človek odvtedy nie, sa vrátia presne
+        let kopie: Vec<&KopiaSrt> = p
+            .kopie
+            .iter()
+            .filter(|k| bajty(&video.with_file_name(&k.meno)) == k.novy_obsah)
+            .collect();
+        s.kopie = (kopie.iter().enumerate())
+            .map(|(i, k)| Kopia::nova(&s.jazyk, i, &k.meno))
+            .collect();
         odloz_stary(l, s, &teraz)?;
-        std::fs::copy(&zdroj, subor_novy(&l.id, &s.jazyk))?;
+        let (dir, odkial) = (
+            evidencia::priecinok_odlozenych(&l.id),
+            evidencia::priecinok_odlozenych(&o.id),
+        );
+        evidencia::zapis_trvalo(&subor_novy(&l.id, &s.jazyk), &std::fs::read(&zdroj)?)?;
+        for (k, n) in kopie.iter().zip(&s.kopie) {
+            evidencia::zapis_trvalo(&dir.join(&n.novy), &std::fs::read(odkial.join(&k.subor))?)?;
+        }
     }
     Ok(Ok(x))
 }
@@ -1714,5 +2162,39 @@ mod testy {
         assert_eq!(kmen_suboru(Path::new("/x/Film.sk (2).srt")), "Film");
         assert_eq!(kmen_suboru(Path::new("/x/Dr. House.srt")), "Dr. House");
         assert_eq!(kmen_suboru(Path::new("/x/Film.2026.mkv")), "Film.2026");
+    }
+
+    fn skusobny_stitok(text: &str, casy: &str) -> DruhStopy {
+        DruhStopy::Strojovy(Box::new(Stitok {
+            text: text.into(),
+            casy: casy.into(),
+            datum: "2026-12-20T10:00".into(),
+            ..Stitok::bez_stitku("ru", "cs")
+        }))
+    }
+
+    #[test]
+    fn kopia_vedla_videa_len_s_rovnakymi_casmi() {
+        let kandidati = |casy: &str| {
+            vec![
+                Kandidat {
+                    kod: "cs".into(),
+                    miesto: Miesto::Stopa(1),
+                    druh: skusobny_stitok("t", "c"),
+                },
+                Kandidat {
+                    kod: "cs".into(),
+                    miesto: Miesto::Srt("Film.cs.srt".into()),
+                    druh: skusobny_stitok("t", casy),
+                },
+            ]
+        };
+        let r = posud_stopy(Path::new("/x"), kandidati("c"), &ru);
+        assert_eq!(r.preklady[0].miesto, Miesto::Stopa(1));
+        assert_eq!(r.preklady[0].kopie, ["Film.cs.srt"]);
+        assert!(r.ine.is_empty());
+        let r = posud_stopy(Path::new("/x"), kandidati("iné časy"), &ru);
+        assert!(r.preklady[0].kopie.is_empty());
+        assert_eq!(r.ine.len(), 1, "v zozname ako nemenené: {:?}", r.ine);
     }
 }

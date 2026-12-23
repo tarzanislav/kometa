@@ -81,7 +81,7 @@
     const ok = await skus<boolean>('preklad_uloha_zrusit', p.id)
     if (ok)
       toast(
-        pr?.vymena ? 'Výmena je zrušená. Video ostalo, ako bolo.' : 'Preklad je zrušený. Video a titulky ostali v priečinku „2 Prekladá sa“.',
+        pr?.vymena ? 'Výmena je zrušená.' : 'Preklad je zrušený. Video a titulky ostali v priečinku „2 Prekladá sa“.',
         'ok',
       )
   }
@@ -253,7 +253,7 @@
             <span class="potvrdenie" role="alertdialog" aria-label="Zrušiť preklad">
               <span
                 >{pr.vymena
-                  ? 'Zrušiť výmenu prekladu? Video ostane, ako je.'
+                  ? 'Zrušiť výmenu prekladu? Nič ďalšie sa nezmení.'
                   : 'Zrušiť preklad? Video a titulky ostanú v „2 Prekladá sa“, zruší sa len úloha.'}</span
               >
               <button class="tl male-tl nebezpecne" onclick={zrusitPreklad}>Áno, zrušiť preklad</button>

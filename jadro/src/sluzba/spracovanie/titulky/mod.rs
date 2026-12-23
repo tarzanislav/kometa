@@ -8,6 +8,7 @@
 
 pub mod evidencia;
 pub mod iris;
+pub mod nahradenie;
 pub mod porovnanie;
 pub mod povod;
 pub mod vloz;

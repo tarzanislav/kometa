@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 /// Prípony zvukových súborov, ktoré karta načíta.
@@ -1263,7 +1263,7 @@ pub struct UlohaZvuku {
     pub skryta: bool,
 }
 
-type Odtlacok = (u64, Option<SystemTime>);
+use konverzia::Odtlacok;
 
 #[derive(Default)]
 pub struct KonverzieZvuku {

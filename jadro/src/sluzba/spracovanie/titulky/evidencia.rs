@@ -45,6 +45,25 @@ pub fn odtlacok_ulozenych(t: &[Titulok]) -> String {
     odtlacok_textu(&crate::media::srt::z_vtt(&crate::media::srt::na_srt(t)))
 }
 
+/// Odtlačok textu aj časov titulkov, ako budú uložené v .srt.
+pub fn odtlacok_casov(t: &[Titulok]) -> String {
+    let mut h = Sha256::new();
+    for x in crate::media::srt::z_vtt(&crate::media::srt::na_srt(t)) {
+        h.update(format!("{} {}", x.od, x.do_));
+        for slovo in x.text.split_whitespace() {
+            h.update(b" ");
+            h.update(slovo.as_bytes());
+        }
+        h.update(b"\n");
+    }
+    hex(&h.finalize()[..16])
+}
+
+/// Odtlačok presného obsahu súboru.
+pub fn odtlacok_bajtov(d: &[u8]) -> String {
+    hex(&Sha256::digest(d)[..16])
+}
+
 /// Zapíše JSON cez dočasný súbor (nikdy nevznikne polovičný).
 pub fn zapis_json<T: Serialize>(cesta: &Path, x: &T) -> io::Result<()> {
     if let Some(d) = cesta.parent() {
@@ -56,6 +75,46 @@ pub fn zapis_json<T: Serialize>(cesta: &Path, x: &T) -> io::Result<()> {
         serde_json::to_vec_pretty(x).map_err(io::Error::other)?,
     )?;
     std::fs::rename(&tmp, cesta)
+}
+
+/// Zapíše záznam priečinka na disk, aby premenovanie súboru v ňom prežilo výpadok prúdu (Windows
+/// to pri NTFS robí sám).
+pub fn sync_priecinok(subor: &Path) {
+    #[cfg(unix)]
+    if let Some(d) = subor.parent() {
+        let d = if d.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            d
+        };
+        let _ = std::fs::File::open(d).and_then(|f| f.sync_all());
+    }
+    #[cfg(not(unix))]
+    let _ = subor;
+}
+
+/// Zapíše súbor tak, aby po návrate prežil výpadok prúdu (nikdy nevznikne polovičný).
+pub fn zapis_trvalo(cesta: &Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    if let Some(d) = cesta.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = cesta.with_extension("tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, cesta)?;
+    sync_priecinok(cesta);
+    Ok(())
+}
+
+/// Ako [`zapis_json`], ale prežije aj výpadok prúdu – pred každým nahradením súboru človeka.
+pub fn zapis_json_trvalo<T: Serialize>(cesta: &Path, x: &T) -> io::Result<()> {
+    zapis_trvalo(
+        cesta,
+        &serde_json::to_vec_pretty(x).map_err(io::Error::other)?,
+    )
 }
 
 fn citaj_json<T: for<'a> Deserialize<'a>>(cesta: &Path) -> Option<T> {
@@ -100,10 +159,11 @@ pub fn najdi(t: &[Titulok]) -> Option<Stitok> {
     citaj_json(&cesta_stitku(&odtlacok_textu(t)))
 }
 
-/// Štítok .srt súboru podľa textu.
+/// Štítok .srt súboru – len keď sedí text aj časy (prečasovaný súbor je práca človeka).
 pub fn najdi_srt(p: &Path) -> Option<Stitok> {
     let t = std::fs::read_to_string(p).ok()?;
-    najdi(&crate::media::srt::z_vtt(t.trim_start_matches('\u{feff}')))
+    let t = crate::media::srt::z_vtt(t.trim_start_matches('\u{feff}'));
+    najdi(&t).filter(|s| s.casy.is_empty() || s.casy == odtlacok_casov(&t))
 }
 
 /// Odloží titulky originálu, ktoré nebudú vo videu ani vedľa neho; vráti ich odtlačok.
@@ -133,8 +193,9 @@ pub fn original(odtlacok: &str) -> Option<Vec<Titulok>> {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Overene {
-    velkost: u64,
-    zmenene_ms: u64,
+    /// odtlačok videa (veľkosť, čas a zoznam stôp)
+    #[serde(default)]
+    video: String,
     /// jazyk → štítok, ktorým by bol preklad označený
     stitky: BTreeMap<String, Stitok>,
 }
@@ -146,21 +207,22 @@ fn cesta_overeneho(video: &Path) -> PathBuf {
         .join(format!("{}.json", hex(&h[..16])))
 }
 
-/// Zapamätá, že preklad videa je rovnaký, aký by urobil prekladač zo štítku.
-pub fn zapis_overene(video: &Path, (velkost, zmenene_ms): (u64, u64), jazyk: &str, s: &Stitok) {
+/// Zapamätá, že preklad videa je rovnaký, aký by urobil prekladač zo štítku. `odtlacok` videa
+/// obsahuje aj zoznam stôp – výmena titulkov čas súboru nemení.
+pub fn zapis_overene(video: &Path, odtlacok: &str, jazyk: &str, s: &Stitok) {
     let c = cesta_overeneho(video);
     let mut o: Overene = citaj_json(&c)
-        .filter(|o: &Overene| (o.velkost, o.zmenene_ms) == (velkost, zmenene_ms))
+        .filter(|o: &Overene| o.video == odtlacok)
         .unwrap_or_default();
-    (o.velkost, o.zmenene_ms) = (velkost, zmenene_ms);
+    o.video = odtlacok.to_string();
     o.stitky.insert(jazyk.to_string(), s.clone());
     let _ = zapis_json(&c, &o);
 }
 
 /// Štítky overených prekladov videa (len kým sa súbor nezmenil).
-pub fn overene(video: &Path, odtlacok: (u64, u64)) -> BTreeMap<String, Stitok> {
+pub fn overene(video: &Path, odtlacok: &str) -> BTreeMap<String, Stitok> {
     citaj_json(&cesta_overeneho(video))
-        .filter(|o: &Overene| (o.velkost, o.zmenene_ms) == odtlacok)
+        .filter(|o: &Overene| !odtlacok.is_empty() && o.video == odtlacok)
         .map(|o| o.stitky)
         .unwrap_or_default()
 }
@@ -177,6 +239,17 @@ pub enum Miesto {
     Stopa(usize),
     /// meno .srt vedľa videa
     Srt(String),
+}
+
+/// Odložené .srt vedľa videa, ktoré sa vymenilo spolu so stopou.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KopiaSrt {
+    /// meno súboru vedľa videa
+    pub meno: String,
+    /// presná kópia pôvodného obsahu v priečinku záznamu
+    pub subor: String,
+    /// odtlačok obsahu, ktorý je vedľa videa po výmene
+    pub novy_obsah: String,
 }
 
 /// Jeden odložený preklad.
@@ -201,6 +274,11 @@ pub struct OdlozenyPreklad {
     /// odtlačok textu, ktorý je vo videu po výmene (vráti sa len, keď tam stále je)
     #[serde(default)]
     pub novy_text: String,
+    /// odtlačok presného obsahu nového .srt (keď je preklad vedľa videa)
+    #[serde(default)]
+    pub novy_obsah: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kopie: Vec<KopiaSrt>,
 }
 
 /// Záznam jednej výmeny.
@@ -213,6 +291,9 @@ pub struct Odlozene {
     pub velkost: u64,
     #[serde(default)]
     pub zmenene_ms: u64,
+    /// odtlačok titulkov originálu – rovnaké meno aj preklad môže mať iné video
+    #[serde(default)]
+    pub original: String,
     pub kedy: String,
     /// sekundy od 1970 (poradie)
     #[serde(default)]
@@ -238,7 +319,7 @@ pub fn uloz_odlozene(o: &Odlozene) -> io::Result<()> {
     if !platne_id(&o.id) {
         return Err(io::Error::other("neplatné id záznamu výmeny"));
     }
-    zapis_json(&priecinok_odlozenych(&o.id).join("zaznam.json"), o)
+    zapis_json_trvalo(&priecinok_odlozenych(&o.id).join("zaznam.json"), o)
 }
 
 pub fn zmaz_odlozene(id: &str) {
@@ -247,14 +328,13 @@ pub fn zmaz_odlozene(id: &str) {
     }
 }
 
-/// Dokončené záznamy, najnovšie prvé.
+/// Všetky záznamy, najnovšie prvé (či k videu patrí, povie až jeho štítok).
 pub fn odlozene() -> Vec<Odlozene> {
     let mut out: Vec<Odlozene> = std::fs::read_dir(priecinok_predoslych())
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| citaj_json(&e.path().join("zaznam.json")))
-        .filter(|o: &Odlozene| o.velkost > 0)
+        .filter_map(|e| citaj_json::<Odlozene>(&e.path().join("zaznam.json")))
         .collect();
     out.sort_by(|a, b| b.cas.total_cmp(&a.cas));
     out
@@ -264,23 +344,6 @@ pub fn nacitaj_odlozene(id: &str) -> Option<Odlozene> {
     platne_id(id)
         .then(|| citaj_json(&priecinok_odlozenych(id).join("zaznam.json")))
         .flatten()
-}
-
-/// Posledný odložený preklad videa: rovnaká cesta, inak (súbor sa presunul) rovnaké meno, veľkosť
-/// a čas zmeny.
-pub fn pre_video<'a>(
-    zoznam: &'a [Odlozene],
-    video: &Path,
-    odtlacok: (u64, u64),
-) -> Option<&'a Odlozene> {
-    let sediace = || {
-        zoznam
-            .iter()
-            .filter(move |o| (o.velkost, o.zmenene_ms) == odtlacok)
-    };
-    sediace()
-        .find(|o| Path::new(&o.video) == video)
-        .or_else(|| sediace().find(|o| Path::new(&o.video).file_name() == video.file_name()))
 }
 
 #[cfg(test)]
@@ -316,21 +379,23 @@ mod testy {
     }
 
     #[test]
-    fn odlozeny_preklad_podla_cesty_aj_po_presune() {
-        let o = |id: &str, video: &str, velkost| Odlozene {
-            id: id.into(),
-            video: video.into(),
-            velkost,
-            zmenene_ms: 7,
-            ..Default::default()
-        };
-        let z = vec![o("a", "/x/Film.mkv", 10), o("b", "/y/Film.mkv", 10)];
-        let id = |p: &str, v| pre_video(&z, Path::new(p), (v, 7)).map(|o| o.id.as_str());
-        assert_eq!(id("/y/Film.mkv", 10), Some("b"));
-        assert_eq!(id("/inde/Film.mkv", 10), Some("a"), "presunutý súbor");
-        assert_eq!(id("/x/Film.mkv", 11), None, "súbor sa zmenil");
-        assert_eq!(id("/x/Iny.mkv", 10), None);
+    fn odtlacok_casov_spozna_precasovane_titulky() {
+        let a = t(&[(0, "Dobrý deň,\nako sa máš?"), (1000, "Dobre.")]);
+        let mut b = a.clone();
+        b[0].text = "Dobrý deň, ako sa máš?".into();
+        assert_eq!(odtlacok_casov(&a), odtlacok_casov(&b), "zalomenie nevadí");
+        b[1].od += 40;
+        assert_ne!(odtlacok_casov(&a), odtlacok_casov(&b));
+        assert_eq!(odtlacok_ulozenych(&a), odtlacok_ulozenych(&b));
+    }
+
+    #[test]
+    fn id_zaznamu_nie_je_cesta() {
         assert!(nacitaj_odlozene("../x").is_none());
-        assert!(uloz_odlozene(&o("../x", "", 1)).is_err());
+        assert!(uloz_odlozene(&Odlozene {
+            id: "../x".into(),
+            ..Default::default()
+        })
+        .is_err());
     }
 }

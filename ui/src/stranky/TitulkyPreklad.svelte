@@ -137,7 +137,7 @@
     potvrdit = ''
     if (await skus<boolean>('preklad_uloha_zrusit', u.id))
       toast(
-        u.druh ? 'Zrušené. Video ostalo, ako bolo.' : 'Preklad je zrušený. Súbory ostali v priečinku „2 Prekladá sa“.',
+        u.druh ? 'Úloha je zrušená.' : 'Preklad je zrušený. Súbory ostali v priečinku „2 Prekladá sa“.',
         'ok',
       )
   }
@@ -213,7 +213,7 @@
                 <button class="tl ikona" title="Ukázať v priečinku" aria-label="Ukázať {u.nazov} v priečinku"
                   onclick={() => skus('otvorit_subor', u.vysledok)}><Ikona meno="priecinok" velkost={16} /></button>
               {/if}
-              {#if u.stav === 'hotovo' && u.predosly}
+              {#if ['hotovo', 'zrusene'].includes(u.stav) && u.predosly}
                 <button class="tl male-tl" onclick={() => vratit(u)}>Vrátiť predošlý preklad</button>
               {/if}
               {#if u.stav === 'chyba'}
@@ -222,7 +222,7 @@
               {#if ['caka', 'bezi', 'chyba'].includes(u.stav)}
                 {#if potvrdit === u.id}
                   <span class="potvrdenie" role="alertdialog" aria-label="Zrušiť preklad {u.nazov}">
-                    <span class="male">{u.druh ? 'Video ostane, ako je.' : 'Súbory ostanú v „2 Prekladá sa“.'}</span>
+                    <span class="male">{u.druh ? 'Nič ďalšie sa nezmení.' : 'Súbory ostanú v „2 Prekladá sa“.'}</span>
                     <button class="tl male-tl nebezpecne" onclick={() => zrusit(u)}>Áno, zrušiť preklad</button>
                     <button class="tl male-tl tiche" onclick={() => (potvrdit = '')}>Nie</button>
                   </span>

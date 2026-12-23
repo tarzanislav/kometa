@@ -182,6 +182,9 @@ fn citaj_do(
     druhy: &[Druh],
     o: &mut DoplnkySuboru,
 ) -> Vysledok<()> {
+    if b.iter().position(|b| &b.typ == b"ftyp").unwrap_or(0) != 0 {
+        o.nejde("nezvyčajné poradie častí súboru (ftyp nie je prvý)");
+    }
     if b.iter()
         .any(|b| matches!(&b.typ, b"moof" | b"sidx" | b"mfra" | b"styp" | b"ssix"))
         || najdi(m, 0, m.len(), b"mvex").is_some()
@@ -262,6 +265,7 @@ fn citaj_do(
             druh: *druh,
             jazyk: elng.or_else(|| jazyk(t)),
             predvolena: najdi(t, 0, t.len(), b"tkhd").is_some_and(|h| be32(h) & 1 == 1),
+            vynutena: vynutena(t),
             povodna,
         });
     }
@@ -355,6 +359,75 @@ fn citaj_do(
     Ok(())
 }
 
+/// Kde sú v `stsd` príznaky zobrazenia titulkov tx3g.
+const TX3G_PRIZNAKY: usize = 24;
+/// Titulky tx3g: niektoré (0x4…) alebo všetky (0x8…) vzorky sú vynútené.
+const TX3G_VYNUTENE: u32 = 0xC000_0000;
+
+/// Príznaky zobrazenia stopy tx3g (0, keď ich stopa nemá).
+fn priznaky_tx3g(trak: &[u8]) -> u32 {
+    vnorene(trak, &[b"mdia", b"minf", b"stbl", b"stsd"])
+        .filter(|s| s.get(12..16) == Some(b"tx3g"))
+        .and_then(|s| s.get(TX3G_PRIZNAKY..TX3G_PRIZNAKY + 4))
+        .map_or(0, be32)
+}
+
+/// Roly stopy (boxy `kind` v `udta`), celé.
+fn roly(trak: &[u8]) -> Vec<&[u8]> {
+    let udta = najdi(trak, 0, trak.len(), b"udta").unwrap_or(&[]);
+    deti(udta, 0, udta.len())
+        .iter()
+        .filter(|b| &b.typ == b"kind")
+        .map(|b| &udta[b.obsah as usize - 8..b.koniec as usize])
+        .collect()
+}
+
+/// Vynútené titulky (forced): podľa roly alebo príznakov tx3g.
+fn vynutena(trak: &[u8]) -> bool {
+    priznaky_tx3g(trak) & TX3G_VYNUTENE != 0
+        || roly(trak)
+            .iter()
+            .any(|k| k.windows(6).any(|w| w == b"forced"))
+}
+
+/// Nová stopa (`trak` s hlavičkou) s príznakmi, ktoré mala nahradená: zapnutie, roly, vynútené.
+fn zdedit(nova: &[u8], stara: &[u8]) -> Vysledok<Vec<u8>> {
+    let zapnutie = najdi(stara, 0, stara.len(), b"tkhd")
+        .and_then(|h| h.get(3))
+        .copied();
+    let vynutene = priznaky_tx3g(stara) & TX3G_VYNUTENE;
+    let roly = roly(stara).concat();
+    let mut ma_udta = false;
+    let t = prepis(&nova[8..], &mut |typ, telo| {
+        Ok(match (typ, zapnutie) {
+            (b"tkhd", Some(z)) => {
+                let mut h = telo.to_vec();
+                h[3] = z;
+                Some(bx(b"tkhd", &h))
+            }
+            (b"udta", _) => {
+                ma_udta = true;
+                Some(bx(b"udta", &[telo, &roly[..]].concat()))
+            }
+            _ => None,
+        })
+    })?;
+    let mut t = prepis_na(&t, &[b"mdia", b"minf", b"stbl"], &mut |typ, telo| {
+        Ok(
+            (typ == b"stsd" && telo.len() >= TX3G_PRIZNAKY + 4).then(|| {
+                let mut s = telo.to_vec();
+                let p = be32(&s[TX3G_PRIZNAKY..]) | vynutene;
+                s[TX3G_PRIZNAKY..TX3G_PRIZNAKY + 4].copy_from_slice(&p.to_be_bytes());
+                bx(b"stsd", &s)
+            }),
+        )
+    })?;
+    if !ma_udta && !roly.is_empty() {
+        t.extend(bx(b"udta", &roly));
+    }
+    Ok(bx(b"trak", &t))
+}
+
 fn jazyk(trak: &[u8]) -> Option<String> {
     let m = vnorene(trak, &[b"mdia", b"mdhd"])?;
     let z = m.get(if m.first() == Some(&1) { 32 } else { 20 }..)?;
@@ -405,6 +478,8 @@ struct Nova<'a> {
     vzorky: Vec<(VzorkaMeta, Vec<u8>)>,
     /// začiatok textov v novom `mdat`
     posun: u64,
+    /// nahradená stopa, ktorej príznaky zdedí
+    stara: Option<&'a [u8]>,
 }
 
 impl Nova<'_> {
@@ -436,7 +511,11 @@ impl Nova<'_> {
         let meta: Vec<VzorkaMeta> = self.vzorky.iter().map(|v| v.0).collect();
         let t = tabulky(&meta, 0, 1000, &[(meta.len(), zaklad + self.posun)]);
         let o = opis(&s, self.id, ramec, None)?;
-        Ok(trak(self.id, &o, &t, co64, mierka_filmu))
+        let t = trak(self.id, &o, &t, co64, mierka_filmu);
+        match self.stara {
+            Some(stara) => zdedit(&t, stara),
+            None => Ok(t),
+        }
     }
 }
 
@@ -459,6 +538,32 @@ fn ofsety(trak: &[u8]) -> Vysledok<Vec<u64>> {
         .collect())
 }
 
+/// Odkazy na iné stopy (celý box `tref`) bez vynechaných stôp.
+fn tref_bez(telo: &[u8], vynechane: &[u32]) -> Vysledok<Vec<u8>> {
+    let telo = prepis(telo, &mut |typ, ids| {
+        let nech: Vec<u8> = ids
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|i| !vynechane.contains(&be32(&i[..])))
+            .flatten()
+            .copied()
+            .collect();
+        Ok(if nech.len() == ids.len() {
+            None
+        } else if nech.is_empty() {
+            Some(vec![])
+        } else {
+            Some(bx(typ, &nech))
+        })
+    })?;
+    Ok(if telo.is_empty() {
+        vec![]
+    } else {
+        bx(b"tref", &telo)
+    })
+}
+
 /// Pôvodná stopa s novými miestami vzoriek, zapnutím (titulky) a bez odkazov na vynechané stopy.
 fn uprav_trak(
     t: &[u8],
@@ -478,30 +583,7 @@ fn uprav_trak(
                 h[3] = h[3] & !1 | z as u8;
                 bx(b"tkhd", &h)
             }),
-            b"tref" => {
-                let telo = prepis(telo, &mut |typ, ids| {
-                    let nech: Vec<u8> = ids
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .filter(|i| !vynechane.contains(&be32(&i[..])))
-                        .flatten()
-                        .copied()
-                        .collect();
-                    Ok(if nech.len() == ids.len() {
-                        None
-                    } else if nech.is_empty() {
-                        Some(vec![])
-                    } else {
-                        Some(bx(typ, &nech))
-                    })
-                })?;
-                Some(if telo.is_empty() {
-                    vec![]
-                } else {
-                    bx(b"tref", &telo)
-                })
-            }
+            b"tref" => Some(tref_bez(telo, vynechane)?),
             _ => None,
         })
     })?;
@@ -531,6 +613,30 @@ fn mvhd(m: &[u8]) -> Vysledok<(u32, usize, usize)> {
         Some(1) if h.len() == 112 => Ok((be32(&h[20..]).max(1), 24, 8)),
         _ => Err(chyba("nezvyčajná hlavička MP4 (mvhd)")),
     }
+}
+
+/// Hlavička filmu (celý box): trvá aspoň `film` a ďalšia voľná stopa je za `posledna`.
+/// Nepoznané trvanie (samé jednotky) ostane.
+fn novy_mvhd(m: &[u8], film: u64, posledna: u32) -> Vysledok<Vec<u8>> {
+    let (_, t, sirka) = mvhd(m)?;
+    let mut h = najdi(m, 0, m.len(), b"mvhd").unwrap_or(&[]).to_vec();
+    if sirka == 4 {
+        let nove = be32(&h[t..]).max(film.min(u32::MAX as u64 - 1) as u32);
+        h[t..t + 4].copy_from_slice(&nove.to_be_bytes());
+    } else {
+        let nove = be64(&h[t..]).max(film);
+        h[t..t + 8].copy_from_slice(&nove.to_be_bytes());
+    }
+    let n = h.len() - 4;
+    let id = be32(&h[n..]).max(posledna + 1);
+    h[n..].copy_from_slice(&id.to_be_bytes());
+    Ok(bx(b"mvhd", &h))
+}
+
+/// Kde titulky končia, v jednotkách filmu.
+fn trvanie_titulkov(vzorky: &[(VzorkaMeta, Vec<u8>)], mierka_filmu: u32) -> u64 {
+    let ms = vzorky.last().map_or(0, |v| v.0.dts + v.0.trvanie) / 1_000_000;
+    ms as u64 * mierka_filmu as u64 / 1000
 }
 
 pub(super) fn zapis(
@@ -574,7 +680,8 @@ pub(super) fn zapis(
         titulok += titulky as usize;
         match x {
             Ok(&(i, _)) => {
-                plan[i].0 = Some(titulky.then_some(predvolena));
+                let nastavit = titulky && zmeny.nastavuje(vynutena(st[i].0));
+                plan[i].0 = Some(nastavit.then_some(predvolena));
                 posledny = i;
             }
             Err(n) => {
@@ -596,6 +703,10 @@ pub(super) fn zapis(
                     predvolena,
                     vzorky,
                     posun: data_dlzka,
+                    stara: zmeny
+                        .dedi(n)
+                        .and_then(|i| vlastne.get(i))
+                        .map(|v| st[v.0].0),
                 });
                 data_dlzka += dlzka;
             }
@@ -643,29 +754,15 @@ pub(super) fn zapis(
                 .map(|(a, _, n)| o - a + n)
                 .ok_or_else(|| chyba("vzorky mimo súboru"))
         };
-        let mut film = 0u64;
-        for n in &nove {
-            let ms = n.vzorky.last().map_or(0, |v| v.0.dts + v.0.trvanie) / 1_000_000;
-            film = film.max(ms as u64 * mierka_filmu as u64 / 1000);
-        }
+        let film = nove
+            .iter()
+            .map(|n| trvanie_titulkov(&n.vzorky, mierka_filmu))
+            .max()
+            .unwrap_or(0);
         let mut k = 0;
         let telo = prepis(&m, &mut |typ, telo| {
             if typ == b"mvhd" {
-                let mut h = telo.to_vec();
-                let (_, t, sirka) = mvhd(&m)?;
-                // film trvá aspoň po koniec titulkov (nepoznané trvanie ostane)
-                if sirka == 4 {
-                    let stare = be32(&h[t..]);
-                    let nove = stare.max(film.min(u32::MAX as u64 - 1) as u32);
-                    h[t..t + 4].copy_from_slice(&nove.to_be_bytes());
-                } else {
-                    let nove = be64(&h[t..]).max(film);
-                    h[t..t + 8].copy_from_slice(&nove.to_be_bytes());
-                }
-                let n = h.len() - 4;
-                let id = be32(&h[n..]).max(dalsie + 1);
-                h[n..].copy_from_slice(&id.to_be_bytes());
-                return Ok(Some(bx(b"mvhd", &h)));
+                return novy_mvhd(&m, film, dalsie).map(Some);
             }
             if typ != b"trak" {
                 return Ok(None);
@@ -725,17 +822,27 @@ pub(super) fn zapis(
     Ok(())
 }
 
-/// Stopa bez toho, čo sa prebalením smie zmeniť (miesta vzoriek, zapnutie titulkov, odkazy na
-/// iné stopy).
-fn bez_miest(t: &[u8], titulky: bool) -> Vysledok<Vec<u8>> {
+/// Tabuľka miest vzoriek presne v tvare, v akom sa zapisuje (bez príznakov a zvyškov).
+fn tabulka_miest_sedi(t: &[u8]) -> Vysledok<bool> {
+    let n = ofsety(t)?.len();
+    let stbl = vnorene(t, &[b"mdia", b"minf", b"stbl"]).unwrap_or(&[]);
+    Ok([(b"stco", 4), (b"co64", 8)].iter().any(|(typ, sirka)| {
+        najdi(stbl, 0, stbl.len(), typ)
+            .is_some_and(|x| x[..4] == [0; 4] && x.len() == 8 + n * sirka)
+    }))
+}
+
+/// Stopa bez toho, čo sa prebalením smie zmeniť: miesta vzoriek, zapnutie titulkov (keď sa
+/// nastavuje) a odkazy na vynechané stopy.
+fn bez_miest(t: &[u8], nastavuje: bool, vynechane: &[u32]) -> Vysledok<Vec<u8>> {
     let t = prepis(t, &mut |typ, telo| {
         Ok(match typ {
-            b"tkhd" if titulky && telo.len() > 3 => {
+            b"tkhd" if nastavuje && telo.len() > 3 => {
                 let mut h = telo.to_vec();
                 h[3] &= !1;
                 Some(bx(b"tkhd", &h))
             }
-            b"tref" => Some(vec![]),
+            b"tref" => Some(tref_bez(telo, vynechane)?),
             _ => None,
         })
     })?;
@@ -771,7 +878,7 @@ pub(super) fn porovnaj(
             Ok(matches!(typ, b"trak" | b"mvhd").then(Vec::new))
         })
     };
-    if bez_stop(&ma)? != bez_stop(&mb)? || mvhd(&ma)?.0 != mvhd(&mb)?.0 {
+    if bez_stop(&ma)? != bez_stop(&mb)? {
         return Err(nesedi("kapitoly, obrázok alebo údaje o videu"));
     }
     let (ta, tb) = (traky(&ma), traky(&mb));
@@ -783,6 +890,12 @@ pub(super) fn porovnaj(
         .zip(info.iter().map(InfoStopy::druh))
         .collect();
     let cakane = vysledne_stopy(&vlastne, |s| s.1, zmeny);
+    let vynechane: Vec<u32> = zmeny
+        .vymeny
+        .iter()
+        .filter_map(|(i, _)| ta.iter().filter(|t| !t.2).nth(*i))
+        .map(|t| t.1)
+        .collect();
     let maju: Vec<&[u8]> = tb.iter().filter(|t| !t.2).map(|t| t.0).collect();
     let kap = |t: &[(&[u8], u32, bool)]| t.iter().filter(|t| t.2).count();
     if cakane.len() != maju.len() || kap(&ta) != kap(&tb) {
@@ -795,15 +908,45 @@ pub(super) fn porovnaj(
         .map(|(a, b)| (a.0, b.0, false))
         .collect();
     let mut nove = vec![];
+    let mut dalsie = ta.iter().map(|t| t.1).max().unwrap_or(0);
+    let mut titulok = 0;
     for (c, m) in cakane.into_iter().zip(maju) {
+        let predvolena = zmeny.predvolene == Some(titulok);
+        titulok += usize::from(c.map_or(true, |s| s.1 == Druh::Titulky));
         match c {
-            Ok((t, druh)) => dvojice.push((t, m, *druh == Druh::Titulky)),
-            Err(n) => nove.push((n, m)),
+            Ok((t, druh)) => {
+                let nastavuje = *druh == Druh::Titulky && zmeny.nastavuje(vynutena(t));
+                dvojice.push((t, m, nastavuje));
+            }
+            Err(n) => {
+                dalsie += 1;
+                let stara = zmeny.dedi(n).and_then(|i| vlastne.get(i)).map(|v| v.0);
+                let nova = Nova {
+                    n,
+                    id: dalsie,
+                    predvolena,
+                    vzorky: vzorky_titulkov(n),
+                    posun: 0,
+                    stara,
+                };
+                nove.push((nova, m));
+            }
         }
     }
+    let mierka_filmu = mvhd(&ma)?.0;
+    let film = nove
+        .iter()
+        .map(|(n, _)| trvanie_titulkov(&n.vzorky, mierka_filmu))
+        .max()
+        .unwrap_or(0);
+    if najdi(&mb, 0, mb.len(), b"mvhd") != Some(&novy_mvhd(&ma, film, dalsie)?[8..]) {
+        return Err(nesedi("hlavička filmu"));
+    }
     let mut useky: Vec<(u64, u64, u64)> = vec![];
-    for (a, b, titulky) in dvojice {
-        if bez_miest(a, titulky)? != bez_miest(b, titulky)? {
+    for (a, b, nastavuje) in dvojice {
+        if bez_miest(a, nastavuje, &vynechane)? != bez_miest(b, nastavuje, &[])?
+            || !tabulka_miest_sedi(b)?
+        {
             return Err(nesedi("stopa"));
         }
         let (va, vb) = (vzorky(a)?, vzorky(b)?);
@@ -844,9 +987,19 @@ pub(super) fn porovnaj(
             n -= k as u64;
         }
     }
+    let ramec = info
+        .iter()
+        .find(|s| s.druh() == Druh::Video)
+        .map_or((0, 0), |s| (s.sirka, s.vyska));
     for (n, t) in nove {
-        let cakam = vzorky_titulkov(n);
+        let cakam = &n.vzorky;
         let mame = vzorky(t)?;
+        // hlavičky, názov, značka a trvania novej stopy – celá musí byť, aká sa mala zapísať
+        let zaklad = mame.first().map_or(0, |v| v.0);
+        let co64 = vnorene(t, &[b"mdia", b"minf", b"stbl", b"co64"]).is_some();
+        if n.trak(ramec, zaklad, co64, mierka_filmu)?[8..] != *t {
+            return Err(nesedi("nová stopa"));
+        }
         if cakam.len() != mame.len() || mierka_stopy(t) != 1000 {
             return Err(nesedi("nové titulky"));
         }

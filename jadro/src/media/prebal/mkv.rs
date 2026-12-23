@@ -244,7 +244,23 @@ struct Stopa<'a> {
     druh: Druh,
     zapis: &'a [u8],
     predvolena: bool,
+    vynutena: bool,
 }
+
+const FLAG_DEFAULT: u32 = 0x88;
+const FLAG_ORIGINAL: u32 = 0x55AE;
+/// Príznaky stopy, ktoré pri výmene nová stopa zdedí (zapnutá, predvolená, vynútená, pre
+/// nepočujúcich, pre nevidiacich, s opisom, originál, komentár).
+const PRIZNAKY: [u32; 8] = [
+    0xB9,
+    FLAG_DEFAULT,
+    0x55AA,
+    0x55AB,
+    0x55AC,
+    0x55AD,
+    FLAG_ORIGINAL,
+    0x55AF,
+];
 
 fn stopy(tracks: &[u8]) -> Vysledok<Vec<Stopa<'_>>> {
     let mut out: Vec<Stopa> = vec![];
@@ -269,7 +285,8 @@ fn stopy(tracks: &[u8]) -> Vysledok<Vec<Stopa<'_>>> {
                 _ => Druh::Titulky,
             },
             zapis: t.telo,
-            predvolena: najdi(&p, 0x88).is_none_or(|x| x.cislo() != 0),
+            predvolena: najdi(&p, FLAG_DEFAULT).is_none_or(|x| x.cislo() != 0),
+            vynutena: najdi(&p, 0x55AA).is_some_and(|x| x.cislo() != 0),
         });
     }
     Ok(out)
@@ -339,6 +356,7 @@ fn citaj_do(s: &mut Subor, o: &mut DoplnkySuboru) -> Vysledok<()> {
                 .map(|x| x.text())
                 .filter(|j| !j.is_empty() && j != "und"),
             predvolena: t.predvolena,
+            vynutena: t.vynutena,
             povodna: najdi(&p, 0x55AE).map(|x| x.cislo() != 0),
         });
     }
@@ -687,6 +705,33 @@ fn s_predvolenou(zapis: &[u8], predvolena: bool) -> Vysledok<Vec<u8>> {
     Ok(prvok(TRACK_ENTRY, &t))
 }
 
+/// Celý zápis novej stopy; `stara` = zápis nahradenej, ktorej príznaky zdedí.
+fn zapis_novej(
+    n: &NovaStopa,
+    (cislo, uid_stopy): (u64, u64),
+    predvolena: bool,
+    stara: Option<&[u8]>,
+) -> Vysledok<Vec<u8>> {
+    let t = nova_stopa(n, cislo, uid_stopy, predvolena)?;
+    let Some(stara) = stara else { return Ok(t) };
+    let dedi = |id: u32| PRIZNAKY.contains(&id) && !(id == FLAG_ORIGINAL && n.povodna.is_some());
+    let vnutro = deti(&t)?[0].telo;
+    let mut out = vec![];
+    for x in deti(vnutro)?.iter().filter(|x| !dedi(x.id)) {
+        out.extend(x.cele);
+    }
+    for x in deti(stara)?.iter().filter(|x| dedi(x.id)) {
+        out.extend(x.cele);
+    }
+    Ok(prvok(TRACK_ENTRY, &out))
+}
+
+/// Najväčšia odchýlka času titulku v súbore (jednotka času súboru, aspoň 1 ms).
+pub(super) fn presnost(cesta: &Path) -> Vysledok<i64> {
+    let info = Subor::otvor(cesta)?.jediny(INFO, "Info")?;
+    Ok(mierka(&info)?.max(1_000_000) as i64)
+}
+
 fn vynechane(st: &[Stopa], zmeny: &Zmeny) -> (Vec<u64>, Vec<u64>) {
     let v = || zmeny.vymeny.iter().filter_map(|(i, _)| st.get(*i));
     (
@@ -723,12 +768,15 @@ pub(super) fn zapis(
         let predvolena = titulky && zmeny.predvolene == Some(titulok);
         titulok += titulky as usize;
         match x {
-            Ok(s) if titulky => nove_tracks.extend(s_predvolenou(s.zapis, predvolena)?),
+            Ok(s) if titulky && zmeny.nastavuje(s.vynutena) => {
+                nove_tracks.extend(s_predvolenou(s.zapis, predvolena)?)
+            }
             Ok(s) => nove_tracks.extend(prvok(TRACK_ENTRY, s.zapis)),
             Err(n) => {
                 dalsie += 1;
                 let uid_stopy = uid(dalsie + 7);
-                nove_tracks.extend(nova_stopa(n, dalsie, uid_stopy, predvolena)?);
+                let stara = zmeny.dedi(n).and_then(|i| st.get(i)).map(|s| s.zapis);
+                nove_tracks.extend(zapis_novej(n, (dalsie, uid_stopy), predvolena, stara)?);
                 if let Some(z) = crate::media::znacka_na_zapis(n.znacka.as_deref()) {
                     tags.extend(znacka_stopy(uid_stopy, z));
                 }
@@ -903,16 +951,33 @@ pub(super) fn porovnaj(
             .collect())
     };
     let mut nove = vec![];
+    let mut nove_znacky: Vec<Vec<u8>> = vec![];
+    let mut dalsie = sa.iter().map(|s| s.cislo).max().unwrap_or(0);
+    let mut titulok = 0;
     for (c, n) in cakane.iter().zip(&sb) {
+        let predvolena = zmeny.predvolene == Some(titulok);
+        titulok += usize::from(c.map_or(true, |s| s.druh == Druh::Titulky));
         match c {
-            Ok(s) if s.druh == Druh::Titulky => {
+            Ok(s) if s.druh == Druh::Titulky && zmeny.nastavuje(s.vynutena) => {
                 if bez_predvolenej(s.zapis)? != bez_predvolenej(n.zapis)? {
                     return Err(nesedi("stopa titulkov"));
                 }
             }
             Ok(s) if s.zapis != n.zapis => return Err(nesedi("stopa")),
             Ok(_) => {}
-            Err(x) => nove.push((n.cislo, *x)),
+            Err(x) => {
+                dalsie += 1;
+                let stara = zmeny.dedi(x).and_then(|i| sa.get(i)).map(|s| s.zapis);
+                let cakany = zapis_novej(x, (dalsie, n.uid), predvolena, stara)?;
+                let cudzi_uid = n.uid == 0 || sb.iter().filter(|s| s.uid == n.uid).count() > 1;
+                if cudzi_uid || deti(&cakany)?[0].telo != n.zapis {
+                    return Err(nesedi("nová stopa"));
+                }
+                if let Some(z) = crate::media::znacka_na_zapis(x.znacka.as_deref()) {
+                    nove_znacky.push(znacka_stopy(n.uid, z));
+                }
+                nove.push((n.cislo, *x));
+            }
         }
     }
     let (za, zb) = (a.spolu(TAGS)?, b.spolu(TAGS)?);
@@ -921,6 +986,9 @@ pub(super) fn porovnaj(
         if ostatne.next().map(|x| x.1.cele) != Some(t.cele) {
             return Err(nesedi("značky"));
         }
+    }
+    if !ostatne.map(|x| x.1.cele).eq(nove_znacky.iter()) {
+        return Err(nesedi("značky nových stôp"));
     }
     // odkazy na pretáčanie musia ukazovať na zhluky
     let zhluky: Vec<u64> = b

@@ -95,6 +95,8 @@ export interface StarsiPreklad {
   dovod: string
   /** .srt vedľa videa */
   vedla: boolean
+  /** .srt vedľa videa s tými istými titulkami – vymenia sa tiež */
+  kopie: string[]
 }
 
 export interface StarsiSubor {
@@ -106,8 +108,8 @@ export interface StarsiSubor {
   ine: string[]
   stav: 'zlepsit' | 'znova' | 'preskocit'
   dovod: string
-  /** odložený preklad, ktorý sa dá vrátiť */
-  predosly: string
+  /** odložené preklady, ktoré sa dajú vrátiť (najnovšie prvé) */
+  predosle: { id: string; jazyky: string[] }[]
 }
 
 /** Ukážka pred výmenou prekladov. */
@@ -116,6 +118,8 @@ export interface UkazkaVymeny {
   cesta: string
   nazov: string
   chyba: string
+  /** napr. že doterajší preklad mohol byť ručne upravený */
+  poznamka: string
   miesta: {
     od: number
     original: string

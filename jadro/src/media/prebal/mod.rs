@@ -14,8 +14,9 @@ mod mp4;
 mod testy;
 
 use super::srt::Titulok;
-use super::{Doplnky, Druh, InfoStopy};
+use super::{Doplnky, Druh, InfoStopy, Vzorka};
 use crate::chyba::{Chyba, Vysledok};
+use std::collections::VecDeque;
 use std::path::Path;
 
 /// Nová stopa titulkov.
@@ -35,8 +36,32 @@ pub struct Zmeny {
     pub vymeny: Vec<(usize, NovaStopa)>,
     /// nové stopy za posledné titulky
     pub pridat: Vec<NovaStopa>,
-    /// ktoré titulky výsledku (poradie medzi titulkami) sú predvolené; ostatné nie sú
+    /// ktoré titulky výsledku (poradie medzi titulkami) sú predvolené; ostatné nie sú – okrem
+    /// vynútených (forced), tie ostanú, ako boli
     pub predvolene: Option<usize>,
+    /// príznaky stôp nemeniť: ostatné stopy ostanú bajt po bajte a nová zdedí príznaky tej, ktorú
+    /// nahrádza (`predvolene` potom platí len pre `pridat`)
+    pub ponechat_priznaky: bool,
+}
+
+impl Zmeny {
+    /// Index stopy, na ktorej miesto príde `n` (None = pridaná stopa).
+    fn nahradena(&self, n: &NovaStopa) -> Option<usize> {
+        self.vymeny
+            .iter()
+            .find(|(_, v)| std::ptr::eq(v, n))
+            .map(|(i, _)| *i)
+    }
+
+    /// Nastaví sa pôvodným titulkom predvolenie nanovo (inak ostane, aké bolo)?
+    fn nastavuje(&self, vynutena: bool) -> bool {
+        !self.ponechat_priznaky && !vynutena
+    }
+
+    /// Má nová stopa zdediť príznaky nahradenej? Vráti jej index.
+    fn dedi(&self, n: &NovaStopa) -> Option<usize> {
+        self.nahradena(n).filter(|_| self.ponechat_priznaky)
+    }
 }
 
 /// Čo o stope súboru treba vedieť navyše k [`InfoStopy`].
@@ -46,6 +71,8 @@ pub struct StopaObsahu {
     pub jazyk: Option<String>,
     /// zapnutá v prehrávači (MKV FlagDefault, MP4 príznak „enabled“)
     pub predvolena: bool,
+    /// vynútené titulky (forced) – prehrávač ich ukáže, aj keď sú titulky vypnuté
+    pub vynutena: bool,
     /// v pôvodnom jazyku videa (MKV FlagOriginal, MP4 rola main/dub)
     pub povodna: Option<bool>,
 }
@@ -133,7 +160,94 @@ pub fn zapis(zdroj: &Path, ciel: &Path, zmeny: &Zmeny, zrus: &dyn Fn() -> bool) 
         mp4::zapis(zdroj, ciel, zmeny, zrus)?;
         mp4::porovnaj(zdroj, ciel, zmeny, zrus)?;
     }
-    porovnaj_opis(zdroj, &pred, ciel, zmeny)
+    porovnaj_opis(zdroj, &pred, ciel, zmeny)?;
+    porovnaj_citacom(zdroj, ciel, zmeny, mkv, zrus)
+}
+
+/// Prejde oba súbory bežným čítačom Komety (nie rozborom, ktorým sa zapisovalo) a porovná každú
+/// vzorku pôvodných stôp – časy, trvanie, kľúčovú snímku aj obsah – a texty nových titulkov.
+fn porovnaj_citacom(
+    zdroj: &Path,
+    ciel: &Path,
+    zmeny: &Zmeny,
+    mkv: bool,
+    zrus: &dyn Fn() -> bool,
+) -> Vysledok<()> {
+    let (mut a, mut b) = (super::otvor(zdroj)?, super::otvor(ciel)?);
+    let povodne: Vec<(usize, Druh)> = a.stopy().iter().map(InfoStopy::druh).enumerate().collect();
+    let mut kam: Vec<Option<usize>> = vec![None; povodne.len()];
+    let mut nove: Vec<(usize, &NovaStopa)> = vec![];
+    for (j, x) in vysledne_stopy(&povodne, |s| s.1, zmeny)
+        .into_iter()
+        .enumerate()
+    {
+        match x {
+            Ok(&(i, _)) => kam[i] = Some(j),
+            Err(n) => nove.push((j, n)),
+        }
+    }
+    let mut cakaju: Vec<VecDeque<Vzorka>> = b.stopy().iter().map(|_| VecDeque::new()).collect();
+    let mut n = 0u32;
+    while let Some(x) = a.dalsia()? {
+        n = n.wrapping_add(1);
+        if n.is_multiple_of(1024) && zrus() {
+            return Err(Chyba::Pauza);
+        }
+        let Some(j) = kam[x.stopa] else { continue };
+        let y = loop {
+            if let Some(y) = cakaju[j].pop_front() {
+                break y;
+            }
+            let v = b.dalsia()?.ok_or_else(|| nesedi("chýbajú vzorky"))?;
+            cakaju[v.stopa].push_back(v);
+        };
+        if (x.dts, x.pts, x.trvanie, x.kluc) != (y.dts, y.pts, y.trvanie, y.kluc)
+            || x.data != y.data
+        {
+            return Err(nesedi("vzorky stôp"));
+        }
+    }
+    while let Some(v) = b.dalsia()? {
+        cakaju[v.stopa].push_back(v);
+    }
+    let presnost = if mkv { mkv::presnost(ciel)? } else { 1_000_000 };
+    for (j, n) in nove {
+        let mame = std::mem::take(&mut cakaju[j]);
+        let cakam = ocakavane(n, mkv);
+        let sedi = mame.len() == cakam.len()
+            && mame.iter().zip(&cakam).all(|(v, (od, do_, text))| {
+                (v.pts - od * 1_000_000).abs() <= presnost
+                    && (v.pts + v.trvanie - do_ * 1_000_000).abs() <= 2 * presnost
+                    && v.data == text.as_bytes()
+            });
+        if !sedi {
+            return Err(nesedi("nové titulky"));
+        }
+    }
+    if cakaju.iter().any(|c| !c.is_empty()) {
+        return Err(nesedi("vzorky navyše"));
+    }
+    Ok(())
+}
+
+/// Čo má čítač v novej stope nájsť: (od, do, text). V MP4 sa titulky nemôžu prekrývať.
+fn ocakavane(n: &NovaStopa, mkv: bool) -> Vec<(i64, i64, String)> {
+    let mut t: Vec<&Titulok> = n.titulky.iter().collect();
+    t.sort_by_key(|t| t.od);
+    let mut koniec = 0;
+    let mut out = vec![];
+    for x in t {
+        if mkv {
+            out.push((x.od, x.do_, x.text.clone()));
+            continue;
+        }
+        let od = x.od.max(koniec);
+        if x.do_ > od && !x.text.trim().is_empty() {
+            out.push((od, x.do_, x.text.replace("\r\n", "\n").trim().to_string()));
+            koniec = x.do_;
+        }
+    }
+    out
 }
 
 /// Poradie stôp výsledku: (pôvodná stopa, alebo nová stopa).
@@ -194,13 +308,23 @@ fn porovnaj_opis(zdroj: &Path, pred: &DoplnkySuboru, ciel: &Path, zmeny: &Zmeny)
                 n.nazov.as_deref().unwrap_or("?")
             )));
         }
-        let predvolena = if n.druh() == Druh::Titulky {
-            titulok += 1;
-            zmeny.predvolene == Some(titulok - 1)
-        } else {
-            o.is_ok_and(|o| o.predvolena)
+        let poradie = titulok;
+        titulok += usize::from(n.druh() == Druh::Titulky);
+        // pôvodné príznaky ostanú alebo ich nová stopa zdedí; inak platí `predvolene`
+        let zdroj = match o {
+            Ok(o) if n.druh() != Druh::Titulky || !zmeny.nastavuje(o.vynutena) => Some(o),
+            Ok(_) => None,
+            Err(x) => zmeny.dedi(x).and_then(|i| pred.stopy.get(i)),
         };
-        if p.predvolena != predvolena || o.is_ok_and(|o| o.povodna != p.povodna) {
+        let predvolena = zdroj.map_or(zmeny.predvolene == Some(poradie), |o| o.predvolena);
+        let vynutena = match o {
+            Ok(o) => o.vynutena,
+            Err(_) => zdroj.is_some_and(|o| o.vynutena),
+        };
+        if p.predvolena != predvolena
+            || p.vynutena != vynutena
+            || o.is_ok_and(|o| o.povodna != p.povodna)
+        {
             return Err(nesedi("príznaky stôp"));
         }
     }

@@ -61,6 +61,13 @@ pub struct Stitok {
     /// id výmeny, ktorá stopu zapísala (po prerušení sa podľa neho spozná hotová výmena)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub vymena: String,
+    /// id výmeny pred ňou, keď je to vrátený predošlý preklad – aj tú možno vrátiť ďalej
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub predtym: String,
+    /// odtlačok textu aj časov – podľa neho sa spozná .srt vedľa videa s tými istými titulkami
+    /// (prečasované titulky už sú práca človeka)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub casy: String,
     /// odtlačok textu titulkov – keď nesedí, titulky niekto upravil a Kometa sa ich nedotkne
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
@@ -84,7 +91,7 @@ pub fn teraz() -> String {
 impl Stitok {
     /// Štítok nového prekladu. `povod` = záznam z prekladača (pri preklade YouTube `Null`).
     pub fn novy(druh: &str, z: &str, do_: &str, sposob: &str, povod: Value, t: &[Titulok]) -> Self {
-        Stitok {
+        let mut s = Stitok {
             format: FORMAT,
             druh: druh.into(),
             datum: teraz(),
@@ -92,12 +99,17 @@ impl Stitok {
             kometa: env!("CARGO_PKG_VERSION").into(),
             z: crate::jazyk::zaklad(z),
             do_: crate::jazyk::zaklad(do_),
-            vymena: String::new(),
-            text: super::evidencia::odtlacok_ulozenych(t),
-            original: String::new(),
             povod,
-            ostatne: Map::new(),
-        }
+            ..Default::default()
+        };
+        s.nastav_text(t);
+        s
+    }
+
+    /// Zapamätá odtlačky titulkov, ku ktorým štítok patrí.
+    pub fn nastav_text(&mut self, t: &[Titulok]) {
+        self.text = super::evidencia::odtlacok_ulozenych(t);
+        self.casy = super::evidencia::odtlacok_casov(t);
     }
 
     /// Štítok pre stopu IRIS z Komety 2.8.0 (vtedy sa ešte nezapisoval): vydanie sa vie, režim nie.

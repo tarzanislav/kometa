@@ -120,8 +120,8 @@
     await nacitat(cesty, true)
   }
 
-  async function vratit(s: StarsiSubor) {
-    if (await skus<string>('preklady_vratit', s.predosly, s.cesta)) {
+  async function vratit(s: StarsiSubor, id: string) {
+    if (await skus<string>('preklady_vratit', id, s.cesta)) {
       toast('Predošlý preklad sa vráti – je v rade prekladov.', 'ok')
       await nacitat(cesty, true)
     }
@@ -139,14 +139,17 @@
       <div class="nazov">
         <strong class="vyber-text" title={s.cesta}>{s.meno}</strong>
         {#if s.priecinok}<span class="male tlmene">{s.priecinok}</span>{/if}
-        {#if s.predosly}
-          <button class="tl male-tl" onclick={() => vratit(s)}>Vrátiť predošlý preklad</button>
-        {/if}
+        {#each s.predosle as p (p.id)}
+          <button class="tl male-tl" onclick={() => vratit(s, p.id)}
+            >Vrátiť predošlý preklad{s.predosle.length > 1 ? ` (${kody(p.jazyky)})` : ''}</button
+          >
+        {/each}
       </div>
       {#if s.dovod}<span class="male tlmene">Preskočí sa: {s.dovod}</span>{/if}
       {#each s.preklady as p (p.jazyk)}
         <span class="male tlmene">
           <b>{kody([p.jazyk])}</b> {p.cim}{p.vedla ? ' (.srt vedľa videa)' : ''}{#if !s.dovod}{' '}– <span class:zlepsi={p.ponuka === 'zlepsit'}>{p.dovod}</span>{#if p.ponuka !== s.stav}{' '}(ostane){/if}{/if}
+          {#if p.kopie.length && !s.dovod && p.ponuka === s.stav}<br />Vymení sa tiež: {p.kopie.join(', ')}{/if}
         </span>
       {/each}
       {#if s.ine.length && s.stav !== 'preskocit'}<span class="male tlmene">Bez zmeny ostanú: {s.ine.join(', ')}</span>{/if}
@@ -258,6 +261,7 @@
       <p class="chyba-text" role="alert">Ukážka sa nepodarila: {ukazka.chyba}</p>
     {:else}
       <p class="male tlmene">Zatiaľ sa nič nezmenilo. Pár miest z videa – originál, doterajší a nový preklad:</p>
+      {#if ukazka.poznamka}<p class="male">{ukazka.poznamka}</p>{/if}
       <ol class="miesta">
         {#each ukazka.miesta as m (m.od)}
           <li>

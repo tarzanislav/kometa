@@ -82,6 +82,25 @@ fn prechadza(t: &[Titulok], cas: i64) -> bool {
         .any(|x| x.do_ > cas + TOLERANCIA_MS)
 }
 
+/// Končí aj v staršom preklade veta presne pri čase `cas`? Mohol pôvodné vety deliť inak (napr.
+/// „vitamín C. Potom“ vzal ako jednu) – slovo by potom na hranici chýbalo alebo bolo dvakrát. Nový
+/// preklad delí vety rovnako ako tento modul, jeho sa to netýka.
+fn stary_konci(t: &[Titulok], cas: i64) -> bool {
+    let k = t.partition_point(|x| x.od < cas - TOLERANCIA_MS);
+    let pred = t[..k].iter().rev().find(|x| !x.text.trim().is_empty());
+    let po = t[k..].iter().find(|x| !x.text.trim().is_empty());
+    match (pred, po) {
+        (Some(a), Some(b)) => {
+            nova_rec(b)
+                || veta_konci(
+                    &text(std::slice::from_ref(a)),
+                    &text(std::slice::from_ref(b)),
+                )
+        }
+        _ => true,
+    }
+}
+
 /// Rozdelí titulky na úseky, ktoré sa dajú vymeniť nezávisle od seba. Zoznamy musia byť zoradené
 /// podľa začiatku ([`zoradene`]). Úseky idú za sebou a spolu pokryjú všetky titulky.
 pub fn useky(original: &[Titulok], stary: &[Titulok], novy: &[Titulok]) -> Vec<Usek> {
@@ -106,10 +125,13 @@ pub fn useky(original: &[Titulok], stary: &[Titulok], novy: &[Titulok]) -> Vec<U
         let ((i, a), (j, b)) = (&w[0], &w[1]);
         let (ta, tb) = (&original[*i], &original[*j]);
         let pauza = tb.od - ta.do_;
+        let cas = tb.od;
+        // cez pauzu prekladač vetu nikdy nespája; inde musí veta končiť aj v staršom preklade
         let koniec = pauza >= v.pauza_autor_ms
             || (automaticke && pauza >= v.pauza_ms.max(600))
-            || (autor && (nova_rec(ta) || nova_rec(tb) || veta_konci(a, b)));
-        let cas = tb.od;
+            || (autor
+                && (nova_rec(ta) || nova_rec(tb) || veta_konci(a, b))
+                && stary_konci(stary, cas));
         if koniec && !prechadza(original, cas) && !prechadza(stary, cas) && !prechadza(novy, cas) {
             rezy.push(cas);
         }
@@ -130,6 +152,36 @@ pub fn useky(original: &[Titulok], stary: &[Titulok], novy: &[Titulok]) -> Vec<U
             });
         }
         od = do_;
+    }
+    out
+}
+
+/// Najviac titulkov, ktoré prekladač berie ako jednu vetu autora ([`Volby::najviac_titulkov_autor`]) –
+/// ďalej sa posun slov medzi úsekmi dostať nemôže.
+const DOSAH_VETY: usize = 5;
+
+/// Pri ktorých úsekoch nie je isté, že starý text je preklad práve ich viet: počet viet sa líši od
+/// originálu a rozdiel sa ešte nevyrovnal (starý preklad mohol celú vetu posunúť do susedného
+/// úseku). V takom úseku sa starý text nenecháva.
+fn neiste(original: &[Titulok], stary: &[Titulok], u: &[Usek]) -> Vec<bool> {
+    let viet = |t: &str| vety::vety(t).len() as i64;
+    let (mut rozdiel, mut od_zmeny) = (0i64, 0usize);
+    let mut out = Vec::with_capacity(u.len());
+    for (k, x) in u.iter().enumerate() {
+        let o = &original[x.original.clone()];
+        let pauza = k > 0
+            && o.first()
+                .zip(original[u[k - 1].original.clone()].last())
+                .is_some_and(|(b, a)| b.od - a.do_ >= Volby::default().pauza_autor_ms);
+        if pauza || od_zmeny > DOSAH_VETY {
+            rozdiel = 0;
+        }
+        let povodny: Vec<String> = o.iter().map(ocisteny).collect();
+        let zmena = viet(&text(&stary[x.stary.clone()])) - viet(povodny.join(" ").trim());
+        let pred = rozdiel;
+        rozdiel += zmena;
+        od_zmeny = if zmena != 0 { 0 } else { od_zmeny + o.len() };
+        out.push(pred != 0 || rozdiel != 0 || zmena != 0);
     }
     out
 }
@@ -697,7 +749,14 @@ pub fn porovnaj(
         >= original.len() * 35;
     let mozno_stary = po_vetach || interpunkcia;
     let mut out = Porovnanie::default();
-    for u in useky(&original, &stary, &novy) {
+    let useky = useky(&original, &stary, &novy);
+    // automatické titulky sa delia len v pauzách, cez ktoré sa veta nikdy neprekladá
+    let neiste = if interpunkcia {
+        neiste(&original, &stary, &useky)
+    } else {
+        vec![false; useky.len()]
+    };
+    for (u, neisty) in useky.into_iter().zip(neiste) {
         let o = original[u.original.clone()]
             .iter()
             .map(ocisteny)
@@ -713,6 +772,7 @@ pub fn porovnaj(
         let vyber = if s == n {
             Vyber::Rovnaky
         } else if !chyby.is_empty()
+            && !neisty
             && mozno_stary
             && u.original.len() <= NAJVIAC_TITULKOV
             && !s.is_empty()
@@ -1041,6 +1101,114 @@ mod testy {
             assert!(p.suhrn.ponechane + p.suhrn.zmenene == p.suhrn.useky);
             assert!(p.titulky.windows(2).all(|x| x[0].do_ <= x[1].od));
         }
+    }
+
+    #[test]
+    fn stary_preklad_delil_vety_inak() {
+        // starší preklad vzal dve vety ako jednu a slová rozdelil cez ich hranicu
+        let o = t(&[
+            (0, 1000, "Это витамин C."),
+            (1000, 2000, "Потом 15 минут отдыха."),
+        ]);
+        let s = t(&[
+            (0, 1000, "To je vitamín C. Potom"),
+            (1000, 2000, "15 minút oddychu."),
+        ]);
+        let n = t(&[
+            (0, 1000, "Je to vitamín C."),
+            (1000, 2000, "Potom si oddýchnite."),
+        ]);
+        let p = porovnaj(&o, &s, &n, "ru", "sk", true);
+        assert_eq!(p.useky.len(), 1);
+        assert_eq!(
+            text(&p.titulky),
+            text(&s),
+            "celý širší úsek z jednej verzie"
+        );
+
+        let mut stav = 99u64;
+        let mut nahoda = move |n: usize| {
+            stav = stav
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (stav >> 33) as usize % n
+        };
+        let (mut ponechane, mut spojene) = (0, 0);
+        for _ in 0..500 {
+            const VIET: usize = 10;
+            let titulok = |i: usize, text: String| Titulok {
+                od: i as i64 * 1000,
+                do_: i as i64 * 1000 + 1000,
+                text,
+            };
+            // každá veta má dva titulky; preklad vety má 5 slov, posledné s bodkou
+            let original: Vec<Titulok> = (0..VIET * 2)
+                .map(|i| {
+                    let x = if i % 2 == 0 {
+                        "Слово и"
+                    } else {
+                        "ещё 777."
+                    };
+                    titulok(i, x.into())
+                })
+                .collect();
+            let mut verzie = vec![];
+            for co in ["S", "N"] {
+                let mut out: Vec<Titulok> = vec![];
+                let mut veta = 0;
+                while veta < VIET {
+                    // starý občas spojí dve vety (štyri titulky) do jednej
+                    let n = if co == "S" { 1 + nahoda(2) } else { 1 }.min(VIET - veta);
+                    spojene += usize::from(n > 1);
+                    let mut slova: Vec<String> = vec![];
+                    for v in veta..veta + n {
+                        let cislo = co == "S" || nahoda(3) > 0;
+                        for w in 0..5 {
+                            let c = if w == 0 {
+                                co.to_string()
+                            } else {
+                                co.to_lowercase()
+                            };
+                            slova.push(match (w, cislo) {
+                                (4, true) => format!("{c}{v}x{w} 777."),
+                                (4, false) => format!("{c}{v}x{w}."),
+                                _ => format!("{c}{v}x{w}"),
+                            });
+                        }
+                    }
+                    let casti = n * 2;
+                    let mut rezy: Vec<usize> =
+                        (1..casti).map(|_| 1 + nahoda(slova.len() - 1)).collect();
+                    rezy.extend([0, slova.len()]);
+                    rezy.sort();
+                    for (i, h) in rezy.windows(2).enumerate() {
+                        if h[0] < h[1] {
+                            out.push(titulok(veta * 2 + i, slova[h[0]..h[1]].join(" ")));
+                        }
+                    }
+                    veta += n;
+                }
+                verzie.push(out);
+            }
+            let p = porovnaj(&original, &verzie[0], &verzie[1], "ru", "sk", true);
+            ponechane += p.suhrn.ponechane;
+            let slova: Vec<String> = slov(&p.titulky)
+                .into_iter()
+                .filter(|x| x != "777.")
+                .map(|x| x.trim_end_matches('.').to_lowercase())
+                .collect();
+            let ocakavane = slova
+                .chunks(5)
+                .enumerate()
+                .flat_map(|(v, c)| {
+                    let co = c[0][..1].to_string();
+                    (0..5).map(move |w| format!("{co}{v}x{w}"))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(slova, ocakavane, "{:#?}", p.useky);
+            assert_eq!(slova.len(), VIET * 5);
+        }
+        assert!(ponechane > 100 && spojene > 100, "{ponechane} {spojene}");
     }
 
     #[test]

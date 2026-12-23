@@ -501,33 +501,56 @@ fn nepreniesitelne_veci() {
     }
 }
 
-/// Kontrola nájde každý zmenený bajt pôvodných vzoriek, hlavičiek stôp, kapitol aj obrázka.
+/// Kontrola nájde každý zmenený bajt vzoriek, hlavičiek stôp (aj nových), kapitol aj obrázka.
 #[test]
 fn kontrola_najde_poskodenie() {
     let Some(p) = priprav("kontrola") else { return };
     let d = &p.0;
     let zmeny = Zmeny {
-        pridat: vec![nova("cs", None, 0)],
+        pridat: vec![nova("cs", Some("značka"), 0)],
         ..Default::default()
     };
-    for m in ["k.mkv", "k.mp4"] {
-        let a = z_komety(d, m);
+    for m in ["k.mkv", "k.mp4", "koniec.mp4", "zaciatok.mp4"] {
+        let a = if let Some(kde) = match m {
+            "koniec.mp4" => Some(""),
+            "zaciatok.mp4" => Some("-movflags +faststart"),
+            _ => None,
+        } {
+            let s = "-i v.mp4 -i a.m4a -i ru.srt -map 0:v -map 1:a -map 2:s -c copy -c:s mov_text";
+            assert!(ff(d, &format!("{s} {kde}"), m));
+            d.join(m)
+        } else {
+            z_komety(d, m)
+        };
         let ciel = d.join(format!("n-{m}"));
         zapis(&a, &ciel, &zmeny, &|| false).unwrap();
         let dobry = std::fs::read(&ciel).unwrap();
+        // v MP4 každé miesto; v MKV je na začiatku hlavička EBML a výplň, na konci miesta na
+        // pretáčanie, ktoré obsah nemenia
+        let mkv = m.ends_with("mkv");
         let povodny = std::fs::read(&a).unwrap();
-        // miesta v novom súbore, ktorých okolie je aj v pôvodnom = prevzatý obsah
+        let mut miesta: Vec<usize> = (0..dobry.len()).step_by(dobry.len() / 60 + 1).collect();
+        if !mkv {
+            // hlavička moov podrobne
+            let moov = dobry.windows(4).position(|w| w == b"moov").unwrap();
+            let dlzka = u32::from_be_bytes(dobry[moov - 4..moov].try_into().unwrap()) as usize;
+            miesta.extend((moov - 4..moov - 4 + dlzka).step_by(13));
+        }
         let mut skusene = 0;
-        for i in (600..dobry.len() - 40).step_by(dobry.len() / 60) {
-            let okno = &dobry[i - 16..i + 16];
-            if !povodny.windows(32).any(|w| w == okno) {
+        for i in miesta {
+            if mkv
+                && !(600..dobry.len() - 40)
+                    .contains(&i)
+                    .then(|| &dobry[i - 16..i + 16])
+                    .is_some_and(|okno| povodny.windows(32).any(|w| w == okno))
+            {
                 continue;
             }
             skusene += 1;
             let mut zly = dobry.clone();
             zly[i] ^= 0x10;
             std::fs::write(&ciel, &zly).unwrap();
-            let r = if m.ends_with("mkv") {
+            let r = if mkv {
                 mkv::porovnaj(&a, &ciel, &zmeny, &|| false)
             } else {
                 mp4::porovnaj(&a, &ciel, &zmeny, &|| false)
@@ -537,7 +560,7 @@ fn kontrola_najde_poskodenie() {
         assert!(skusene > 30, "{m}: {skusene}");
         // useknutý výsledok (vypnutý počítač uprostred zápisu)
         std::fs::write(&ciel, &dobry[..dobry.len() - 100]).unwrap();
-        assert!(if m.ends_with("mkv") {
+        assert!(if mkv {
             mkv::porovnaj(&a, &ciel, &zmeny, &|| false)
         } else {
             mp4::porovnaj(&a, &ciel, &zmeny, &|| false)
@@ -549,4 +572,115 @@ fn kontrola_najde_poskodenie() {
             Err(Chyba::Pauza)
         ));
     }
+}
+
+/// Druhá kontrola (bežným čítačom) sama nájde zmenené vzorky aj nové titulky.
+#[test]
+fn nezavisla_kontrola_vzoriek() {
+    let Some(p) = priprav("citac") else { return };
+    let d = &p.0;
+    let zmeny = Zmeny {
+        vymeny: vec![(3, nova("cs", None, 0))],
+        ..Default::default()
+    };
+    for m in ["k.mkv", "k.mp4"] {
+        let mkv = m.ends_with("mkv");
+        let a = z_komety(d, m);
+        let ciel = d.join(format!("n-{m}"));
+        zapis(&a, &ciel, &zmeny, &|| false).unwrap();
+        let skontroluj = |z: &Zmeny| porovnaj_citacom(&a, &ciel, z, mkv, &|| false);
+        skontroluj(&zmeny).unwrap();
+        // iný text, iný čas a chýbajúci titulok
+        for uprav in [
+            |n: &mut NovaStopa| n.titulky[0].text.push('x'),
+            |n: &mut NovaStopa| n.titulky[1].od += 5,
+            |n: &mut NovaStopa| n.titulky.truncate(1),
+        ] {
+            let mut z = zmeny.clone();
+            uprav(&mut z.vymeny[0].1);
+            assert!(skontroluj(&z).is_err(), "{m}");
+        }
+        // zmenený bajt vo vzorke obrazu
+        let mut c = crate::media::otvor(&ciel).unwrap();
+        let vzorka = loop {
+            let v = c.dalsia().unwrap().unwrap();
+            if v.stopa == 0 && v.data.len() > 200 {
+                break v.data;
+            }
+        };
+        let mut b = std::fs::read(&ciel).unwrap();
+        let i = b
+            .windows(vzorka.len())
+            .position(|w| w == vzorka)
+            .expect("vzorka v súbore");
+        b[i + 150] ^= 1;
+        std::fs::write(&ciel, b).unwrap();
+        assert!(skontroluj(&zmeny).is_err(), "{m}");
+    }
+}
+
+/// Výmena nemení príznaky ostatných titulkov a nová stopa zdedí príznaky nahradenej; pri vložení
+/// ostanú vynútené titulky, ako boli.
+#[test]
+fn priznaky_stop_ostanu() {
+    let Some(p) = priprav("priznaky") else { return };
+    let d = &p.0;
+    let s = "-i v.mp4 -i ru.srt -map 0:v -map 1 -map 1 -map 1 -c:v copy";
+    for (m, kodek) in [("p.mkv", "srt"), ("p.mp4", "mov_text")] {
+        assert!(ff(
+            d,
+            &format!(
+                "{s} -c:s {kodek} -disposition:s:0 default+forced -disposition:s:1 default \
+                 -disposition:s:2 0"
+            ),
+            m
+        ));
+        let a = d.join(m);
+        let priznaky = |p: &Path| -> Vec<(bool, bool)> {
+            citaj(p).unwrap().stopy[1..]
+                .iter()
+                .map(|s| (s.predvolena, s.vynutena))
+                .collect()
+        };
+        let pred = priznaky(&a);
+        assert!(pred[0].1 && !pred[1].1, "{m}: {pred:?}");
+        let c = d.join(format!("v-{m}"));
+        for i in 1..=3 {
+            let vymena = Zmeny {
+                vymeny: vec![(i, nova("cs", None, 0))],
+                ponechat_priznaky: true,
+                ..Default::default()
+            };
+            zapis(&a, &c, &vymena, &|| false).unwrap();
+            assert_eq!(priznaky(&c), pred, "{m}: výmena stopy {i}");
+        }
+        let vloz = Zmeny {
+            pridat: vec![nova("cs", None, 0)],
+            predvolene: Some(3),
+            ..Default::default()
+        };
+        zapis(&a, &c, &vloz, &|| false).unwrap();
+        assert_eq!(
+            priznaky(&c),
+            [pred[0], (false, false), (false, false), (true, false)],
+            "{m}: vloženie"
+        );
+    }
+}
+
+/// MP4, kde `ftyp` nie je prvý, sa neprebaľuje (poradie častí by sa zmenilo).
+#[test]
+fn ftyp_nie_je_prvy() {
+    let Some(p) = priprav("ftyp") else { return };
+    let d = &p.0;
+    let b = std::fs::read(d.join("a.m4a")).unwrap();
+    let volno = [&16u32.to_be_bytes()[..], b"free", &[0; 8]].concat();
+    // ofsety vzoriek po posune neplatia, ale rozhoduje sa už podľa poradia častí
+    std::fs::write(d.join("f.m4a"), [volno, b].concat()).unwrap();
+    let o = citaj(&d.join("f.m4a")).unwrap();
+    assert!(
+        o.nepreniesie.iter().any(|n| n.contains("ftyp")),
+        "{:?}",
+        o.nepreniesie
+    );
 }

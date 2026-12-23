@@ -10,6 +10,7 @@
 //! kapitoly – [`doplnky_suboru`]), ostane bez zmeny, titulky sa uložia vedľa ako .srt a výsledok
 //! povie prečo.
 
+use super::nahradenie;
 use super::ziskaj::Stopa;
 use crate::chyba::{Chyba, Vysledok};
 use crate::jazyk::{iso639_1 as dvojpismenovy, NASE};
@@ -19,7 +20,6 @@ use crate::media::{srt, Druh, InfoStopy};
 use crate::sluzba::titulky;
 use crate::spajanie::Vstup;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 /// Ktoré titulky sa zapnú ako predvolené (index do `titulky`), alebo žiadne.
@@ -258,7 +258,8 @@ pub async fn skus_vlozit(
     if let Err(dovod) = da_sa_vlozit(cesta, povodne) {
         return Ok(Some(dovod));
     }
-    match uprav(cesta, vec![], nove, orig, &CancellationToken::new()).await {
+    let stopy = odtlacok_stop(&povodne.stopy);
+    match uprav(cesta, &stopy, vec![], nove, orig, &CancellationToken::new()).await {
         // súbor má nečakaný tvar alebo kontrola nesedí – opakovanie by nepomohlo
         Err(e @ (Chyba::Format(_) | Chyba::Nepodporovane(_))) => Ok(Some(dovod_chyby(&e))),
         r => r,
@@ -293,12 +294,14 @@ pub struct Vymena {
 }
 
 /// Vymení stopy titulkov za nové – každá nová príde na miesto starej; ostatné stopy (aj ich
-/// značky), kapitoly, obrázok a údaje ostanú a predvolené titulky sa prepočítajú
-/// ([`predvolene_titulky`]). Keď sa niečo nedá preniesť, kontrola nesedí, zápis zlyhá alebo príde
+/// značky a príznaky), kapitoly, obrázok a údaje ostanú a nová stopa zdedí príznaky starej
+/// (predvolená, vynútená…). Keď sa niečo nedá preniesť, kontrola nesedí, zápis zlyhá alebo príde
 /// zrušenie, pôvodný súbor ostane bez zmeny a vráti sa [`Vlozenie::Vedla`] s dôvodom – .srt sa
-/// neukladá. Neplatný index alebo stopa, ktorá nie je titulkami, je chyba.
+/// neukladá. `stopy` = odtlačok stôp, ktoré volajúci čakal (iné = súbor medzitým niekto zmenil).
+/// Neplatný index alebo stopa, ktorá nie je titulkami, je chyba.
 pub async fn vymen(
     cesta: &Path,
+    stopy: &str,
     vymeny: &[Vymena],
     zrus: &CancellationToken,
 ) -> Vysledok<Vlozenie> {
@@ -323,22 +326,26 @@ pub async fn vymen(
     if let Err(dovod) = da_sa_vlozit(cesta, &povodne) {
         return Ok(Vlozenie::Vedla(dovod));
     }
-    Ok(match uprav(cesta, vymeny.to_vec(), &[], None, zrus).await {
-        Ok(None) => Vlozenie::DoSuboru,
-        Ok(Some(dovod)) => Vlozenie::Vedla(dovod),
-        Err(Chyba::Pauza) => Vlozenie::Vedla("zrušené – súbor ostal bez zmeny".into()),
-        Err(e) => Vlozenie::Vedla(dovod_chyby(&e)),
-    })
+    Ok(
+        match uprav(cesta, stopy, vymeny.to_vec(), &[], None, zrus).await {
+            Ok(None) => Vlozenie::DoSuboru,
+            Ok(Some(dovod)) => Vlozenie::Vedla(dovod),
+            Err(Chyba::Pauza) => Vlozenie::Vedla("zrušené – súbor ostal bez zmeny".into()),
+            Err(e) => Vlozenie::Vedla(dovod_chyby(&e)),
+        },
+    )
 }
 
 /// Súbory sa prebaľujú po jednom (dva naraz by si na disku len prekážali a jeden súbor nesmú
 /// meniť dve úlohy).
 static PREBAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Prebalí súbor s vymenenými a novými titulkami. `Ok(Some(dôvod))` = nedá sa to bez straty,
+/// Prebalí súbor s vymenenými a novými titulkami. `stopy` = odtlačok stôp, s ktorými volajúci
+/// počíta ([`odtlacok_stop`]) – keď sú iné, súbor medzitým niekto zmenil. `Ok(Some(dôvod))` = nedá sa to bez straty,
 /// súbor je bez zmeny.
 async fn uprav(
     cesta: &Path,
+    stopy: &str,
     vymeny: Vec<Vymena>,
     nove: &[Stopa],
     orig: Option<&str>,
@@ -346,11 +353,12 @@ async fn uprav(
 ) -> Vysledok<Option<String>> {
     let _zamok = PREBAL.lock().await;
     let (cesta, nove, orig) = (cesta.to_path_buf(), nove.to_vec(), orig.map(str::to_string));
-    let zrus = zrus.clone();
+    let (zrus, stopy) = (zrus.clone(), stopy.to_string());
     tokio::task::spawn_blocking(move || {
-        uprav_blokujuco(&cesta, &vymeny, &nove, orig.as_deref(), &|| {
-            zrus.is_cancelled()
-        })
+        let zrus = || zrus.is_cancelled();
+        // ani druhá spustená Kometa (napr. príkaz `kometa preloz`)
+        let _zamok = nahradenie::zamkni(&zrus)?;
+        uprav_blokujuco(&cesta, &stopy, &vymeny, &nove, orig.as_deref(), &zrus)
     })
     .await
     .map_err(|e| Chyba::Ine(format!("vkladanie titulkov sa prerušilo: {e}")))?
@@ -411,35 +419,55 @@ fn predvolene(
     predvolene_titulky(&zvuk, orig.as_deref(), &vsetky)
 }
 
-/// Dočasný súbor vedľa videa – krátke stále meno, takže zvyšok po vypnutí počítača uprostred
-/// zápisu ďalší pokus prepíše.
-fn docasny(cesta: &Path) -> PathBuf {
+/// Odtlačok zoznamu stôp (kodek, jazyk, názov a značka). Zmenu titulkov ukáže, aj keď veľkosť
+/// a čas súboru ostali.
+pub fn odtlacok_stop(stopy: &[InfoStopy]) -> String {
     use sha2::{Digest, Sha256};
-    let meno = cesta.file_name().unwrap_or_default().to_string_lossy();
-    let h = Sha256::digest(meno.as_bytes());
-    let h: String = h[..6].iter().map(|b| format!("{b:02x}")).collect();
-    let pripona = cesta
-        .extension()
-        .map(|e| e.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "mkv".into());
-    cesta.with_file_name(format!(".kometa-titulky-{h}.{pripona}"))
+    let mut h = Sha256::new();
+    for s in stopy {
+        h.update(format!("{:?}\n", (s.kodek, &s.jazyk, &s.nazov, &s.znacka)));
+    }
+    h.finalize()[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// [`odtlacok_stop`] súboru; nečitateľný súbor = prázdny.
+pub fn odtlacok_stop_suboru(cesta: &Path) -> String {
+    crate::media::otvor(cesta)
+        .map(|c| odtlacok_stop(c.stopy()))
+        .unwrap_or_default()
 }
 
 fn uprav_blokujuco(
     cesta: &Path,
+    stopy: &str,
     vymeny: &[Vymena],
     nove: &[Stopa],
     orig: Option<&str>,
     zrus: &dyn Fn() -> bool,
 ) -> Vysledok<Option<String>> {
-    let odtlacok = || -> Vysledok<(u64, Option<std::time::SystemTime>)> {
-        let m = std::fs::metadata(cesta)?;
-        Ok((m.len(), m.modified().ok()))
+    // odkaz ostane odkazom – mení sa súbor, na ktorý ukazuje
+    let ciel = &nahradenie::skutocny(cesta)?;
+    let vlastnosti = std::fs::metadata(ciel)?;
+    let odtlacok = || -> Vysledok<_> {
+        let m = std::fs::metadata(ciel)?;
+        Ok((m.len(), m.modified().ok(), odtlacok_stop_suboru(ciel)))
     };
     let pred = odtlacok()?;
-    let d = doplnky_suboru(cesta)?;
+    if nahradenie::len_na_citanie(ciel) {
+        return Ok(Some(
+            "video je len na čítanie, preto sa neprepisuje – súbor ostal bez zmeny".into(),
+        ));
+    }
+    let d = doplnky_suboru(ciel)?;
     if let Some(dovod) = dovod_strat(&d) {
         return Ok(Some(dovod));
+    }
+    let zmenene = || Chyba::Ine("video medzitým niekto zmenil".into());
+    if !stopy.is_empty() && pred.2 != stopy {
+        return Err(zmenene());
     }
     let zmeny = Zmeny {
         vymeny: vymeny
@@ -448,53 +476,26 @@ fn uprav_blokujuco(
             .collect::<Vysledok<_>>()?,
         pridat: nove.iter().map(nova_stopa).collect::<Vysledok<_>>()?,
         predvolene: predvolene(&d, vymeny, nove, orig),
+        ponechat_priznaky: !vymeny.is_empty(),
     };
-    let docasny = docasny(cesta);
-    let _ = std::fs::remove_file(&docasny);
     let potrebne = pred.0 + (32 << 20);
-    if volne_miesto(&docasny).is_some_and(|v| v < potrebne) {
+    if volne_miesto(ciel).is_some_and(|v| v < potrebne) {
         return Err(Chyba::Ine(format!(
             "na disku nie je dosť miesta na vloženie titulkov (treba {} MB, dočasne ešte raz toľko \
              ako video)",
             potrebne >> 20
         )));
     }
-    let vysledok = prebal::zapis(cesta, &docasny, &zmeny, zrus).and_then(|()| {
-        if zrus() {
-            return Err(Chyba::Pauza);
-        }
-        if odtlacok()? != pred {
-            return Err(Chyba::Ine(
-                "video sa počas vkladania titulkov zmenilo".into(),
-            ));
-        }
-        nahrad(&docasny, cesta)
-    });
-    if vysledok.is_err() {
-        let _ = std::fs::remove_file(&docasny);
+    let praca = nahradenie::Praca::zacni(ciel)?;
+    prebal::zapis(ciel, praca.docasny(), &zmeny, zrus)?;
+    if zrus() {
+        return Err(Chyba::Pauza);
     }
-    vysledok.map(|()| None)
-}
-
-/// Nahradí video hotovým novým súborom (premenovaním – buď je tam starý, alebo celý nový).
-/// Vo Windows to nejde, kým má video otvorené prehrávač; krátke zdržania (antivírus) sa počkajú.
-fn nahrad(novy: &Path, cesta: &Path) -> Vysledok<()> {
-    let mut pokus = 0;
-    loop {
-        match std::fs::rename(novy, cesta) {
-            Ok(()) => return Ok(()),
-            Err(_) if pokus < 5 => {
-                pokus += 1;
-                std::thread::sleep(Duration::from_millis(300));
-            }
-            Err(e) => {
-                return Err(Chyba::Ine(format!(
-                    "video sa nedá nahradiť – je asi otvorené v prehrávači alebo chránené proti \
-                     zápisu; zatvor ho a skús to znova ({e})"
-                )))
-            }
-        }
+    if odtlacok()? != pred {
+        return Err(zmenene());
     }
+    praca.nahrad(&vlastnosti)?;
+    Ok(None)
 }
 
 /// Voľné miesto na disku, kde bude `cesta` (bajty); None = nedá sa zistiť.
@@ -852,8 +853,6 @@ mod testy {
             let subor = format!("Film.{pripona}");
             let pred = doplnky_suboru(&video).unwrap();
             assert_eq!(pred.doplnky.kapitoly.len(), 1);
-            // zvyšok po prerušenom pokuse sa prepíše
-            std::fs::write(docasny(&video), b"zvysok").unwrap();
             let st = stopy_suboru(&video).await.unwrap();
             let nove = [
                 stopa(&d, "cs", false, Some("značka")),
@@ -875,7 +874,7 @@ mod testy {
                 stopa: stopa_v,
                 nova: stopa(&d, "cs", false, znacka),
             };
-            let r = vymen(&video, &[vymena(2, Some("nová"))], &zrus)
+            let r = vymen(&video, "", &[vymena(2, Some("nová"))], &zrus)
                 .await
                 .unwrap();
             assert_eq!(r, Vlozenie::DoSuboru, "{pripona}");
@@ -890,15 +889,30 @@ mod testy {
                 predvolene_v(&video),
                 [p("ru", false), p("cs", true), p("sk", false)]
             );
+            // človek si zapol ruské titulky: výmena slovenských to nezmení
+            let inak = d.join("zdroj").join(format!("inak.{pripona}"));
+            let zapni = Zmeny {
+                predvolene: Some(0),
+                ..Default::default()
+            };
+            prebal::zapis(&video, &inak, &zapni, &|| false).unwrap();
+            std::fs::rename(&inak, &video).unwrap();
+            let r = vymen(&video, "", &[vymena(3, None)], &zrus).await.unwrap();
+            assert_eq!(r, Vlozenie::DoSuboru);
+            assert_eq!(
+                predvolene_v(&video),
+                [p("ru", true), p("cs", false), p("cs", false)],
+                "{pripona}: príznaky ostatných stôp"
+            );
             // neplatná stopa = chyba, zrušenie = dôvod; súbor bez zmeny a nič navyše
             let bajty = std::fs::read(&video).unwrap();
             for i in [0, 9] {
-                assert!(vymen(&video, &[vymena(i, None)], &zrus).await.is_err());
+                assert!(vymen(&video, "", &[vymena(i, None)], &zrus).await.is_err());
             }
             let dvakrat = [vymena(2, None), vymena(2, None)];
-            assert!(vymen(&video, &dvakrat, &zrus).await.is_err());
+            assert!(vymen(&video, "", &dvakrat, &zrus).await.is_err());
             zrus.cancel();
-            let r = vymen(&video, &[vymena(2, None)], &zrus).await.unwrap();
+            let r = vymen(&video, "", &[vymena(2, None)], &zrus).await.unwrap();
             assert!(matches!(&r, Vlozenie::Vedla(d) if d.starts_with("zrušené")));
             assert!(std::fs::read(&video).unwrap() == bajty, "{pripona}");
             assert_eq!(mena(&d), [subor.as_str()], "{pripona}");
@@ -942,33 +956,86 @@ mod testy {
             stopa: 1,
             nova: nove[0].clone(),
         };
-        let r = vymen(&cudzi, &[v], &CancellationToken::new())
+        let r = vymen(&cudzi, "", &[v], &CancellationToken::new())
             .await
             .unwrap();
         assert!(matches!(r, Vlozenie::Vedla(_)));
         assert_eq!(mena(&d).len(), 4, "výmena .srt neukladá");
-        // video sa nedá nahradiť (tu: na jeho mieste je priečinok, vo Windows otvorený súbor)
-        let ciel = d.join("priecinok");
-        std::fs::create_dir_all(ciel.join("x")).unwrap();
-        let novy = d.join("novy");
-        std::fs::write(&novy, b"x").unwrap();
-        let e = nahrad(&novy, &ciel).unwrap_err().to_string();
-        assert!(e.starts_with("video sa nedá nahradiť"), "{e}");
         assert!(volne_miesto(&video).is_none_or(|v| v > 0));
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    #[test]
-    fn docasny_subor_ma_kratke_stale_meno() {
-        let dlhe = PathBuf::from("a").join(format!("{}.mkv", "č".repeat(120)));
-        let c = docasny(&dlhe);
-        assert_eq!(c, docasny(&dlhe));
-        assert_eq!(c.parent(), dlhe.parent());
-        let m = c.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(
-            m.starts_with('.') && m.ends_with(".mkv") && m.len() < 40,
-            "{m}"
-        );
-        assert_ne!(c, docasny(Path::new("a/b.mkv")));
+    /// Čas a práva videa ostanú, odkaz ostane odkazom, súbor len na čítanie sa neprepíše a zmena
+    /// titulkov v inej Komete sa spozná, hoci čas súboru ostal.
+    #[tokio::test]
+    async fn vlastnosti_videa_ostanu() {
+        for pripona in ["mkv", "mp4"] {
+            let Some((d, video)) = film("vlastnosti", pripona).await else {
+                return;
+            };
+            let cas = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+            let nastav = || {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&video)
+                    .unwrap()
+                    .set_times(std::fs::FileTimes::new().set_modified(cas))
+                    .unwrap()
+            };
+            nastav();
+            // video sa vkladá cez odkaz
+            #[cfg(unix)]
+            let cez = {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&video, std::fs::Permissions::from_mode(0o640)).unwrap();
+                let c = d.join("zdroj").join(format!("odkaz.{pripona}"));
+                let _ = std::fs::remove_file(&c);
+                std::os::unix::fs::symlink(&video, &c).unwrap();
+                c
+            };
+            #[cfg(not(unix))]
+            let cez = video.clone();
+            let st = stopy_suboru(&cez).await.unwrap();
+            let nove = [stopa(&d, "cs", false, None)];
+            let r = vloz(&cez, &st, &nove, None, false).await.unwrap();
+            assert_eq!(r, Vlozenie::DoSuboru);
+            let m = std::fs::metadata(&video).unwrap();
+            assert_eq!(m.modified().unwrap(), cas, "{pripona}: čas zmeny");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(m.permissions().mode() & 0o777, 0o640);
+                assert!(std::fs::symlink_metadata(&cez).unwrap().is_symlink());
+            }
+            assert_eq!(stopy_suboru(&video).await.unwrap().stopy.len(), 3);
+            assert_eq!(nahradenie::pocet_zmien(&video), 1);
+            // volajúci počíta so starými stopami
+            let e = vloz(&video, &st, &nove, None, false).await;
+            assert!(e.is_err_and(|e| e.to_string().contains("medzitým")));
+            // len na čítanie
+            let prava = m.permissions();
+            let mut p = prava.clone();
+            p.set_readonly(true);
+            std::fs::set_permissions(&video, p).unwrap();
+            let bajty = std::fs::read(&video).unwrap();
+            let v = Vymena {
+                stopa: 2,
+                nova: nove[0].clone(),
+            };
+            let r = vymen(&video, "", &[v], &CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(
+                matches!(&r, Vlozenie::Vedla(d) if d.contains("len na čítanie")),
+                "{r:?}"
+            );
+            let st = stopy_suboru(&video).await.unwrap();
+            let r = vloz(&video, &st, &nove, None, false).await.unwrap();
+            assert!(matches!(r, Vlozenie::Vedla(_)));
+            assert!(std::fs::read(&video).unwrap() == bajty);
+            assert_eq!(mena(&d), ["Film.cs.srt", &format!("Film.{pripona}")]);
+            std::fs::set_permissions(&video, prava).unwrap();
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 }
