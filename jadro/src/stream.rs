@@ -320,6 +320,7 @@ pub async fn stiahni(
             povodny: None,
             predvolena: false,
             prepis: vec![],
+            znacka: None,
         });
     }
     udalosti::info(hlasic, "Spájam stopy…");

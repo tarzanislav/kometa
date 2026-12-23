@@ -951,6 +951,7 @@ async fn cez_ytdlp(
             povodny: None,
             predvolena: false,
             prepis: vec![],
+            znacka: None,
         });
     }
     let mut doplnky = super::doplnky::z_info(&info, volby).await;

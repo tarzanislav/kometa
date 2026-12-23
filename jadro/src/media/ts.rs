@@ -276,6 +276,7 @@ impl CitacTs {
                 kanaly: 0,
                 jazyk,
                 nazov: None,
+                znacka: None,
             });
             self.pidy.insert(pid, self.prudy.len());
             self.prudy.push(Prud {

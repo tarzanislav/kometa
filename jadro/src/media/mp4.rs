@@ -209,6 +209,7 @@ fn info_stopy(stsd: &[u8], tkhd: &[u8]) -> Vysledok<Option<InfoStopy>> {
             kanaly: 0,
             jazyk: None,
             nazov: None,
+            znacka: None,
         }));
     }
     let telo = &stsd[z.obsah as usize..z.koniec as usize];
@@ -325,6 +326,7 @@ fn info_stopy(stsd: &[u8], tkhd: &[u8]) -> Vysledok<Option<InfoStopy>> {
         kanaly,
         jazyk: None,
         nazov: None,
+        znacka: None,
     }))
 }
 
@@ -362,6 +364,19 @@ fn nazov_stopy(d: &[u8]) -> Option<String> {
         .trim()
         .to_string();
     (!t.is_empty()).then_some(t)
+}
+
+/// Vlastná značka stopy z `udta` (box `uuid`, pozri [`super::mp4zapis::ZNACKA_STOPY`]).
+fn znacka_stopy(trak: &[u8]) -> Option<String> {
+    let udta = najdi(trak, 0, trak.len(), b"udta")?;
+    deti(udta, 0, udta.len())
+        .into_iter()
+        .filter(|b| &b.typ == b"uuid")
+        .find_map(|b| {
+            udta[b.obsah as usize..b.koniec as usize]
+                .strip_prefix(&super::mp4zapis::ZNACKA_STOPY[..])
+                .and_then(super::znacka_z_bajtov)
+        })
 }
 
 /// Vzorka tx3g/text → text titulku (UTF-8 alebo UTF-16 so značkou poradia); None = bez textu.
@@ -642,6 +657,7 @@ impl CitacMp4 {
             };
             info.jazyk = jazyk_mdhd(jazyk);
             info.nazov = vnorene(t, &[b"udta", b"name"]).and_then(nazov_stopy);
+            info.znacka = znacka_stopy(t);
             if info.kodek == Kodek::Mp3 && info.frekvencia == 0 {
                 info.frekvencia = 44100;
             }

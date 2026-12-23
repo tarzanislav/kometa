@@ -201,6 +201,7 @@ impl CitacSrt {
                 kanaly: 0,
                 jazyk: None,
                 nazov: None,
+                znacka: None,
             }],
             titulky: titulky.into_iter(),
         })

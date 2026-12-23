@@ -1051,6 +1051,7 @@ async fn vykonaj(v: &Arc<Vnutro>, l: &mut Listok, zrus: &CancellationToken) -> V
                 cesta: priecinok.join(&t.subor),
                 povod: t.povod(),
                 original: t.original,
+                znacka: None,
             })
             .collect();
         let povodne = vloz::stopy_suboru(&video).await?;
@@ -1801,6 +1802,7 @@ pub async fn preloz_subor(
                 cesta: c,
                 povod,
                 original: false,
+                znacka: None,
             });
         }
         let s3 = subor.to_path_buf();
