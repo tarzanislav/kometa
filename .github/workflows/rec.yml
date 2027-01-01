@@ -7,9 +7,9 @@ name: Rec – prepis reči
 on:
   push:
     branches: [main]
-    paths: ['rec/**', 'jadro/src/rec/**', 'tests/test_rec.py', '.cargo/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/rec.yml']
+    paths: ['rec/**', 'jadro/src/rec/**', 'tests/test_rec.py', 'tools/skuska-dabingu/**', '.cargo/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/rec.yml']
   pull_request:
-    paths: ['rec/**', 'jadro/src/rec/**', 'tests/test_rec.py', '.cargo/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/rec.yml']
+    paths: ['rec/**', 'jadro/src/rec/**', 'tests/test_rec.py', 'tools/skuska-dabingu/**', '.cargo/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/rec.yml']
 
 permissions:
   contents: read
@@ -71,12 +71,21 @@ jobs:
           if grep -q '%zmm' kod.txt; then
             echo "::error::kometa-rec obsahuje inštrukcie AVX-512."; grep -m5 '%zmm' kod.txt; exit 1
           fi
-      - name: Veľkosť programu
+      - name: Balíček na skúšku dabingu (programy a skript, bez modelov)
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          cargo build --release --locked -p kometa-rec
-          ls -la target/rec/release/kometa-rec.exe
+          cargo build --release --locked -p kometa-rec -p kometa-jadro
+          ls -la target/rec/release/*.exe
+          mkdir balik
+          cp target/rec/release/kometa.exe target/rec/release/kometa-rec.exe tools/skuska-dabingu/* LICENSE THIRD-PARTY-LICENSES.md balik/
+          cp -r licencie balik/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows'
+        with:
+          name: skuska-dabingu-windows
+          path: balik/
+          retention-days: 30
       - name: FFmpeg (len na skúšku)
         shell: bash
         run: |
@@ -97,3 +106,23 @@ jobs:
           cp "target/rec/release/kometa-rec$e" target/rec/debug/
           py=python3; [ "$RUNNER_OS" = Windows ] && py=python
           $py tests/test_rec.py target/rec/debug
+      - name: Skript skúšky dabingu (vopred dané slová namiesto modelov)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item target/rec/debug/kometa.exe, target/rec/debug/kometa-rec.exe balik/ -Force
+          $m = New-Item -ItemType Directory balik/modely
+          $t = '{"falosny":true,"useky":[[800,2200]],"slova":[[1000,1300,"Dobry"],[1350,1700,"den."]]}'
+          foreach ($x in 'canary-1b-v2-Q8_0.gguf', 'parakeet-ultra-Q8_0.gguf', 'whisper-large-v3-Q8_0.gguf', 'vad.json') {
+            [IO.File]::WriteAllText("$($m.FullName)\$x", $t)
+          }
+          $env:KOMETA_REC_FALOSNY_VAD = "$($m.FullName)\vad.json"
+          $v = Join-Path $env:RUNNER_TEMP 'Môj film.mkv'
+          ffmpeg -hide_banner -loglevel error -f lavfi -i 'sine=440:d=5' -metadata:s:a:0 language=cze $v
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File balik/skuska.ps1 -Video $v -Jazyk cs -Ticho
+          if ($LASTEXITCODE -ne 0) { throw 'Skript skúšky zlyhal.' }
+          Get-Content -Encoding UTF8 (Get-ChildItem balik/vysledky/*.cs.srt).FullName
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File balik/skuska.ps1 -Video $v -Jazyk sk -Ticho
+          if ($LASTEXITCODE -ne 1) { throw 'Chýbajúci slovenský model mal skončiť vetou.' }
+          exit 0
