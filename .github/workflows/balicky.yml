@@ -103,11 +103,16 @@ jobs:
           d="$RUNNER_TEMP/kontrola"; mkdir "$d"
           over() { ls -la "$1"; [ -x "$1" ] || { echo "::error::$1 sa nedá spustiť."; exit 1; }
                    "$1" info | tee "$d/info.json"; grep -q "\"verzia\":\"$v\"" "$d/info.json" || { echo "::error::$1 má inú verziu."; exit 1; }; }
+          # premenné pre skúšky (vlastnosť „skusky“) v dodaných programoch nesmú byť
+          bez_skusok() { grep -aq KOMETA_PRIECINOK "$1" || { echo "::error::$1 sa nedá skontrolovať."; exit 1; }
+                         if grep -aoE 'KOMETA_(REC_KATALOG|AKTUALIZACIE_(ZAKLAD|BALIK|SKUSKA))' "$1" | sort -u | grep .; then
+                           echo "::error::$1 má zapnuté premenné pre skúšky."; exit 1; fi; echo "$1: premenné pre skúšky vypnuté"; }
           case "$RUNNER_OS" in
             Windows)
               kam="$(cygpath -w "$d")\\Kometa"
               MSYS2_ARG_CONV_EXCL='*' "dist/Kometa-$v-windows-x64-setup.exe" /S "/D=$kam"
               for p in "$d"/Kometa/*.exe dist/kometa-*noGUI.exe; do echo "$p: $(grep -aoiE "(vcruntime|msvcp|vcomp)[0-9_]*\.dll" "$p" | sort -u | tr "\n" " ")"; done
+              bez_skusok "$d/Kometa/kometa-aplikacia.exe"; bez_skusok "dist/kometa-$v-windows-x64-noGUI.exe"
               over "$d/Kometa/kometa-rec.exe"; over "dist/kometa-rec-$v-windows-x64.exe"
               MSYS2_ARG_CONV_EXCL='*' "$d/Kometa/uninstall.exe" /S "_?=$kam"
               [ ! -e "$d/Kometa/kometa-rec.exe" ] || { echo "::error::Odinštalovanie nechalo pomocníka."; exit 1; } ;;
@@ -115,6 +120,7 @@ jobs:
               hdiutil attach -quiet -nobrowse -readonly -mountpoint "$d/dmg" "dist/Kometa-$v-macos.dmg"
               ditto "$d/dmg/Kometa.app" "$d/Kometa.app"; hdiutil detach -quiet "$d/dmg"
               p="$d/Kometa.app/Contents/MacOS/kometa-rec"
+              bez_skusok "$d/Kometa.app/Contents/MacOS/kometa-aplikacia"; bez_skusok "dist/kometa-$v-macos-noGUI"
               over "$p"; lipo "$p" -verify_arch arm64 x86_64
               codesign --verify --deep --strict --verbose=2 "$d/Kometa.app"
               otool -l "$p" | grep -A3 'minos\|LC_VERSION_MIN' | head -8
@@ -124,6 +130,7 @@ jobs:
               a="$PWD/dist/Kometa-$v-linux-x86_64.AppImage"; chmod +x "$a"
               (cd "$d" && "$a" --appimage-extract >/dev/null); over "$d/squashfs-root/usr/bin/kometa-rec"
               over "dist/kometa-rec-$v-linux-x86_64"
+              for x in "$d/deb/usr/bin/kometa-aplikacia" "$d/squashfs-root/usr/bin/kometa-aplikacia" "dist/kometa-$v-linux-x86_64-noGUI"; do bez_skusok "$x"; done
               objdump -p "$d/deb/usr/bin/kometa-rec" | grep NEEDED ;;
           esac
 

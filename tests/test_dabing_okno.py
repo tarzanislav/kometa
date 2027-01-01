@@ -5,7 +5,7 @@ Modely, rad, pauza, reštart, zrušenie, plný disk, chránené položky, vlože
 stopy, nahradenie a vrátenie. „Modely“ sú súbory s vopred danými slovami pre pomocníka zostaveného
 s vlastnosťou `falosny` (ako v test_rec.py):
 
-    cargo build -p kometa-jadro && cargo build -p kometa-rec --features falosny
+    cargo build -p kometa-jadro --features skusky && cargo build -p kometa-rec --features falosny
     python3 tests/test_dabing_okno.py [priečinok s programami]
 
 Potrebuje ffmpeg a ffprobe. S Playwrightom (Chromium) vyskúša aj rozhranie.
@@ -428,6 +428,7 @@ def rad():
         u = o.hotovo()
         ok("po páde pokračuje sám až do konca", u[film.name]["stav"] == "hotovo" and u["a.mkv"]["stav"] == "hotovo" and titulky(a) == [("cze", REC, 0, 0)], u)
         ok("zrušené (čakajúce aj bežiace): video nedotknuté", u["b.mkv"]["stav"] == u["c.mkv"]["stav"] == "zrusene" and sucet(b) == pred and not titulky(c), u)
+        ok("po zrušení nič rozpracované neostalo (text ani zvuk)", not list((domov / "rec/praca").iterdir()), list((domov / "rec/praca").rglob("*")))
         ok("rad na disku je prázdny", not list((domov / "rec/rad").glob("*.json")), list((domov / "rec/rad").iterdir()))
         o.data("dabing_vycistit")
         ok("vyčistiť skončené", not o.data("stav")["dabing"]["ulohy"])
@@ -471,6 +472,38 @@ def rad():
         u = o.hotovo()
         ok("zmenené video ostane tak, titulky sú vedľa", u["c.mkv"]["stav"] == "vedla" and "zmenilo" in u["c.mkv"]["dovod"] and sucet(c) == pred
            and Path(u["c.mkv"]["vysledok"]).is_file(), u)
+        # iné video pod tým istým menom: titulky k nemu nepatria
+        iny = k / "iny"
+        iny.mkdir()
+        e = video(iny / "e.mkv")
+        o.pridaj(e)
+        o.cakaj(lambda s: okien() >= 1, 30)
+        o.zabi()
+        l = next((domov / "rec/rad").glob("*.json"))
+        d = json.loads(l.read_text(encoding="utf-8"))
+        srt(domov / "rec/rad" / f"{d['id']}.srt", ["Hotový prepis."])
+        l.write_text(json.dumps(d | {"stav": "prepisane"}), encoding="utf-8")
+        ffmpeg("-f", "lavfi", "-i", "testsrc=s=128x96:r=10:d=5", "-f", "lavfi", "-i", "sine=f=900:d=5", "-metadata:s:a:0", "language=cze",
+               "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "libopus", e)
+        pred = sucet(e)
+        o = Okno(domov)
+        u = o.hotovo()["e.mkv"]
+        ok("iné video s tým istým menom: nič vedľa neho, úloha zastaví s vetou", u["stav"] == "chyba" and "iné video" in u["dovod"]
+           and sucet(e) == pred and [x.name for x in iny.iterdir()] == ["e.mkv"], (u, list(iny.iterdir())))
+        o.data("dabing_zrusit", u["id"])
+        # pri štarte: práca a prepis bez lístka preč, práca príkazu „kometa prepis“ ostane
+        praca = domov / "rec/praca"
+        for meno, uloha in (("okno", "nieje1"), ("prikaz", None)):
+            (praca / meno).mkdir(parents=True)
+            (praca / meno / "model.jsonl").write_text("text", encoding="utf-8")
+            if uloha:
+                (praca / meno / "uloha.txt").write_text(uloha, encoding="utf-8")
+        srt(domov / "rec/rad/nieje1.srt", ["zvyšok"])
+        o.zabi()
+        o = Okno(domov)
+        o.data("stav")
+        ok("pri štarte sa uprace práca bez lístka, nie práca príkazu", [x.name for x in praca.iterdir()] == ["prikaz"]
+           and not list((domov / "rec/rad").glob("*.srt")), list(praca.iterdir()))
         # chyba prepisu a skúsiť znova
         d = video(k / "d.mkv")
         (D / "vad.json").write_bytes(model(useky=[]))
@@ -483,6 +516,45 @@ def rad():
         ok("skúsiť znova", u["stav"] == "hotovo", u)
     finally:
         o.zabi()
+
+
+def dve_komety():
+    print("Dve Komety nad jedným priečinkom")
+    k = D / "dve"
+    a, b, c, d = (video(k / f"{x}.mkv") for x in "abcd")
+    domov = priprav_domov("dve-domov", spomal=900)
+    o1 = Okno(domov)
+    o2 = None
+    try:
+        pripraveny(o1)
+        o1.pridaj(a, b, c, d)
+        o1.cakaj(lambda s: s["dabing"]["bezi"], 20)
+        o2 = Okno(domov)
+        u = {x["nazov"]: x for x in o2.data("stav")["dabing"]["ulohy"]}
+        ok("druhá vidí rad", sorted(u) == ["a.mkv", "b.mkv", "c.mkv", "d.mkv"], u)
+        pred = {x: sucet(x) for x in (b, c)}
+        # zrušenie čakajúcej z druhej Komety, potom pauza a pokračovanie
+        o2.data("dabing_zrusit", u["b.mkv"]["id"])
+        o2.data("dabing_pozastavit")
+        s = o1.cakaj(lambda s: not s["dabing"]["bezi"], 15)["dabing"]
+        ok("pauza z druhej Komety zastaví prvú", s["pauza"] and not s["bezi"], s)
+        o1.data("dabing_pokracovat")
+        o1.cakaj(lambda s: s["dabing"]["bezi"] == u["c.mkv"]["id"], 40)
+        # zrušenie práve bežiacej z druhej Komety
+        o2.data("dabing_zrusit", u["c.mkv"]["id"])
+        o2.data("dabing_pokracovat")
+        h1 = o1.hotovo()
+        ok("zrušené v druhej prvá neurobí ani neobnoví", h1["b.mkv"]["stav"] == h1["c.mkv"]["stav"] == "zrusene"
+           and all(sucet(x) == y for x, y in pred.items()), h1)
+        ok("ostatné sa dokončia práve raz", titulky(a) == [("cze", REC, 0, 0)] and titulky(d) == [("cze", REC, 0, 0)], (titulky(a), titulky(d)))
+        h2 = o2.hotovo()
+        ok("druhá hotové neopakuje a nič nenechá vedľa", not any(x["stav"] in ("caka", "bezi", "chyba", "vedla") for x in h2.values())
+           and sorted(x.name for x in k.iterdir()) == ["a.mkv", "b.mkv", "c.mkv", "d.mkv"], (h2, list(k.iterdir())))
+        ok("rad aj práca sú prázdne", not list((domov / "rec/rad").glob("*.json")) and not list((domov / "rec/praca").iterdir()))
+    finally:
+        o1.zabi()
+        if o2:
+            o2.zabi()
 
 
 def plny_disk():
@@ -594,7 +666,7 @@ if __name__ == "__main__":
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     vad()
     try:
-        for f in (modely, vlozenie, rad, plny_disk, rozhranie):
+        for f in (modely, vlozenie, rad, dve_komety, plny_disk, rozhranie):
             f()
     finally:
         shutil.rmtree(D, ignore_errors=True)

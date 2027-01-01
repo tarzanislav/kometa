@@ -100,7 +100,7 @@ jobs:
         env:
           PYTHONUTF8: '1'
         run: |
-          cargo build --locked -p kometa-jadro
+          cargo build --locked -p kometa-jadro --features skusky
           cargo build --release --locked -p kometa-rec --features falosny
           e=""; [ "$RUNNER_OS" = Windows ] && e=.exe
           cp "target/rec/release/kometa-rec$e" target/rec/debug/

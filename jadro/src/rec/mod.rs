@@ -76,6 +76,8 @@ pub struct Ziadost {
     /// presný režim bez tretieho modelu (čeština niekoľkonásobne rýchlejšie, o niečo menej presne)
     pub bez_tretieho: bool,
     pub vlakna: Option<usize>,
+    /// id úlohy okna: jej rozpracovaná práca sa po zrušení zmaže ([`zmaz_pracu`])
+    pub uloha: Option<String>,
 }
 
 /// Priebeh pre človeka: čo sa robí a podiel 0–1.
@@ -179,6 +181,30 @@ impl Praca {
 
     fn citaj<T: for<'a> Deserialize<'a>>(&self, meno: &str) -> Option<T> {
         serde_json::from_slice(&std::fs::read(self.dir.join(meno)).ok()?).ok()
+    }
+}
+
+/// Súbor v priečinku práce s id úlohy okna. Práca bez neho patrí príkazu `kometa prepis`.
+const ULOHA: &str = "uloha.txt";
+
+fn prace_uloh() -> Vec<(PathBuf, String)> {
+    std::fs::read_dir(koren().join("praca"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|d| {
+            let id = std::fs::read_to_string(d.path().join(ULOHA)).ok()?;
+            Some((d.path(), id))
+        })
+        .collect()
+}
+
+/// Zmaže rozpracovaný text aj zvuk úloh okna, pre ktoré `ma_zmiznut` povie áno (podľa id).
+pub fn zmaz_pracu(ma_zmiznut: impl Fn(&str) -> bool) {
+    for (dir, id) in prace_uloh() {
+        if ma_zmiznut(&id) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 
@@ -359,7 +385,15 @@ pub async fn prepis(
     let p = Pomocnik::najdi(vlakna(z))?;
     p.over().await?;
     let zdroj = zvuk::zdroj(ff, &z.subor, &z.jazyk, z.stopa).await?;
-    let praca = Praca::otvor(&kluc(z, zdroj.vyber.poradie, &modely)?, zrus, priebeh).await?;
+    let k = kluc(z, zdroj.vyber.poradie, &modely)?;
+    let praca = Praca::otvor(&k, zrus, priebeh).await?;
+    if let Some(id) = &z.uloha {
+        // prácu, ktorú začal príkaz `kometa prepis`, si okno neprivlastní
+        let dir = &praca.dir;
+        if dir.join(ULOHA).is_file() || std::fs::read_dir(dir)?.next().is_none() {
+            std::fs::write(dir.join(ULOHA), id)?;
+        }
+    }
 
     priebeh("Pripravujem zvuk…", 0.0);
     let (raw, ms) = zvuk::priprav(ff, &z.subor, &zdroj.vyber, &praca.dir, zrus).await?;

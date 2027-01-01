@@ -19,6 +19,7 @@
 
 use super::Vnutro;
 use crate::chyba::{Chyba, Vysledok};
+use crate::skusky::premenna;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -53,10 +54,13 @@ impl Balik {
     /// Spôsob inštalácie podľa okna („aplikacia“ = Tauri, inak samostatný program) a systému.
     pub fn zisti(okno: &str) -> Balik {
         // skúška: spôsob sa dá určiť zvonka (inak by testovací program z cargo bol „vývojový“)
-        if std::env::var_os("KOMETA_AKTUALIZACIE_ZAKLAD").is_some() {
-            match std::env::var("KOMETA_AKTUALIZACIE_BALIK").as_deref() {
-                Ok("instalator") => return Balik::Instalator,
-                Ok("program") => return Balik::Program,
+        if premenna!("KOMETA_AKTUALIZACIE_ZAKLAD").is_some() {
+            match premenna!("KOMETA_AKTUALIZACIE_BALIK")
+                .as_ref()
+                .and_then(|x| x.to_str())
+            {
+                Some("instalator") => return Balik::Instalator,
+                Some("program") => return Balik::Program,
                 _ => {}
             }
         }
@@ -159,11 +163,13 @@ pub fn novsia(a: &str, b: &str) -> bool {
 }
 
 fn skuska() -> bool {
-    std::env::var("KOMETA_AKTUALIZACIE_SKUSKA").is_ok_and(|x| x == "1")
+    premenna!("KOMETA_AKTUALIZACIE_SKUSKA").is_some_and(|x| x == "1")
 }
 
 fn adresa() -> String {
-    std::env::var("KOMETA_AKTUALIZACIE_ZAKLAD").unwrap_or_else(|_| ADRESA.into())
+    premenna!("KOMETA_AKTUALIZACIE_ZAKLAD")
+        .and_then(|x| x.into_string().ok())
+        .unwrap_or_else(|| ADRESA.into())
 }
 
 fn priecinok(v: &Vnutro) -> PathBuf {
@@ -323,7 +329,7 @@ pub fn spusti(v: &Arc<Vnutro>) {
     }
     let v2 = v.clone();
     v.rt_spawn(async move {
-        let prvy = if std::env::var_os("KOMETA_AKTUALIZACIE_ZAKLAD").is_some() {
+        let prvy = if premenna!("KOMETA_AKTUALIZACIE_ZAKLAD").is_some() {
             Duration::from_millis(300)
         } else {
             Duration::from_secs(8)
@@ -680,6 +686,16 @@ fn spusti_po_skonceni(prikaz: &str) -> Vysledok<()> {
 #[cfg(test)]
 mod testy {
     use super::*;
+
+    /// Dodaná Kometa (bez vlastnosti `skusky`) premenné zo skúšok neberie.
+    #[cfg(not(feature = "skusky"))]
+    #[test]
+    fn adresa_vydani_sa_zvonka_nezmeni() {
+        std::env::set_var("KOMETA_AKTUALIZACIE_ZAKLAD", "http://127.0.0.1:1/podvrh");
+        std::env::set_var("KOMETA_AKTUALIZACIE_BALIK", "program");
+        assert_eq!(adresa(), ADRESA);
+        assert_eq!(Balik::zisti("aplikacia"), Balik::Rucne); // zostavenie z cargo
+    }
 
     #[test]
     fn porovnanie_verzii() {

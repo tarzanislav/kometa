@@ -21,6 +21,7 @@ pub mod licencie;
 pub mod media;
 pub mod preklad;
 pub mod rec;
+mod skusky;
 pub mod sluzba;
 pub mod spajanie;
 pub mod stream;

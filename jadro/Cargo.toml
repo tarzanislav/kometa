@@ -16,6 +16,10 @@ path = "src/lib.rs"
 name = "kometa"
 path = "src/main.rs"
 
+[features]
+# premenné prostredia pre skúšky (src/skusky.rs) – v dodanej Komete vypnuté, balicky.yml to kontroluje
+skusky = []
+
 [dependencies]
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "signal", "process"] }

@@ -6,7 +6,7 @@ reštarte), skener a stránku s viacerými videami, yt-dlp (vlastnou cestou bez 
 yt-dlp), doinštalovanie yt-dlp s kontrolou SHA-256, Webshare a Fastshare na simulovaných serveroch
 a – ak je nainštalovaný Playwright – aj rozhranie v Chromiu.
 
-    python tests/test_jadro_okno.py          (po `cargo build --release` v koreni repozitára)
+    python tests/test_jadro_okno.py          (po `cargo build --release -p kometa-jadro --features skusky`)
 """
 import hashlib
 import http.server

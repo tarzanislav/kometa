@@ -50,6 +50,9 @@ pub struct Listok {
     pub velkost: u64,
     pub zmenene_ms: u64,
     pub trvanie_ms: i64,
+    /// odtlačok začiatku zvuku pri prepise – spozná iné video pod tým istým menom
+    #[serde(default)]
+    pub zvuk: String,
     /// „cs“ / „sk“
     pub jazyk: String,
     /// zvuková stopa od 1
@@ -120,6 +123,14 @@ fn listky() -> Vec<Listok> {
     out
 }
 
+/// Uloží lístok úlohy, ktorá ešte platí. Keď ho medzitým zmazala druhá Kometa (zrušenie), neobnoví ho.
+fn uloz_platny(l: &Listok) -> Vysledok<()> {
+    if !subor_listka(&l.id).is_file() {
+        return Err(Chyba::Pauza);
+    }
+    uloz_listok(l)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Stav pre okno
 // ---------------------------------------------------------------------------------------------
@@ -151,6 +162,8 @@ pub struct StavDabingu {
     bezi: Option<(String, CancellationToken)>,
     pracovnik: bool,
     pauza: bool,
+    /// pauza sa nedala zapísať na disk – platí aspoň tu
+    pauza_len_tu: bool,
     zrusene: HashSet<String>,
     /// prehľadávanie súborov: hotové, spolu
     hladanie: Option<(usize, usize)>,
@@ -508,6 +521,7 @@ pub struct NaDabing {
 
 /// Zaradí videá do radu.
 pub fn pridaj(v: &Arc<Vnutro>, polozky: Vec<NaDabing>) -> Vysledok<Value> {
+    zosulad_s_diskom(&mut v.dabing.lock().unwrap());
     let (rezim, malo_pamate) = volby(&v.nastavenia.lock().unwrap());
     if v.nastroje.ffmpeg().is_none() {
         return Err(chyba_ffmpeg());
@@ -556,8 +570,11 @@ pub fn pridaj(v: &Arc<Vnutro>, polozky: Vec<NaDabing>) -> Vysledok<Value> {
         };
         uloz_listok(&l)?;
         let mut s = v.dabing.lock().unwrap();
-        s.ulohy.push(uloha_z_listka(&l));
-        s.listky.push(l);
+        // pracovník ho medzitým mohol načítať z disku sám
+        if !s.listky.iter().any(|x| x.id == l.id) {
+            s.ulohy.push(uloha_z_listka(&l));
+            s.listky.push(l);
+        }
         pridane += 1;
     }
     if pridane > 0 {
@@ -583,23 +600,73 @@ fn subor_pauzy() -> PathBuf {
 
 /// Po štarte Komety: obnoví rad z disku a pokračuje (ak ho človek nepozastavil).
 pub fn obnov(v: &Arc<Vnutro>) {
-    let nacitane = listky();
-    {
-        let mut s = v.dabing.lock().unwrap();
-        s.ulohy = nacitane.iter().map(uloha_z_listka).collect();
-        s.listky = nacitane;
-        s.pauza = subor_pauzy().is_file();
-    }
+    zosulad_s_diskom(&mut v.dabing.lock().unwrap());
+    uprac_bez_listka();
     oznac_polozky(v);
     rozbehni(v);
 }
 
+/// Po páde alebo zrušení v druhej Komete: rozpracované časti a prepisy úloh, ktoré už nie sú v rade.
+fn uprac_bez_listka() {
+    rec::zmaz_pracu(|id| !subor_listka(id).is_file());
+    for p in std::fs::read_dir(priecinok_radu())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let p = p.path();
+        if p.extension().is_some_and(|x| x == "srt") && !p.with_extension("json").is_file() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Rad v pamäti podľa disku – nad tým istým priečinkom môže bežať aj druhá Kometa. Čo na disku už nie
+/// je, dokončila alebo zrušila ona; čo pribudlo, sa pridá; platí aj jej pauza.
+fn zosulad_s_diskom(s: &mut StavDabingu) {
+    s.pauza = s.pauza_len_tu || subor_pauzy().is_file();
+    let bezi = s.bezi.as_ref().map(|b| b.0.clone());
+    let mut nove = listky();
+    for l in std::mem::take(&mut s.listky) {
+        if nove.iter().any(|x| x.id == l.id) {
+            continue;
+        }
+        // bežiacu ukončí jej vlastný postup; lístok, ktorý sa len nedal prečítať, ostáva
+        if bezi.as_ref() == Some(&l.id) || subor_listka(&l.id).is_file() {
+            nove.push(l);
+            continue;
+        }
+        s.uprav(&l.id, |u| {
+            u.stav = "zrusene".into();
+            u.text.clear();
+            u.podiel = None;
+            u.dovod = INA_KOMETA.into();
+        });
+    }
+    nove.sort_by(|a, b| a.vytvorene.total_cmp(&b.vytvorene));
+    for l in &nove {
+        match s.ulohy.iter_mut().find(|u| u.id == l.id) {
+            None => s.ulohy.push(uloha_z_listka(l)),
+            Some(u) if matches!(u.stav.as_str(), "caka" | "chyba") => {
+                if (u.stav == "chyba") != (l.stav == "chyba") {
+                    *u = uloha_z_listka(l);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    s.listky = nove;
+}
+
+const INA_KOMETA: &str = "Dokončila alebo zrušila ju druhá spustená Kometa.";
+
 /// Pozastaví rad: bežiaci prepis sa zastaví a neskôr pokračuje tam, kde skončil.
 pub fn pozastav(v: &Vnutro) {
-    let _ =
+    let zapis =
         std::fs::create_dir_all(priecinok_radu()).and_then(|()| std::fs::write(subor_pauzy(), ""));
     let mut s = v.dabing.lock().unwrap();
     s.pauza = true;
+    s.pauza_len_tu = zapis.is_err();
     if let Some((_, z)) = &s.bezi {
         z.cancel();
     }
@@ -607,12 +674,15 @@ pub fn pozastav(v: &Vnutro) {
 
 pub fn pokracuj(v: &Arc<Vnutro>) {
     let _ = std::fs::remove_file(subor_pauzy());
-    v.dabing.lock().unwrap().pauza = false;
+    {
+        let mut s = v.dabing.lock().unwrap();
+        s.pauza_len_tu = false;
+        zosulad_s_diskom(&mut s);
+    }
     rozbehni(v);
 }
 
-/// Zruší úlohu. Video ostane, ako je, a hotový prepis sa zmaže. (Rozpracované časti v priečinku práce
-/// čaká bežné upratanie – pri novom zaradení toho istého videa sa použijú.)
+/// Zruší úlohu. Video ostane, ako je; hotový aj rozpracovaný prepis a zvuk sa zmažú.
 pub fn zrus(v: &Arc<Vnutro>, id: &str) -> bool {
     let (bola, bezi) = {
         let mut s = v.dabing.lock().unwrap();
@@ -636,6 +706,7 @@ pub fn zrus(v: &Arc<Vnutro>, id: &str) -> bool {
 pub fn znova(v: &Arc<Vnutro>, id: &str) -> Vysledok<bool> {
     let l = {
         let mut s = v.dabing.lock().unwrap();
+        zosulad_s_diskom(&mut s);
         let Some(l) = s
             .listky
             .iter_mut()
@@ -673,6 +744,7 @@ pub fn vycisti(v: &Vnutro) {
 /// Úloha skončila natrvalo: lístok preč, stav do okna.
 fn ukonci(v: &Arc<Vnutro>, id: &str, stav: &str, dovod: &str, vysledok: Option<&Path>) {
     zmaz_listok(id);
+    rec::zmaz_pracu(|x| x == id);
     {
         let mut s = v.dabing.lock().unwrap();
         s.listky.retain(|l| l.id != id);
@@ -702,22 +774,33 @@ fn rozbehni(v: &Arc<Vnutro>) {
     v.rt_spawn(async move { pracuj(v2).await });
 }
 
-/// Zámok radu: dve spustené Komety nerobia tú istú prácu.
-async fn zamok_radu(v: &Vnutro) -> Option<std::fs::File> {
+/// Zámok radu: dve spustené Komety nerobia tú istú prácu. `Err` = počas čakania práca zmizla (spravila
+/// ju druhá Kometa) alebo je pauza – pracovník končí.
+async fn zamok_radu(v: &Vnutro) -> Result<Option<std::fs::File>, ()> {
     let _ = std::fs::create_dir_all(priecinok_radu());
-    let f = std::fs::OpenOptions::new()
+    let Ok(f) = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(priecinok_radu().join("zamok"))
-        .ok()?;
+    else {
+        return Ok(None);
+    };
     loop {
         match f.try_lock() {
-            Ok(()) => return Some(f),
-            Err(std::fs::TryLockError::Error(_)) => return None,
+            Ok(()) => return Ok(Some(f)),
+            Err(std::fs::TryLockError::Error(_)) => return Ok(None),
             Err(std::fs::TryLockError::WouldBlock) => {
-                if v.dabing.lock().unwrap().pauza {
-                    return None;
+                let koniec = {
+                    let mut s = v.dabing.lock().unwrap();
+                    zosulad_s_diskom(&mut s);
+                    let koniec = s.pauza || s.listky.iter().all(|l| l.stav == "chyba");
+                    s.pracovnik = !koniec;
+                    koniec
+                };
+                oznac_polozky(v);
+                if koniec {
+                    return Err(());
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
@@ -726,11 +809,14 @@ async fn zamok_radu(v: &Vnutro) -> Option<std::fs::File> {
 }
 
 async fn pracuj(v: Arc<Vnutro>) {
-    let _zamok = zamok_radu(&v).await;
+    let Ok(_zamok) = zamok_radu(&v).await else {
+        return;
+    };
     let (mut ok, mut spolu) = (0, 0);
     loop {
         let dalsi = {
             let mut s = v.dabing.lock().unwrap();
+            zosulad_s_diskom(&mut s);
             let l = s.listky.iter().find(|l| l.stav != "chyba").cloned();
             match l.filter(|_| !s.pauza) {
                 Some(l) => {
@@ -744,6 +830,7 @@ async fn pracuj(v: Arc<Vnutro>) {
                 }
             }
         };
+        oznac_polozky(&v);
         let Some((l, z)) = dalsi else { break };
         spolu += 1;
         ok += usize::from(uloha(&v, l, z).await);
@@ -761,6 +848,32 @@ async fn pracuj(v: Arc<Vnutro>) {
         v.zapis(format!("🏁 {t}"));
         v.prostredie
             .oznam_so_strankou("Kometa – titulky z dabingu", &t, "preklady");
+    }
+}
+
+/// Kým úloha beží: zrušenie alebo pauza z druhej Komety ju zastaví.
+async fn sleduj_disk(v: Arc<Vnutro>, id: String, zrus: CancellationToken) {
+    let mut chyba = 0;
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // dvakrát po sebe: pri prepisovaní lístka môže súbor na okamih chýbať
+        chyba = if subor_listka(&id).is_file() {
+            0
+        } else {
+            chyba + 1
+        };
+        let pauza = subor_pauzy().is_file();
+        if chyba < 2 && !pauza {
+            continue;
+        }
+        let mut s = v.dabing.lock().unwrap();
+        if chyba >= 2 {
+            s.zrusene.insert(id);
+        } else {
+            s.pauza = true;
+        }
+        zrus.cancel();
+        return;
     }
 }
 
@@ -792,6 +905,7 @@ async fn uloha(v: &Arc<Vnutro>, mut l: Listok, zrus: CancellationToken) -> bool 
         },
         None,
     );
+    let strazca = tokio::spawn(sleduj_disk(v.clone(), id.clone(), zrus.clone()));
     let r = {
         let praca = tokio::select! {
             p = ulohy::TAZKA_PRACA.lock() => Some(p),
@@ -802,7 +916,8 @@ async fn uloha(v: &Arc<Vnutro>, mut l: Listok, zrus: CancellationToken) -> bool 
             None => Err(Chyba::Pauza),
         }
     };
-    let zrusena = v.dabing.lock().unwrap().zrusene.remove(&id);
+    strazca.abort();
+    let zrusena = v.dabing.lock().unwrap().zrusene.remove(&id) || !subor_listka(&id).is_file();
     let nazov = l.nazov();
     match r {
         Ok(k) => {
@@ -829,7 +944,7 @@ async fn uloha(v: &Arc<Vnutro>, mut l: Listok, zrus: CancellationToken) -> bool 
             });
             true
         }
-        Err(Chyba::Pauza) if zrusena => {
+        Err(_) if zrusena => {
             ukonci(v, &id, "zrusene", "Zrušené – video ostalo, ako bolo.", None);
             v.zapis(format!("✖ {nazov} – titulky z dabingu zrušené"));
             false
@@ -880,12 +995,14 @@ async fn vykonaj(
             ));
         }
         l.stav = "bezi".into();
+        l.zvuk = odtlacok_zvuku(l.cesta(), l.stopa).await.unwrap_or_default();
         // prepisuje sa dnešný obsah súboru – od tejto chvíle sa už meniť nesmie
         if let Some((velkost, zmenene)) = odtlacok(l.cesta()) {
             (l.velkost, l.zmenene_ms) = (velkost, zmenene);
         }
-        uloz_listok(l)?;
+        uloz_platny(l)?;
         let z = rec::Ziadost {
+            uloha: Some(l.id.clone()),
             subor: l.cesta().to_path_buf(),
             jazyk: l.jazyk.clone(),
             rezim: l.rezim.unwrap_or(Rezim::Presny),
@@ -911,8 +1028,16 @@ async fn vykonaj(
         l.neiste = r.neiste;
         l.upozornenia = r.upozornenia;
         l.stav = "prepisane".into();
-        uloz_listok(l)?;
+        uloz_platny(l)?;
         zapamataj_rychlost(l, zaciatok.elapsed());
+    }
+    // tesne pred zásahom do videa: nezrušila alebo nepozastavila to medzitým druhá Kometa?
+    if !subor_listka(&l.id).is_file() {
+        return Err(Chyba::Pauza);
+    }
+    if subor_pauzy().is_file() {
+        v.dabing.lock().unwrap().pauza = true;
+        return Err(Chyba::Pauza);
     }
     hlas("Vkladám titulky do videa…", Some(0.98));
     let k = vloz_do_videa(l, zrus).await?;
@@ -932,7 +1057,7 @@ fn zosulad_ostatne(v: &Vnutro, l: &Listok) {
         x.id != l.id && x.video == l.video && (x.velkost, x.zmenene_ms) == (l.velkost, l.zmenene_ms)
     }) {
         (x.velkost, x.zmenene_ms) = (velkost, zmenene);
-        let _ = uloz_listok(x);
+        let _ = uloz_platny(x);
     }
 }
 
@@ -952,6 +1077,40 @@ fn zapamataj_rychlost(l: &Listok, cas: Duration) {
         *x * 0.5 + nova * 0.5
     };
     let _ = zapis_json_trvalo(&rec::koren().join("rychlost.json"), &r);
+}
+
+/// SHA-256 prvých asi 30 s zvukovej stopy (od 1) tak, ako je v súbore; `None` = súbor sa nedá prečítať.
+/// Zmena titulkov, značiek či prebalenie ho nemenia, iné video má iný.
+async fn odtlacok_zvuku(video: &Path, stopa: usize) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    const PAKETOV: usize = 1500;
+    let video = video.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let mut c = crate::media::otvor(&video).ok()?;
+        let i = (c.stopy().iter().enumerate())
+            .filter(|(_, s)| s.druh() == Druh::Zvuk)
+            .nth(stopa.checked_sub(1)?)?
+            .0;
+        let (mut h, mut n) = (Sha256::new(), 0);
+        while n < PAKETOV {
+            let Some(x) = c.dalsia().ok()? else { break };
+            if x.stopa == i {
+                h.update(&x.data);
+                n += 1;
+            }
+        }
+        (n > 0).then(|| h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Je vo videu stopa, ktorú vložila úloha `id`?
+fn je_od_ulohy(stopy: &[crate::media::InfoStopy], jazyk: &str, id: &str) -> bool {
+    stopy
+        .iter()
+        .any(|s| nasa(s, jazyk).is_some_and(|x| x.vymena == id))
 }
 
 async fn vloz_do_videa(l: &Listok, zrus: &CancellationToken) -> Vysledok<Koniec> {
@@ -999,25 +1158,29 @@ async fn vloz_do_videa(l: &Listok, zrus: &CancellationToken) -> Vysledok<Koniec>
     if !video.is_file() {
         return vedla("video medzitým zmizlo alebo ho niekto premenoval".into()).await;
     }
-    let povodne = match vloz::stopy_suboru(&video).await {
-        Ok(p) => p,
-        Err(_) => return vedla("do tohto druhu súboru sa titulky nevkladajú".into()).await,
+    let povodne = vloz::stopy_suboru(&video).await.ok();
+    if (povodne.iter()).any(|p| je_od_ulohy(&p.stopy, &l.jazyk, &l.id)) {
+        return Ok(Koniec::DoVidea {
+            vratit: nacitaj_predosle(&l.id).is_some(),
+        });
+    }
+    if odtlacok(&video) != Some((l.velkost, l.zmenene_ms)) {
+        let zvuk = odtlacok_zvuku(&video, l.stopa).await;
+        if zvuk.is_none_or(|z| z != l.zvuk) {
+            return Err(Chyba::Ine(
+                "Pod týmto menom je teraz iné video, preto som titulky nikam neuložil. Úlohu zruš a video pridaj znova.".into(),
+            ));
+        }
+        return vedla("video sa medzitým zmenilo, preto som ho nechal tak".into()).await;
+    }
+    let Some(povodne) = povodne else {
+        return vedla("do tohto druhu súboru sa titulky nevkladajú".into()).await;
     };
     let moja = povodne
         .stopy
         .iter()
         .enumerate()
         .find_map(|(i, s)| Some((i, nasa(s, &l.jazyk)?)));
-    if let Some((_, x)) = &moja {
-        if x.vymena == l.id {
-            return Ok(Koniec::DoVidea {
-                vratit: nacitaj_predosle(&l.id).is_some(),
-            });
-        }
-    }
-    if odtlacok(&video) != Some((l.velkost, l.zmenene_ms)) {
-        return vedla("video sa medzitým zmenilo, preto som ho nechal tak".into()).await;
-    }
     if let Err(d) = vloz::da_sa_vlozit(&video, &povodne) {
         return vedla(d).await;
     }
@@ -1048,7 +1211,12 @@ async fn vloz_do_videa(l: &Listok, zrus: &CancellationToken) -> Vysledok<Koniec>
     {
         Vlozenie::DoSuboru => Ok(Koniec::DoVidea { vratit: true }),
         Vlozenie::Vedla(d) => {
-            zmaz_predosle(&l.id);
+            let teraz = vloz::stopy_suboru(&video).await.ok().map(|p| p.stopy);
+            match po_nevydarenej_vymene(teraz.as_deref(), &l.jazyk, &l.id) {
+                PoVymene::Vymenene => return Ok(Koniec::DoVidea { vratit: true }),
+                PoVymene::Povodne => zmaz_predosle(&l.id),
+                PoVymene::Neiste => {}
+            }
             if zrus.is_cancelled() {
                 return Err(Chyba::Pauza);
             }
@@ -1056,6 +1224,29 @@ async fn vloz_do_videa(l: &Listok, zrus: &CancellationToken) -> Vysledok<Koniec>
                 "Titulky sa vo videu nepodarilo nahradiť: {d}. Video ostalo bez zmeny, prepis je uložený – skús to znova."
             )))
         }
+    }
+}
+
+/// Čo je vo videu, keď výmena ohlásila neúspech.
+#[derive(Debug, PartialEq)]
+enum PoVymene {
+    /// nová stopa tam predsa je – predošlé titulky sú už len odložené
+    Vymenene,
+    /// nová stopa tam určite nie je – odložená kópia je zbytočná
+    Povodne,
+    /// video sa nedá prečítať – odložená kópia ostáva
+    Neiste,
+}
+
+fn po_nevydarenej_vymene(
+    stopy: Option<&[crate::media::InfoStopy]>,
+    jazyk: &str,
+    id: &str,
+) -> PoVymene {
+    match stopy {
+        None => PoVymene::Neiste,
+        Some(s) if je_od_ulohy(s, jazyk, id) => PoVymene::Vymenene,
+        Some(_) => PoVymene::Povodne,
     }
 }
 
@@ -1164,5 +1355,33 @@ pub async fn vrat(v: &Arc<Vnutro>, id: &str, cesta: &str) -> Vysledok<Value> {
         Vlozenie::Vedla(d) => Err(Chyba::Ine(format!(
             "Predošlé titulky sa nepodarilo vrátiť: {d}. Video ostalo bez zmeny."
         ))),
+    }
+}
+
+#[cfg(test)]
+mod testy {
+    use super::*;
+
+    #[test]
+    fn predosle_titulky_sa_zmazu_len_ked_vymena_urcite_nebola() {
+        let stopa = |id: &str| {
+            let mut z = Stitok::novy(REC, "cs", "cs", "dabing", json!({}), &[]);
+            z.vymena = id.into();
+            crate::media::InfoStopy {
+                kodek: crate::media::Kodek::Srt,
+                konfig: vec![],
+                sirka: 0,
+                vyska: 0,
+                frekvencia: 0,
+                kanaly: 0,
+                jazyk: Some("cze".into()),
+                nazov: None,
+                znacka: Some(z.znacka()),
+            }
+        };
+        let po = |s: Option<&[crate::media::InfoStopy]>| po_nevydarenej_vymene(s, "cs", "nova");
+        assert_eq!(po(None), PoVymene::Neiste);
+        assert_eq!(po(Some(&[stopa("stara")])), PoVymene::Povodne);
+        assert_eq!(po(Some(&[stopa("nova")])), PoVymene::Vymenene);
     }
 }

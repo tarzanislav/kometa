@@ -4,7 +4,7 @@
 Zvuk je vymyslený (tóny na miestach slov), „modely“ sú súbory s vopred danými slovami, ktoré číta
 pomocník zostavený s vlastnosťou `falosny`:
 
-    cargo build -p kometa-jadro && cargo build -p kometa-rec --features falosny
+    cargo build -p kometa-jadro --features skusky && cargo build -p kometa-rec --features falosny
     python3 tests/test_rec.py [priečinok s programami]
 
 Potrebuje ffmpeg a ffprobe (KOMETA_FFMPEG alebo PATH).
@@ -335,6 +335,22 @@ def chyby():
     del e["KOMETA_REC"]
     r = subprocess.run([str(sam / f"kometa{EXE}"), *p.prikaz(v)[1:]], env=e, capture_output=True, text=True, encoding="utf-8")
     ok("chýba pomocný program", r.returncode == 1 and "pomocný program kometa-rec" in r.stderr, r.stderr)
+    # vedľa Komety platí len presné meno z vydania, nie hocičo s podobným začiatkom
+    verzia = json.loads(subprocess.run([str(PROGRAMY / f"kometa-rec{EXE}"), "info"], capture_output=True, text=True).stdout)["verzia"]
+    system = "windows-x64.exe" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux-x86_64"
+    podvrh = sam / f"kometa-rec-{verzia}-aaa{EXE}"
+    shutil.copy(PROGRAMY / f"kometa-rec{EXE}", podvrh)
+    r = subprocess.run([str(sam / f"kometa{EXE}"), *p.prikaz(v)[1:]], env=e, capture_output=True, text=True, encoding="utf-8")
+    ok("program s podobným menom sa nespustí", "pomocný program kometa-rec" in r.stderr, r.stderr)
+    podvrh.rename(sam / f"kometa-rec-{verzia}-{system}")
+    r = subprocess.run([str(sam / f"kometa{EXE}"), *p.prikaz(v)[1:]], env=e, capture_output=True, text=True, encoding="utf-8")
+    ok("presné meno z vydania sa nájde", "nenašla žiadna reč" in r.stderr, r.stderr)
+    if os.name != "nt":
+        stary = p.dir / "stary-pomocnik"
+        stary.write_text('#!/bin/sh\necho \'{"chyba":[],"pojde":true,"verzia":"2.8.0","veta":""}\'\n', encoding="utf-8")
+        stary.chmod(0o755)
+        r = p.spusti(v, KOMETA_REC=str(stary))
+        ok("pomocník z inej verzie sa odmietne", r.returncode == 1 and "inej verzie" in r.stderr and "2.8.0" in r.stderr, r.stderr)
 
 
 if __name__ == "__main__":

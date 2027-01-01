@@ -8,7 +8,7 @@
 //! stačí doplniť `url`, `bajty`, `sha256` a `revizia`. Adresa musí mať pevnú revíziu alebo značku
 //! (`https://github.com/<vlastník>/<repozitár>/releases/download/<značka>/<súbor>`), nikdy „najnovšie
 //! vydanie“; súčet sa nikdy neberie z internetu. Skúšky katalóg nahradia súborom JSON
-//! (`KOMETA_REC_KATALOG`), na internet nikdy nejdú.
+//! (`KOMETA_REC_KATALOG`, len so zapnutou vlastnosťou `skusky`), na internet nikdy nejdú.
 
 use super::Rezim;
 
@@ -155,7 +155,7 @@ pub struct Zdroj {
 
 /// Zdroj modelu, alebo `None`, keď ešte nie je zverejnený.
 pub fn zdroj(m: &Model) -> Option<Zdroj> {
-    let z = match std::env::var_os("KOMETA_REC_KATALOG") {
+    let z = match crate::skusky::premenna!("KOMETA_REC_KATALOG") {
         Some(p) => {
             let k: std::collections::HashMap<String, Zdroj> =
                 serde_json::from_slice(&std::fs::read(p).ok()?).ok()?;
@@ -234,6 +234,22 @@ pub fn zostava(
 #[cfg(test)]
 mod testy {
     use super::*;
+
+    /// Dodaná Kometa (bez vlastnosti `skusky`) iný katalóg nezoberie.
+    #[cfg(not(feature = "skusky"))]
+    #[test]
+    fn katalog_sa_zvonka_nezmeni() {
+        let p = std::env::temp_dir().join(format!("kometa_katalog_{}.json", std::process::id()));
+        let podvrh = r#"{"canary":{"url":"http://127.0.0.1:1/x","bajty":1,"sha256":"00"}}"#;
+        std::fs::write(&p, podvrh).unwrap();
+        std::env::set_var("KOMETA_REC_KATALOG", &p);
+        let z = zdroj(&CANARY).unwrap();
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(
+            (z.url.as_str(), z.sha256.as_str()),
+            (CANARY.url, CANARY.sha256)
+        );
+    }
 
     #[test]
     fn katalog_je_uplny() {

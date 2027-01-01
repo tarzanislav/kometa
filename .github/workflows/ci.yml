@@ -91,7 +91,7 @@ jobs:
         working-directory: .
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
-          (cd jadro && cargo build --release --locked)
+          (cd jadro && cargo build --release --locked --features skusky)   # premenné pre skúšky; dodaná Kometa ich nemá
           python3 tests/test_jadro_streamy.py
           python3 tests/test_jadro_spajanie.py
           python3 tests/test_jadro_web.py
