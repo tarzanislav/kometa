@@ -40,6 +40,22 @@ Prekladové modely (súbory `.iris` z vydaní IRIS) nie sú v repozitári ani v 
 si ich stiahne na požiadanie; autori a licencie sú v časti
 [Prekladové modely](#prekladové-modely-ktoré-si-kometa-stiahne-nie-sú-jej-súčasťou).
 
+### Prepis reči (pomocník kometa-rec)
+
+Samostatný program `rec/` (titulky z dabingu) – pripravuje sa, v inštalátoroch zatiaľ nie je.
+
+| súčasť | autor | licencia | plné znenie |
+|---|---|---|---|
+| [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) 0.6.0 cez balíky transcribe-cpp, transcribe-cpp-sys a transcribe-cpp-types | © 2026 The transcribe.cpp authors | MIT | [`licencie/transcribe-cpp.txt`](licencie/transcribe-cpp.txt) |
+| [ggml](https://github.com/ggml-org/ggml) – výpočty (v transcribe.cpp) | © 2023–2026 The ggml authors | MIT | tamže |
+| [miniz](https://github.com/richgel999/miniz) (v transcribe.cpp) | © 2013–2014 RAD Game Tools and Valve Software, © 2010–2014 Rich Geldreich and Tenacious Software LLC | MIT | tamže |
+| [Silero VAD](https://github.com/snakers4/silero-vad) – hľadanie reči: kód v transcribe.cpp a model `rec/testdata/ggml-silero-v6.2.0.bin` ([ggml-org/whisper-vad](https://huggingface.co/ggml-org/whisper-vad), SHA-256 `2aa269b7…`) | © 2020–present Silero Team | MIT | tamže |
+
+Modely na prepis reči Kometa zatiaľ nesťahuje ani nepribaľuje. Kandidátov a ich licencie má
+`tests/rec_meranie.py`; meria ich len na serveri GitHub na verejných nahrávkach
+([FLEURS](https://huggingface.co/datasets/google/fleurs), Google, CC BY 4.0; dve nahrávky gitary
+z Wikimedia Commons, CC0).
+
 ### Knižnice v Ruste
 
 Jadro a aplikácia používajú knižnice z [crates.io](https://crates.io) – napr. tokio, reqwest,
