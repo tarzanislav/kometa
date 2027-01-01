@@ -1503,7 +1503,9 @@ pub async fn nacitaj(v: &Arc<Vnutro>, cesty: Vec<PathBuf>) -> Value {
                     match crate::media::otvor(s) {
                         Ok(c) => {
                             for (i, t) in c.stopy().iter().enumerate() {
-                                if t.druh() == crate::media::Druh::Titulky {
+                                if t.druh() == crate::media::Druh::Titulky
+                                    && !crate::rec::evidencia::je_stopa_z_reci(t)
+                                {
                                     n.titulky.push(TitulkyVSubore {
                                         index: i,
                                         jazyk: t
@@ -1753,6 +1755,18 @@ fn pridaj_blokujuco(
     Ok(json!({"pridane": pridane, "kopie": kopie, "chyby": chyby}))
 }
 
+/// Stopa z prepisu dabingu sa ako zdroj prekladu odmietne.
+fn odmietni_rec(video: &Path, stopa: usize) -> Vysledok<()> {
+    let c = crate::media::otvor(video)?;
+    if c.stopy()
+        .get(stopa)
+        .is_some_and(crate::rec::evidencia::je_stopa_z_reci)
+    {
+        return Err(Chyba::Ine(crate::rec::evidencia::ODMIETNUTE.into()));
+    }
+    Ok(())
+}
+
 /// Lístok pre vlastný súbor (už v „2 Prekladá sa“): titulky zo stopy alebo zo .srt.
 fn zaloz_vlastny(
     video: &Path,
@@ -1787,6 +1801,7 @@ fn zaloz_vlastny(
         let stopa = s
             .stopa
             .ok_or_else(|| Chyba::Ine("video nemá titulky".into()))?;
+        odmietni_rec(video, stopa)?;
         let t = vloz::titulky_zo_stopy(video, stopa)?;
         if t.is_empty() {
             return Err(Chyba::Ine("titulky vo videu sú prázdne".into()));
@@ -1795,6 +1810,9 @@ fn zaloz_vlastny(
         std::fs::write(&c, crate::media::srt::na_srt(&t))?;
         meno(&c)
     };
+    if crate::rec::evidencia::je_z_reci(&citaj_srt(&dir.join(&zdroj))?) {
+        return Err(Chyba::Ine(crate::rec::evidencia::ODMIETNUTE.into()));
+    }
     let (velkost, zmenene_ms) = odtlacok(video).ok_or_else(|| Chyba::Ine("súbor zmizol".into()))?;
     let povod = Povod::Autor;
     let cast = if skupina.is_empty() {
@@ -1870,7 +1888,10 @@ pub async fn preloz_subor(
             .stopy()
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.druh() == crate::media::Druh::Titulky)
+            .filter(|(_, t)| {
+                t.druh() == crate::media::Druh::Titulky
+                    && !crate::rec::evidencia::je_stopa_z_reci(t)
+            })
             .map(|(i, t)| {
                 (
                     i,

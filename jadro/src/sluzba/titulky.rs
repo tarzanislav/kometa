@@ -433,6 +433,9 @@ fn z_jazyka(kod: &str) -> String {
     }
 }
 
+/// Koniec názvu stopy titulkov, ktoré Kometa prepísala z dabingu.
+pub const PODLA_DABINGU: &str = " – podľa dabingu";
+
 /// Názov stopy titulkov (jediné miesto, kde sa skladá), napr. „Čeština – automatický preklad
 /// YouTube“. `kod` = jazyk stopy (názov z registra jazykov), `original` = titulky v pôvodnom
 /// jazyku videa. Názvy pre IRIS a rozpoznanú reč v Komete sa zatiaľ nepoužívajú.
@@ -448,7 +451,7 @@ pub fn nazov_stopy(kod: &str, povod: Povod, original: bool) -> String {
             format!("{jazyk} – strojový preklad IRIS (z {})", z_jazyka(z))
         }
         (Povod::Rec, true) => format!("{jazyk} – rozpoznaná reč (originál)"),
-        (Povod::Rec, false) => format!("{jazyk} – rozpoznaná reč"),
+        (Povod::Rec, false) => format!("{jazyk}{PODLA_DABINGU}"),
     }
 }
 

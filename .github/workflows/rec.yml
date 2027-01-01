@@ -1,15 +1,15 @@
 name: Rec – prepis reči
 
-# Pomocník kometa-rec (titulky z dabingu): zostavenie a skúšky na 3 systémoch, najstarší podporovaný
+# Pomocník kometa-rec a príkaz „kometa prepis“ (titulky z dabingu): zostavenie a skúšky na 3 systémoch, najstarší podporovaný
 # Rust a správanie na procesore bez AVX2. Beží len pri zmene svojich súborov, bez modelov a bez
 # sťahovania (Silero VAD, 885 kB, je v rec/testdata). Meranie skutočných modelov: rec-meranie.yml.
 
 on:
   push:
     branches: [main]
-    paths: ['rec/**', '.cargo/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/rec.yml']
+    paths: ['rec/**', 'jadro/src/rec/**', 'tests/test_rec.py', '.cargo/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/rec.yml']
   pull_request:
-    paths: ['rec/**', '.cargo/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/rec.yml']
+    paths: ['rec/**', 'jadro/src/rec/**', 'tests/test_rec.py', '.cargo/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/rec.yml']
 
 permissions:
   contents: read
@@ -38,7 +38,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           rustup toolchain install 1.89.0 --profile minimal
-          cargo +1.89.0 check --locked -p kometa-rec
+          cargo +1.89.0 check --locked -p kometa-rec -p kometa-jadro
       - name: Skúšky
         run: cargo test --release --locked -p kometa-rec
       - name: Kontrola kódu
@@ -77,3 +77,23 @@ jobs:
         run: |
           cargo build --release --locked -p kometa-rec
           ls -la target/rec/release/kometa-rec.exe
+      - name: FFmpeg (len na skúšku)
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux)   sudo apt-get install -y -q ffmpeg ;;
+            macOS)   HOMEBREW_NO_AUTO_UPDATE=1 brew install -q ffmpeg ;;
+            Windows) choco install ffmpeg -y --no-progress ;;
+          esac
+          ffmpeg -version | head -1
+      - name: Príkaz „kometa prepis“ od videa po .srt (vopred dané slová namiesto modelov)
+        shell: bash
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          cargo build --locked -p kometa-jadro
+          cargo build --release --locked -p kometa-rec --features falosny
+          e=""; [ "$RUNNER_OS" = Windows ] && e=.exe
+          cp "target/rec/release/kometa-rec$e" target/rec/debug/
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          $py tests/test_rec.py target/rec/debug

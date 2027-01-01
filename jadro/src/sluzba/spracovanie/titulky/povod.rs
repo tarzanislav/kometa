@@ -31,6 +31,9 @@ const VYDANIE_BEZ_STITKU: &str = "0.6.2";
 /// Druh strojového prekladu v štítku.
 pub const IRIS: &str = "iris";
 pub const YOUTUBE: &str = "youtube";
+/// Prepis reči (titulky z dabingu) – nie je to preklad: nikdy sa nevymieňa a nikdy sa z neho
+/// neprekladá.
+pub const REC: &str = "rec";
 
 // ---------------------------------------------------------------------------------------------
 // Štítok
@@ -127,6 +130,8 @@ impl Stitok {
     pub fn povod_stopy(&self) -> Povod {
         if self.druh == YOUTUBE {
             Povod::PrekladZdroja
+        } else if self.druh == REC {
+            Povod::Rec
         } else {
             Povod::PrekladIris {
                 z: crate::jazyk::podla_kodu(&self.z)
@@ -343,6 +348,7 @@ pub fn rozpoznaj(nazov: &str, znacka: Option<&str>, jazyk: &str) -> DruhStopy {
         // štítok, ktorému táto Kometa nerozumie, patrí novšej – stopa sa nemení
         return match Stitok::z_textu(z) {
             Some(s) if s.druh == IRIS || s.druh == YOUTUBE => DruhStopy::Strojovy(Box::new(s)),
+            Some(s) if s.druh == REC => DruhStopy::Rec,
             _ => DruhStopy::Ine,
         };
     }
@@ -359,7 +365,10 @@ pub fn rozpoznaj(nazov: &str, znacka: Option<&str>, jazyk: &str) -> DruhStopy {
     if nazov.ends_with(" – originál") || nazov.ends_with("(originál)") {
         return DruhStopy::Original;
     }
-    if nazov.ends_with(" – automaticky rozpoznané") || nazov.ends_with(" – rozpoznaná reč") {
+    if nazov.ends_with(" – automaticky rozpoznané")
+        || nazov.ends_with(" – rozpoznaná reč")
+        || nazov.ends_with(crate::sluzba::titulky::PODLA_DABINGU)
+    {
         return DruhStopy::Rec;
     }
     DruhStopy::Ine

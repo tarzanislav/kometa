@@ -9,6 +9,7 @@ use kometa_jadro::http::{self, Moznosti};
 use kometa_jadro::klient::{self, bezpecny_nazov, volna_cesta, Nastavenia};
 use kometa_jadro::media;
 use kometa_jadro::preklad;
+use kometa_jadro::rec;
 use kometa_jadro::stream;
 use kometa_jadro::udalosti;
 use kometa_jadro::udalosti::{Hlasic, Udalost};
@@ -124,6 +125,42 @@ enum Prikaz {
         /// Počet vlákien (predvolene podľa procesora; výsledok je rovnaký)
         #[arg(long)]
         vlakna: Option<usize>,
+    },
+    /// Prepíše český alebo slovenský dabing na titulky .srt – celé na tomto počítači, nič sa neposiela
+    ///
+    /// Potrebuje FFmpeg, pomocný program kometa-rec vedľa Komety a modely v priečinku --models.
+    /// Prerušený prepis (Ctrl+C) pri ďalšom spustení pokračuje.
+    Prepis {
+        /// Video alebo zvuk
+        #[arg(required_unless_present = "zahodit")]
+        subor: Option<PathBuf>,
+        /// Jazyk dabingu: cs alebo sk
+        #[arg(short = 'j', long, required_unless_present = "zahodit", value_parser = ["cs", "sk"])]
+        jazyk: Option<String>,
+        /// presny (najlepšia kvalita) alebo rychly
+        #[arg(long, default_value = "presny", value_parser = ["presny", "rychly"])]
+        rezim: String,
+        /// Poradie zvukovej stopy (1 = prvá); predvolene podľa jazyka
+        #[arg(long)]
+        stopa: Option<usize>,
+        /// Priečinok s modelmi (predvolene ~/.kometa/rec/modely)
+        #[arg(long = "models")]
+        modely: Option<PathBuf>,
+        /// Výsledný súbor (predvolene vedľa videa: meno.cs.srt alebo meno.sk.srt)
+        #[arg(short = 'o', long)]
+        vystup: Option<PathBuf>,
+        /// Existujúce titulky sa smú prepísať
+        #[arg(long)]
+        prepisat: bool,
+        /// Menší model slovenčiny pre počítač s málo pamäte
+        #[arg(long)]
+        malo_pamate: bool,
+        /// Počet vlákien výpočtu
+        #[arg(long)]
+        vlakna: Option<usize>,
+        /// Zmaže rozpracované (prerušené) prepisy a skončí
+        #[arg(long)]
+        zahodit: bool,
     },
     /// Stiahne súbor alebo stream (HLS/DASH sa spojí do jedného MKV alebo MP4)
     Stiahni {
@@ -476,6 +513,42 @@ async fn spusti(cli: Cli, zrusenie: CancellationToken) -> Vysledok<()> {
             }
             Ok(())
         }
+        Prikaz::Prepis { zahodit: true, .. } => {
+            println!(
+                "Zmazané rozpracované prepisy: {}",
+                kometa_jadro::rec::zahod()?
+            );
+            Ok(())
+        }
+        Prikaz::Prepis {
+            subor,
+            jazyk,
+            rezim,
+            stopa,
+            modely,
+            vystup,
+            prepisat,
+            malo_pamate,
+            vlakna,
+            zahodit: false,
+        } => {
+            let z = rec::Ziadost {
+                subor: subor.unwrap_or_default(),
+                jazyk: jazyk.unwrap_or_default(),
+                rezim: if rezim == "rychly" {
+                    rec::Rezim::Rychly
+                } else {
+                    rec::Rezim::Presny
+                },
+                stopa,
+                modely,
+                vystup,
+                prepisat,
+                malo_pamate,
+                vlakna,
+            };
+            prepis_reci(z, zrusenie).await
+        }
         Prikaz::Licencie { rust } => {
             let mut o = std::io::stdout().lock();
             let t = if rust {
@@ -642,6 +715,10 @@ async fn preloz_subor(
     luce: Option<usize>,
     vlakna: Option<usize>,
 ) -> Vysledok<()> {
+    // skôr, než sa pýta na modely: z prepisu dabingu sa neprekladá
+    if rec::evidencia::srt_z_reci(&subor) {
+        return Err(Chyba::Ine(rec::evidencia::ODMIETNUTE.into()));
+    }
     use kometa_jadro::sluzba::preklady;
     use kometa_jadro::sluzba::spracovanie::titulky::iris::IrisPrekladac;
     let ciele: Vec<String> = ciele
@@ -704,6 +781,60 @@ fn preloz_riadky(volby: &preklad::prikaz::VolbyPrekladu) -> i32 {
     let _ = writeln!(o, "{json}");
     let _ = o.flush();
     kod
+}
+
+/// `kometa prepis` – priebeh na stderr, výsledok (cesta k .srt) na stdout. Text prepisu sa nevypisuje.
+async fn prepis_reci(z: rec::Ziadost, zrus: CancellationToken) -> Vysledok<()> {
+    let nastroje = kometa_jadro::sluzba::nastroje::Nastroje::new(
+        &kometa_jadro::sluzba::nastavenia::priecinok_nastaveni(),
+    );
+    let ff = nastroje.ffmpeg().ok_or_else(|| {
+        Chyba::Ine("Chýba FFmpeg – doinštaluj ho v Komete (Nastavenia → Nástroje).".into())
+    })?;
+    let konzola = std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let posledne = std::sync::Mutex::new(String::new());
+    let priebeh = |text: &str, podiel: f64| {
+        let t = format!("{:3.0} %  {text}", podiel * 100.0);
+        let mut p = posledne.lock().unwrap_or_else(|e| e.into_inner());
+        if *p == t {
+            return;
+        }
+        if konzola {
+            eprint!("\r{t:<78}");
+        } else {
+            eprintln!("{t}");
+        }
+        *p = t;
+    };
+    let r = rec::prepis(&z, &ff, &zrus, &priebeh).await;
+    if konzola {
+        eprintln!();
+    }
+    let v = match r {
+        Err(Chyba::Pauza) => {
+            eprintln!("Prepis je prerušený. Spusti ten istý príkaz a bude pokračovať; „kometa prepis --zahodit“ rozpracovaný prepis zmaže.");
+            std::process::exit(130);
+        }
+        r => r?,
+    };
+    for u in &v.upozornenia {
+        eprintln!("Pozor: {u}");
+    }
+    if !v.neiste.is_empty() {
+        let n = v.neiste.len();
+        let casy: Vec<String> = v.neiste.iter().take(12).map(|t| rec::cas(*t)).collect();
+        eprintln!(
+            "Skontroluj tieto miesta, prepis si tam nie je istý ({n}): {}{}",
+            casy.join(", "),
+            if n > 12 { "…" } else { "" }
+        );
+    }
+    if v.opravene_mena > 0 {
+        eprintln!("Mená opravené podľa názvu a popisu: {}", v.opravene_mena);
+    }
+    eprintln!("Titulkov: {}", v.titulkov);
+    println!("{}", v.subor.display());
+    Ok(())
 }
 
 #[tokio::main]

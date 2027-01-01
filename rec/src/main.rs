@@ -13,6 +13,8 @@
 //!
 //! Návratový kód: 0 hotovo, 1 chyba (veta na stderr), 3 procesor nestačí.
 
+#[cfg(feature = "falosny")]
+mod falosny;
 mod procesor;
 mod zvuk;
 
@@ -257,6 +259,10 @@ fn main() -> ExitCode {
     if !chyba.is_empty() {
         eprintln!("{}", procesor::veta(&chyba));
         return ExitCode::from(3);
+    }
+    #[cfg(feature = "falosny")]
+    if let Some(r) = falosny::skus(&a.prikaz) {
+        return r;
     }
     transcribe_cpp::disable_logging();
     let r = match &a.prikaz {
