@@ -262,6 +262,9 @@ fn kandidat_srt(p: &Path) -> Kandidat {
         ),
         druh: match stitok {
             Some(s) => DruhStopy::Strojovy(Box::new(s)),
+            None if citaj_srt(p).is_ok_and(|t| crate::rec::evidencia::je_z_reci(&t)) => {
+                DruhStopy::Rec
+            }
             None => DruhStopy::Ine,
         },
     }

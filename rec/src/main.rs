@@ -13,6 +13,8 @@
 //!
 //! Návratový kód: 0 hotovo, 1 chyba (veta na stderr), 3 procesor nestačí.
 
+#[cfg(feature = "falosny")]
+mod falosny;
 mod procesor;
 mod zvuk;
 
@@ -88,6 +90,9 @@ struct Slovo {
     od_ms: i64,
     do_ms: i64,
     text: String,
+    /// najnižšia istota časti slova (0–1), keď ju model dáva
+    #[serde(skip_serializing_if = "Option::is_none")]
+    istota: Option<f32>,
 }
 
 type Vysledok<T> = Result<T, String>;
@@ -208,11 +213,20 @@ fn prepis(model: &Path, cesta: &Path, jazyk: &str, okna: &Path, vlakna: i32) -> 
                 e.partial().cloned().unwrap_or_default(),
             ),
         };
+        let istota = |i: usize| {
+            r.tokens
+                .iter()
+                .filter(|t| t.word_index == i as i32 && t.p.is_finite())
+                .map(|t| t.p)
+                .reduce(f32::min)
+        };
         let slova: Vec<Slovo> = r
             .words
             .iter()
-            .filter(|w| !w.text.trim().is_empty())
-            .map(|w| Slovo {
+            .enumerate()
+            .filter(|(_, w)| !w.text.trim().is_empty())
+            .map(|(i, w)| Slovo {
+                istota: istota(i),
                 od_ms: o.od_ms + w.t0_ms,
                 do_ms: o.od_ms + w.t1_ms,
                 text: w.text.trim().into(),
@@ -245,6 +259,10 @@ fn main() -> ExitCode {
     if !chyba.is_empty() {
         eprintln!("{}", procesor::veta(&chyba));
         return ExitCode::from(3);
+    }
+    #[cfg(feature = "falosny")]
+    if let Some(r) = falosny::skus(&a.prikaz) {
+        return r;
     }
     transcribe_cpp::disable_logging();
     let r = match &a.prikaz {

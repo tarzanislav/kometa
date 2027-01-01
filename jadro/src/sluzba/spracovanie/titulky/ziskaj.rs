@@ -247,6 +247,10 @@ pub fn preloz_iris(
     priebeh: &(dyn Fn(&str, usize, usize) + Sync),
 ) -> Vysledok<Vec<(String, Vec<Titulok>)>> {
     use crate::preklad::titulky::{preloz_titulky_viac, Volby};
+    // jediná cesta k prekladaču: text z dabingu do neho nikdy nesmie
+    if crate::rec::evidencia::je_z_reci(zdroj) {
+        return Err(Chyba::Ine(crate::rec::evidencia::ODMIETNUTE.into()));
+    }
     let z = zaklad(z);
     let mut zaklady: Vec<String> = vec![];
     for c in ciele {

@@ -8,6 +8,10 @@ repository = "https://github.com/tarzanislav/kometa"
 rust-version = "1.89"
 publish = false
 
+[features]
+# skúšky celého postupu bez modelov: „model“ je súbor JSON s vopred danými slovami (src/falosny.rs)
+falosny = []
+
 [dependencies]
 # presná verzia: knižnica je mladá a mení sa; nová sa prijme až po novom meraní (rec-meranie.yml)
 transcribe-cpp = { version = "=0.6.0", default-features = false }
