@@ -128,6 +128,14 @@ jobs:
           foreach ($x in 'canary-1b-v2-Q8_0.gguf', 'parakeet-ultra-Q8_0.gguf', 'whisper-large-v3-Q8_0.gguf', 'vad.json') {
             [IO.File]::WriteAllText("$($m.FullName)\$x", $t)
           }
+          # súčty náhradných modelov – iný súbor Kometa neotvorí
+          $k = @{}
+          foreach ($x in @(@('canary', 'canary-1b-v2-Q8_0.gguf'), @('parakeet-ultra', 'parakeet-ultra-Q8_0.gguf'), @('whisper-large-v3', 'whisper-large-v3-Q8_0.gguf'))) {
+            $c = "$($m.FullName)\$($x[1])"
+            $k[$x[0]] = @{ url = 'http://127.0.0.1:1/x'; bajty = (Get-Item $c).Length; sha256 = (Get-FileHash $c -Algorithm SHA256).Hash.ToLower() }
+          }
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\katalog.json", ($k | ConvertTo-Json))
+          $env:KOMETA_REC_KATALOG = "$env:RUNNER_TEMP\katalog.json"
           $env:KOMETA_REC_FALOSNY_VAD = "$($m.FullName)\vad.json"
           $v = Join-Path $env:RUNNER_TEMP 'Môj film.mkv'
           ffmpeg -hide_banner -loglevel error -f lavfi -i 'sine=440:d=5' -metadata:s:a:0 language=cze $v

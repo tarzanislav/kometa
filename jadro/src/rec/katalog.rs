@@ -5,7 +5,9 @@
 //! váhy (f16) chybovosť neznížili, preto stačí int8.
 //!
 //! **Odkiaľ sa sťahujú, je len tu** ([`MODELY`]). Model bez adresy ešte nie je zverejnený: po zverejnení
-//! stačí doplniť `url`, `bajty`, `sha256` a `revizia`. Skúšky katalóg nahradia súborom JSON
+//! stačí doplniť `url`, `bajty`, `sha256` a `revizia`. Adresa musí mať pevnú revíziu alebo značku
+//! (`https://github.com/<vlastník>/<repozitár>/releases/download/<značka>/<súbor>`), nikdy „najnovšie
+//! vydanie“; súčet sa nikdy neberie z internetu. Skúšky katalóg nahradia súborom JSON
 //! (`KOMETA_REC_KATALOG`), na internet nikdy nejdú.
 
 use super::Rezim;
@@ -19,7 +21,10 @@ pub struct Model {
     /// približná veľkosť v MB (váhy int8)
     pub mb: u32,
     pub licencia: &'static str,
+    /// všetky vrstvy: autor pôvodného modelu aj toho, kto ho doučil
     pub autori: &'static str,
+    /// čo sa so súborom stalo oproti pôvodnému modelu
+    pub uprava: &'static str,
     /// približný čas výpočtu na minútu reči oproti ostatným (na odhad priebehu)
     pub vaha: f64,
     /// adresa s pripnutou revíziou; prázdna = model ešte nie je zverejnený
@@ -43,6 +48,7 @@ pub const CANARY: Model = Model {
     mb: 1144,
     licencia: "CC BY 4.0",
     autori: "NVIDIA",
+    uprava: "prevod do GGUF Q8_0: handy-computer",
     vaha: 12.0,
     url: "https://huggingface.co/handy-computer/canary-1b-v2-gguf/resolve/692af661b140183b60e44f55ad03c59e1e77d078/canary-1b-v2-Q8_0.gguf",
     bajty: 1144290016,
@@ -56,7 +62,8 @@ pub const PARAKEET_ULTRA: Model = Model {
     nazov: "Parakeet Ultra",
     mb: 740,
     licencia: "CC BY 4.0",
-    autori: "NVIDIA, Moondream",
+    autori: "NVIDIA (Parakeet), Moondream",
+    uprava: "prevod do GGUF Q8_0: handy-computer",
     vaha: 7.0,
     url: "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/a1539be1b849ea7463b88343e5277b373d0c4ea9/parakeet-ultra-Q8_0.gguf",
     bajty: 740363168,
@@ -72,6 +79,7 @@ pub const WHISPER_LARGE: Model = Model {
     mb: 1669,
     licencia: "Apache 2.0",
     autori: "OpenAI",
+    uprava: "prevod do GGUF Q8_0: handy-computer",
     vaha: 110.0,
     url: "https://huggingface.co/handy-computer/whisper-large-v3-gguf/resolve/274ad1d1cf680b7ee53cc70f78461394cd3a344b/whisper-large-v3-Q8_0.gguf",
     bajty: 1668741440,
@@ -85,7 +93,9 @@ pub const KINIT_PARAKEET: Model = Model {
     nazov: "Parakeet TDT 0.6B v3 SK",
     mb: 740,
     licencia: "CC BY 4.0",
-    autori: "NVIDIA, KInIT",
+    autori:
+        "NVIDIA (Parakeet), Kempelen Institute of Intelligent Technologies – KInIT (slovenčina)",
+    uprava: "prevod do GGUF Q8_0",
     vaha: 8.0,
     url: "",
     bajty: 0,
@@ -99,7 +109,8 @@ pub const KINIT_LARGE: Model = Model {
     nazov: "Whisper large-v3 SK",
     mb: 1669,
     licencia: "Apache 2.0",
-    autori: "OpenAI, KInIT",
+    autori: "OpenAI (Whisper), Kempelen Institute of Intelligent Technologies – KInIT (slovenčina)",
+    uprava: "prevod do GGUF Q8_0",
     vaha: 130.0,
     url: "",
     bajty: 0,
@@ -114,7 +125,8 @@ pub const KINIT_TURBO: Model = Model {
     nazov: "Whisper large-v3-turbo SK",
     mb: 886,
     licencia: "MIT",
-    autori: "OpenAI, KInIT",
+    autori: "OpenAI (Whisper), Kempelen Institute of Intelligent Technologies – KInIT (slovenčina)",
+    uprava: "prevod do GGUF Q8_0",
     vaha: 110.0,
     url: "",
     bajty: 0,

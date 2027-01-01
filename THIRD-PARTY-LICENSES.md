@@ -61,9 +61,9 @@ v `jadro/src/rec/katalog.rs`. Súbory sú upravené: prevod do formátu GGUF a k
 | [Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2) | NVIDIA | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | [handy-computer](https://huggingface.co/handy-computer) | áno |
 | [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) | NVIDIA, Moondream | CC BY 4.0 | handy-computer | áno |
 | [Whisper large-v3](https://huggingface.co/openai/whisper-large-v3) | OpenAI | Apache 2.0 | handy-computer | áno |
-| [Whisper large-v3 SK](https://huggingface.co/kinit/whisper-large-v3-sk) | OpenAI, KInIT | Apache 2.0 | – | zatiaľ nie (nezverejnené) |
-| [Parakeet TDT 0.6B v3 SK](https://huggingface.co/kinit/parakeet-tdt-0.6b-v3-sk) | NVIDIA, KInIT | CC BY 4.0 | – | zatiaľ nie (nezverejnené) |
-| [Whisper large-v3-turbo SK](https://huggingface.co/kinit/whisper-large-v3-turbo-sk) | OpenAI, KInIT | MIT | – | zatiaľ nie (nezverejnené) |
+| [Whisper large-v3 SK](https://huggingface.co/kinit/whisper-large-v3-sk) | OpenAI; Kempelen Institute of Intelligent Technologies (KInIT) | Apache 2.0 | prevod do GGUF Q8_0 | zatiaľ nie (nezverejnené) |
+| [Parakeet TDT 0.6B v3 SK](https://huggingface.co/kinit/parakeet-tdt-0.6b-v3-sk) | NVIDIA; Kempelen Institute of Intelligent Technologies (KInIT) | CC BY 4.0 | prevod do GGUF Q8_0 | zatiaľ nie (nezverejnené) |
+| [Whisper large-v3-turbo SK](https://huggingface.co/kinit/whisper-large-v3-turbo-sk) | OpenAI; Kempelen Institute of Intelligent Technologies (KInIT) | MIT | prevod do GGUF Q8_0 | zatiaľ nie (nezverejnené) |
 
 Merania (`tests/rec_meranie.py`) bežia len na serveri GitHub na verejných nahrávkach
 ([FLEURS](https://huggingface.co/datasets/google/fleurs), Google, CC BY 4.0; dve nahrávky gitary

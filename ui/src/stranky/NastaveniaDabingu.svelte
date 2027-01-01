@@ -89,8 +89,8 @@
                 <span class="male tlmene">· {velkost(m.velkost)}{j.potrebne.includes(m.id) ? '' : ' · pri tomto nastavení netreba'}</span>
               </p>
               <p class="male tlmene">
-                {m.autori} · {m.licencia} ·
-                <a href={m.stranka} target="_blank" rel="noreferrer">o modeli</a>
+                {m.autori} · {m.licencia} · {m.uprava} · pôvod
+                <a href={m.stranka} target="_blank" rel="noreferrer">{m.povod}</a>
               </p>
               {#if m.stahuje}
                 <div class="lista" role="progressbar" aria-label="Sťahovanie – {m.nazov}" aria-valuemin="0" aria-valuemax="100"

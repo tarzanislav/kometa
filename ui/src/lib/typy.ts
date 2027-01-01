@@ -913,6 +913,9 @@ export interface ModelReci {
   velkost: number
   licencia: string
   autori: string
+  uprava: string
+  /** pôvodný model a revízia */
+  povod: string
   stranka: string
   jazyk: 'cs' | 'sk'
   /** dá sa stiahnuť */

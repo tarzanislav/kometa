@@ -274,6 +274,26 @@ fn uloz(c: &Path, t: &[Titulok], prepisat: bool) -> Vysledok<()> {
     Ok(())
 }
 
+/// Pred otvorením: súbor musí mať veľkosť a SHA-256 zapísané v programe (výsledok sa pamätá, kým sa
+/// veľkosť a čas súboru nezmenia). Nesprávny súbor sa odmietne, nie zmaže – mohol ho vložiť človek.
+/// Model bez súčtu (nezverejnený) sa dá použiť len z priečinka, ktorý človek zadal sám.
+fn over_model(dir: &Path, m: &katalog::Model, c: &Path, zadany: bool) -> Vysledok<()> {
+    use crate::sluzba::rec_modely::{sklad, skladovy, NEZVEREJNENE};
+    let Some((s, _)) = skladovy(m) else {
+        return if zadany {
+            Ok(())
+        } else {
+            Err(Chyba::Ine(NEZVEREJNENE.into()))
+        };
+    };
+    sklad(Some(dir)).over(c, &s).map_err(|_| {
+        Chyba::Ine(format!(
+            "Súbor {} nie je model, ktorý Kometa pozná (nesedí veľkosť alebo kontrolný súčet), preto ho nepoužijem. Zmaž ho a stiahni model znova.",
+            c.display()
+        ))
+    })
+}
+
 fn najdi_modely(z: &Ziadost, zostava: &katalog::Zostava) -> Vysledok<Vec<(PathBuf, u64)>> {
     let dir = z.modely.clone().unwrap_or_else(|| koren().join("modely"));
     let mut out = vec![];
@@ -281,7 +301,10 @@ fn najdi_modely(z: &Ziadost, zostava: &katalog::Zostava) -> Vysledok<Vec<(PathBu
     for m in zostava.modely() {
         let c = dir.join(m.subor);
         match std::fs::metadata(&c) {
-            Ok(s) if s.is_file() => out.push((c, s.len())),
+            Ok(s) if s.is_file() => {
+                over_model(&dir, m, &c, z.modely.is_some())?;
+                out.push((c, s.len()));
+            }
             _ => chyba.push(format!("{} (asi {} MB)", m.subor, m.mb)),
         }
     }
@@ -326,7 +349,13 @@ pub async fn prepis(
     let zostava = katalog::zostava(&z.jazyk, z.rezim, z.malo_pamate, z.bez_tretieho)
         .ok_or_else(|| Chyba::Ine("Prepis vie češtinu (cs) a slovenčinu (sk).".into()))?;
     let c = ciel(z)?;
-    let modely = najdi_modely(z, &zostava)?;
+    priebeh("Overujem modely…", 0.0);
+    let modely = {
+        let (z, zostava) = (z.clone(), zostava.clone());
+        tokio::task::spawn_blocking(move || najdi_modely(&z, &zostava))
+            .await
+            .map_err(|e| Chyba::Ine(format!("overenie modelov: {e}")))??
+    };
     let p = Pomocnik::najdi(vlakna(z))?;
     p.over().await?;
     let zdroj = zvuk::zdroj(ff, &z.subor, &z.jazyk, z.stopa).await?;

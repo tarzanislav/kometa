@@ -10,6 +10,7 @@ pomocník zostavený s vlastnosťou `falosny`:
 Potrebuje ffmpeg a ffprobe (KOMETA_FFMPEG alebo PATH).
 """
 
+import hashlib
 import json
 import os
 import re
@@ -31,6 +32,9 @@ ZLE = []
 CASOVY = {"cs": "parakeet-ultra-Q8_0.gguf", "sk": "parakeet-tdt-0.6b-v3-sk-Q8_0.gguf"}
 TRETI = "whisper-large-v3-Q8_0.gguf"
 HLAVNY = {"cs": "canary-1b-v2-Q8_0.gguf", "sk": "whisper-large-v3-sk-Q8_0.gguf"}
+
+IDS = {"parakeet-ultra": CASOVY["cs"], "canary": HLAVNY["cs"], "whisper-large-v3": TRETI, "parakeet-sk": CASOVY["sk"],
+       "whisper-sk": HLAVNY["sk"]}
 
 
 def ok(co, podmienka, detail=""):
@@ -97,8 +101,17 @@ class Priprava:
             model(self.modely, TRETI, slova=w, bez_casov=True)
         model(self.dir, "vad.json", useky=vad or useky(w))
 
+    def katalog(self):
+        """Súčty „modelov“ – Kometa iný súbor než z katalógu neotvorí."""
+        k = {i: p for i, p in IDS.items() if (self.modely / p).is_file()}
+        out = {i: {"url": "http://127.0.0.1:1/x", "bajty": (self.modely / p).stat().st_size,
+                   "sha256": hashlib.sha256((self.modely / p).read_bytes()).hexdigest()} for i, p in k.items()}
+        (self.dir / "katalog.json").write_text(json.dumps(out), encoding="utf-8")
+        return str(self.dir / "katalog.json")
+
     def env(self):
         return os.environ | {"KOMETA_PRIECINOK": str(self.domov), "KOMETA_FFMPEG": FF,
+                             "KOMETA_REC_KATALOG": self.katalog(),
                              "KOMETA_REC": str(PROGRAMY / f"kometa-rec{EXE}"),
                              "KOMETA_REC_FALOSNY_VAD": str(self.dir / "vad.json")}
 
@@ -309,6 +322,12 @@ def chyby():
     ok("poškodený súbor", r.returncode == 1 and "nedá prečítať" in r.stderr, r.stderr)
     r = p.spusti(p.dir / "nie-je.mkv")
     ok("chýbajúci súbor", r.returncode == 1 and "neexistuje" in r.stderr, r.stderr)
+    e = p.env()
+    with open(p.modely / HLAVNY["cs"], "ab") as f:
+        f.write(b" ")
+    r = subprocess.run(p.prikaz(v), env=e, capture_output=True, text=True, encoding="utf-8")
+    ok("model s iným súčtom sa nepoužije ani nezmaže", r.returncode == 1 and "kontrolný súčet" in r.stderr
+       and (p.modely / HLAVNY["cs"]).is_file(), r.stderr)
     sam = p.dir / "sam"
     sam.mkdir()
     shutil.copy(PROGRAMY / f"kometa{EXE}", sam)

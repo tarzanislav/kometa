@@ -15,6 +15,7 @@ use crate::udalosti::{Hlasic, Udalost};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -26,6 +27,9 @@ pub struct StavModelu {
     pub velkost: u64,
     pub licencia: String,
     pub autori: String,
+    /// prevod súboru a pôvodný model s revíziou
+    pub uprava: String,
+    pub povod: String,
     pub stranka: String,
     /// jazyk, pre ktorý sa používa
     pub jazyk: String,
@@ -55,9 +59,10 @@ impl StavRecModelov {
     }
 }
 
-fn sklad() -> Sklad {
+/// Úložisko modelov; `dir` = iný priečinok než vlastný.
+pub(crate) fn sklad(dir: Option<&Path>) -> Sklad {
     let mut s = Sklad::new(&super::nastavenia::priecinok_nastaveni(), None);
-    s.priecinok = rec::koren().join("modely");
+    s.priecinok = dir.map_or_else(|| rec::koren().join("modely"), Path::to_path_buf);
     s
 }
 
@@ -66,7 +71,7 @@ fn podla_id(id: &str) -> Option<katalog::Model> {
 }
 
 /// Model v tvare spoločného úložiska; `None` = ešte nie je zverejnený.
-fn skladovy(m: &katalog::Model) -> Option<(SkladovyModel, String)> {
+pub(crate) fn skladovy(m: &katalog::Model) -> Option<(SkladovyModel, String)> {
     let z = katalog::zdroj(m)?;
     Some((
         SkladovyModel {
@@ -113,6 +118,8 @@ pub fn prekazka(v: &Vnutro, jazyk: &str, rezim: Rezim, malo_pamate: bool) -> Str
 pub const NEZVEREJNENE: &str =
     "Slovenčina bude dostupná, keď budú zverejnené slovenské modely. Čeština je dostupná už teraz.";
 
+const CUDZI: &str = "V priečinku modelov je súbor s týmto názvom, ale nesedí jeho veľkosť alebo kontrolný súčet – Kometa ho nepoužije.";
+
 /// Po spustení Komety: zoznam modelov a na pozadí ich stav.
 pub fn spusti(v: &Arc<Vnutro>) {
     v.rec_modely.lock().unwrap().modely = katalog::MODELY
@@ -126,6 +133,8 @@ pub fn spusti(v: &Arc<Vnutro>) {
                 velkost: z.as_ref().map_or(u64::from(m.mb) * 1_000_000, |z| z.bajty),
                 licencia: m.licencia.into(),
                 autori: m.autori.into(),
+                uprava: m.uprava.into(),
+                povod: m.revizia.into(),
                 stranka: m.stranka.into(),
                 jazyk: katalog::jazyk_modelu(m.id).into(),
                 zverejneny: z.is_some(),
@@ -144,15 +153,21 @@ pub fn zisti(v: &Arc<Vnutro>) {
     let v2 = v.clone();
     v.rt_spawn(async move {
         let _ = tokio::task::spawn_blocking(move || {
-            let sklad = sklad();
+            let sklad = sklad(None);
             for m in &katalog::MODELY {
                 let Some((s, _)) = skladovy(m) else { continue };
                 let (je, cast) = (sklad.najdi(&s).is_some(), sklad.rozpracovane_bajty(&s));
+                let cudzi = !je && sklad.cesta(&s).is_file();
                 if let Some(x) = v2.rec_modely.lock().unwrap().model(m.id) {
                     if !x.stahuje {
                         x.overuje = false;
                         x.nainstalovany = je;
                         x.rozpracovane = cast;
+                        if cudzi {
+                            x.chyba = CUDZI.into();
+                        } else if je || x.chyba == CUDZI {
+                            x.chyba.clear();
+                        }
                     }
                 }
             }
@@ -220,7 +235,7 @@ pub fn odstran(v: &Arc<Vnutro>, id: &str) -> Vysledok<Value> {
             ));
         }
     }
-    let zmazane = sklad().odstran(&s)?;
+    let zmazane = sklad(None).odstran(&s)?;
     let mut st = v.rec_modely.lock().unwrap();
     if let Some(x) = st.model(id) {
         x.nainstalovany = false;
@@ -278,10 +293,10 @@ async fn stahuj(v: Arc<Vnutro>) {
                     zrusenie,
                     hlasic,
                 };
-                sklad().stiahni(k, &sm, &url, &moz).await
+                sklad(None).stiahni(k, &sm, &url, &moz).await
             }
         };
-        let cast = sklad().rozpracovane_bajty(&sm);
+        let cast = sklad(None).rozpracovane_bajty(&sm);
         let text = match &r {
             Ok(_) => format!("Model {} je stiahnutý a overený.", m.nazov),
             Err(Chyba::Pauza) => {

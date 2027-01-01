@@ -269,7 +269,8 @@ def modely():
             o.data("rec_zistit")
             r = o.cakaj(lambda s: not any(m["overuje"] for m in s["rec"]["modely"]), 20)["rec"]
             ok(f"vlastný súbor {'s iným obsahom odmietne' if zly else 'so správnym súčtom prijme'}",
-               next(x for x in r["modely"] if x["id"] == "canary")["nainstalovany"] == ma, r["modely"][0])
+               next(x for x in r["modely"] if x["id"] == "canary")["nainstalovany"] == ma
+               and ("nepoužije" in r["modely"][0]["chyba"]) == zly and (D / "m/rec/modely" / MODELY["canary"]).is_file(), r["modely"][0])
         ok("všetko pripravené", o.data("stav")["rec"]["jazyky"][0]["pripraveny"])
     finally:
         o.zabi()
@@ -355,6 +356,11 @@ def nahradenie(o, k):
     obs = {i: model(slova=nove, **({} if i == "parakeet-ultra" else {"bez_casov": True}), x=i) for i in MODELY}
     for i, d in obs.items():
         (D / "v/rec/modely" / MODELY[i]).write_bytes(d)
+    o.pridaj(k / "01 mkv.mkv", nahradit=True)
+    u = [x for x in o.hotovo().values() if x["nazov"] == "01 mkv.mkv"][-1]
+    ok("model, ktorý sa medzitým zmenil, sa neotvorí", u["stav"] == "chyba" and "kontrolný súčet" in u["dovod"], u)
+    o.data("dabing_zrusit", u["id"])
+    katalog(obs)
     stare = titulky(f)
     o.pridaj(f, stopa=2, nahradit=True)
     o.hotovo()
@@ -560,7 +566,7 @@ def rozhranie():
             s.get_by_role("button", name="Nastavenia").first.click()
             s.get_by_role("heading", name="Titulky z dabingu").wait_for(timeout=5000)
             ok("UI: nastavenia ukážu režimy a licencie", s.get_by_role("radio", name="Presný (odporúčané)").count() == 1
-               and "CC BY 4.0" in s.inner_text("section[aria-labelledby=h-rec]") and "Zatiaľ nezverejnený" in s.inner_text("section[aria-labelledby=h-rec]"))
+               and "CC BY 4.0" in s.inner_text("section[aria-labelledby=h-rec]") and "Kempelen Institute" in s.inner_text("section[aria-labelledby=h-rec]") and "Zatiaľ nezverejnený" in s.inner_text("section[aria-labelledby=h-rec]"))
             if os.environ.get("KOMETA_SNIMKY"):
                 s.locator("section[aria-labelledby=h-rec]").screenshot(path=os.environ["KOMETA_SNIMKY"] + "/dabing-nastavenia.png")
             ok("UI: žiadna chyba v stránke", not chyby, chyby)
