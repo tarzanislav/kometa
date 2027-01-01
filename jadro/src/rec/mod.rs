@@ -71,8 +71,10 @@ pub struct Ziadost {
     pub vystup: Option<PathBuf>,
     /// existujúci súbor sa smie prepísať
     pub prepisat: bool,
-    /// málo pamäte: menší model slovenčiny
+    /// málo pamäte: menší model slovenčiny, čeština bez tretieho modelu
     pub malo_pamate: bool,
+    /// presný režim bez tretieho modelu (čeština niekoľkonásobne rýchlejšie, o niečo menej presne)
+    pub bez_tretieho: bool,
     pub vlakna: Option<usize>,
 }
 
@@ -326,6 +328,9 @@ pub async fn prepis(
     if z.malo_pamate && zostava.hlavny == Some(katalog::KINIT_LARGE) {
         zostava.hlavny = Some(katalog::KINIT_TURBO);
     }
+    if z.malo_pamate || z.bez_tretieho {
+        zostava.treti = None;
+    }
     let c = ciel(z)?;
     let modely = najdi_modely(z, &zostava)?;
     let p = Pomocnik::najdi(vlakna(z))?;
@@ -506,7 +511,7 @@ impl Cast {
         let mut mien = 0;
         if self.hlavny.is_some() && !neiste {
             if let Some(t) = &self.treti {
-                text = slova::spoj(&text, &[druhy.clone(), t.clone()], false);
+                text = slova::spoj(&text, &[druhy.clone(), t.clone()], true);
             }
             let a: Vec<String> = text.iter().map(|s| slova::norma(s)).collect();
             let b: Vec<String> = druhy.iter().map(|s| slova::norma(s)).collect();

@@ -1,7 +1,8 @@
 //! Modely na prepis reči: ktoré treba pre jazyk a režim a ako sa volajú ich súbory.
 //!
 //! Výber je podľa merania na verejnej sade FLEURS (workflow `rec-meranie.yml`): čeština Canary 1B v2,
-//! slovenčina KInIT Whisper large-v3-sk, časy slov a kontrola Parakeet. Kometa ich zatiaľ nesťahuje,
+//! slovenčina KInIT Whisper large-v3-sk, časy slov a kontrola Parakeet. Hľadanie lúčom ani presnejšie
+//! váhy (f16) chybovosť neznížili, preto stačí int8. Kometa ich zatiaľ nesťahuje,
 //! súbory sa dávajú do priečinka modelov ručne.
 
 use super::Rezim;
@@ -64,6 +65,16 @@ pub const KINIT_TURBO: Model = Model {
     vaha: 110.0,
 };
 
+/// Ďalší hlas pre češtinu.
+pub const WHISPER_LARGE: Model = Model {
+    subor: "whisper-large-v3-Q8_0.gguf",
+    nazov: "Whisper large-v3",
+    mb: 1669,
+    licencia: "Apache 2.0",
+    autori: "OpenAI",
+    vaha: 110.0,
+};
+
 /// Modely prepisu v poradí, v akom bežia.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Zostava {
@@ -71,7 +82,8 @@ pub struct Zostava {
     pub casovy: Model,
     /// dáva text (presný režim)
     pub hlavny: Option<Model>,
-    /// ďalší hlas pri nezhode
+    /// Ďalší hlas: slovo hlavného modelu sa vymení, keď sa na inom zhodne tretí aj časový model.
+    /// V češtine to znížilo chybovosť z 8,8 na 7,4 %, v slovenčine sa prínos nepotvrdil.
     pub treti: Option<Model>,
 }
 
@@ -90,7 +102,7 @@ impl Zostava {
 /// Zostava pre jazyk (`cs`, `sk`) a režim.
 pub fn zostava(jazyk: &str, rezim: Rezim) -> Option<Zostava> {
     let (casovy, hlavny, treti) = match jazyk {
-        "cs" => (PARAKEET_ULTRA, CANARY, None),
+        "cs" => (PARAKEET_ULTRA, CANARY, Some(WHISPER_LARGE)),
         "sk" => (KINIT_PARAKEET, KINIT_LARGE, None),
         _ => return None,
     };

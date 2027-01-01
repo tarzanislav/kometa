@@ -152,9 +152,12 @@ enum Prikaz {
         /// Existujúce titulky sa smú prepísať
         #[arg(long)]
         prepisat: bool,
-        /// Menší model slovenčiny pre počítač s málo pamäte
+        /// Menšie modely pre počítač s málo pamäte (o niečo menej presné)
         #[arg(long)]
         malo_pamate: bool,
+        /// Presná čeština bez tretieho modelu: niekoľkonásobne rýchlejšie, o niečo menej presne
+        #[arg(long)]
+        bez_tretieho: bool,
         /// Počet vlákien výpočtu
         #[arg(long)]
         vlakna: Option<usize>,
@@ -529,6 +532,7 @@ async fn spusti(cli: Cli, zrusenie: CancellationToken) -> Vysledok<()> {
             vystup,
             prepisat,
             malo_pamate,
+            bez_tretieho,
             vlakna,
             zahodit: false,
         } => {
@@ -545,6 +549,7 @@ async fn spusti(cli: Cli, zrusenie: CancellationToken) -> Vysledok<()> {
                 vystup,
                 prepisat,
                 malo_pamate,
+                bez_tretieho,
                 vlakna,
             };
             prepis_reci(z, zrusenie).await

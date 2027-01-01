@@ -29,6 +29,7 @@ DIR = Path(tempfile.mkdtemp(prefix="kometa_rec_"))
 ZLE = []
 
 CASOVY = {"cs": "parakeet-ultra-Q8_0.gguf", "sk": "parakeet-tdt-0.6b-v3-sk-Q8_0.gguf"}
+TRETI = "whisper-large-v3-Q8_0.gguf"
 HLAVNY = {"cs": "canary-1b-v2-Q8_0.gguf", "sk": "whisper-large-v3-sk-Q8_0.gguf"}
 
 
@@ -92,6 +93,8 @@ class Priprava:
         rozladene = [[a + 120, b + 30, s] for a, b, s in w]
         model(self.modely, CASOVY[jazyk], slova=rozladene, **(casovy or {}))
         model(self.modely, HLAVNY[jazyk], slova=w, bez_casov=True, **(hlavny or {}))
+        if jazyk == "cs":
+            model(self.modely, TRETI, slova=w, bez_casov=True)
         model(self.dir, "vad.json", useky=vad or useky(w))
 
     def env(self):
@@ -226,6 +229,25 @@ def vymysly():
     ok("súbor bez jazyka: upozornenie", "neuvádza jazyk" in r.stderr, r.stderr)
 
 
+def hlasovanie():
+    print("Čeština: tri modely hlasujú")
+    w, _ = slova([("Starý motor pálil olej, tak jsme ho vyměnili za nový.", 1000)])
+    p = Priprava("hlasovanie", "cs", w)
+    # hlavný model počul „balil“ a vynechal „nový“, druhý aj tretí majú pravdu; „jsme“ počul inak len jeden
+    zle = [[a, b, {"pálil": "balil"}.get(s, s)] for a, b, s in w if s != "nový."]
+    model(p.modely, HLAVNY["cs"], slova=zle, bez_casov=True)
+    model(p.modely, TRETI, slova=[[a, b, {"jsme": "sme"}.get(s, s)] for a, b, s in w], bez_casov=True)
+    v = p.dir / "a.flac"
+    ffmpeg("-f", "lavfi", "-i", f"aevalsrc='{tony(w)}':s=16000:d={w[-1][1] / 1000 + 1}", v)
+    r = p.spusti(v)
+    t = slova_srt(srt(p.dir / "a.cs.srt")) if r.returncode == 0 else r.stderr
+    ok("zhoda dvoch opraví hlavný model, jeden nesúhlas nie", t == "Starý motor pálil olej, tak jsme ho vyměnili za nový.", t)
+    (p.modely / TRETI).unlink()
+    r = p.spusti(v, "--bez-tretieho", "--prepisat")
+    t = slova_srt(srt(p.dir / "a.cs.srt"))
+    ok("--bez-tretieho tretí model nepotrebuje", r.returncode == 0 and "balil" in t, r.stderr + t)
+
+
 def prerusenie():
     print("Prerušenie a pokračovanie")
     vety = [(f"Toto je veta číslo {i} v dlhšom videu.", 2600) for i in range(8)]
@@ -300,7 +322,7 @@ if __name__ == "__main__":
     if not FF:
         sys.exit("Chýba ffmpeg.")
     try:
-        for f in (celok, kanaly, vymysly, prerusenie, chyby):
+        for f in (celok, kanaly, vymysly, hlasovanie, prerusenie, chyby):
             f()
     finally:
         shutil.rmtree(DIR, ignore_errors=True)

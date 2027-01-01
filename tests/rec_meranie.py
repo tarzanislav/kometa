@@ -516,9 +516,11 @@ MENA = {
     "canary-1b-v2": "canary-1b-v2-Q8_0.gguf", "parakeet-ultra": "parakeet-ultra-Q8_0.gguf",
     "kinit-parakeet-v3-sk": "parakeet-tdt-0.6b-v3-sk-Q8_0.gguf",
     "kinit-whisper-large-v3-sk": "whisper-large-v3-sk-Q8_0.gguf",
+    "whisper-large-v3": "whisper-large-v3-Q8_0.gguf",
 }
 ZOSTAVY = {
-    ("cs", "presny"): ["canary-1b-v2", "parakeet-ultra"], ("cs", "rychly"): ["parakeet-ultra"],
+    ("cs", "presny"): ["canary-1b-v2", "parakeet-ultra", "whisper-large-v3"],
+    ("cs", "presny bez tretieho"): ["canary-1b-v2", "parakeet-ultra"], ("cs", "rychly"): ["parakeet-ultra"],
     ("sk", "presny"): ["kinit-whisper-large-v3-sk", "kinit-parakeet-v3-sk"], ("sk", "rychly"): ["kinit-parakeet-v3-sk"],
 }
 
@@ -540,11 +542,12 @@ def prikaz(a):
     data = Path(a.data)
     vety = fleurs(a.jazyk, data)
     od, do_ = map(int, a.vety.split(":"))
+    vyber = fleurs(a.jazyk, data, 1)[od - DRUHE:min(do_ - DRUHE, VIET_SPOLU)] if od >= DRUHE else vety[od:do_]
     vysledok = []
     for meno in ["vety"] + (["dlhý zvuk"] if a.dlhy else []):
         if meno == "vety":
             g, kusy, zony, n = np.random.default_rng(29), [], [], 0
-            for _, subor, text in vety[od:do_]:
+            for _, subor, text in vyber:
                 x = hlasitost(vzorky(subor), -23)
                 z, k, _ = hranice_reci(x)
                 t = n * 1000 // FREKVENCIA
@@ -558,7 +561,8 @@ def prikaz(a):
         srt.unlink(missing_ok=True)
         sf.write(wav, x, FREKVENCIA, subtype="PCM_16")
         t = time.time()
-        p = subprocess.run([a.kometa, "prepis", wav, "--jazyk", a.jazyk, "--rezim", a.rezim, "--models", a.modely,
+        p = subprocess.run([a.kometa, "prepis", wav, "--jazyk", a.jazyk, "--rezim", a.rezim.split()[0],
+                            *(["--bez-tretieho"] if "bez" in a.rezim else []), "--models", a.modely,
                             "--vystup", srt, "--vlakna", "4"], capture_output=True, text=True, encoding="utf-8")
         cas = time.time() - t
         print("\n".join(r for r in p.stderr.splitlines() if "%" not in r), flush=True)
@@ -708,10 +712,11 @@ def zoznam(vyber):
     out = []
     if vyber == "kolo2":
         for (j, rezim), m in ZOSTAVY.items():
-            po = 75 if (j, rezim) == ("sk", "presny") else 300
-            out += [{"jazyk": j, "rezim": rezim, "modely": " ".join(m), "vety": f"{i}:{i + po}", "dlhy": "--dlhy" if i == 0 else "",
-                     "prevod": "".join(MODELY[x].get("prevod", "") for x in m), "meno": f"prikaz-{j}-{rezim}-{i}"}
-                    for i in range(0, VIET_SPOLU, po)]
+            # druhé nahrávky: na prvých sa vyberali pravidlá
+            po = 75 if rezim == "presny" else 300
+            out += [{"jazyk": j, "rezim": rezim, "modely": " ".join(m), "vety": f"{DRUHE + i}:{DRUHE + i + po}",
+                     "dlhy": "--dlhy" if i == 0 else "", "prevod": "".join(MODELY[x].get("prevod", "") for x in m),
+                     "meno": f"prikaz-{j}-{rezim.replace(' ', '-')}-{i}"} for i in range(0, VIET_SPOLU, po)]
         print(json.dumps(out))
         return
     if vyber == "kolo1":

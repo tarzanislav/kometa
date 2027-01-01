@@ -112,7 +112,7 @@ jobs:
       - name: kometa prepis
         run: |
           mkdir vysledky data
-          python tests/rec_meranie.py prikaz --jazyk ${{ matrix.u.jazyk }} --rezim ${{ matrix.u.rezim }} --modely modely \
+          python tests/rec_meranie.py prikaz --jazyk ${{ matrix.u.jazyk }} --rezim '${{ matrix.u.rezim }}' --modely modely \
             --vety ${{ matrix.u.vety }} ${{ matrix.u.dlhy }} --kometa programy/kometa --data data \
             --vysledok vysledky/${{ matrix.u.meno }}.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
