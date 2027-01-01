@@ -285,6 +285,11 @@ def hranice_reci(x):
     e = np.sqrt(np.mean(x[: len(x) // n * n].reshape(-1, n) ** 2, axis=1)) + 1e-9
     db = 20 * np.log10(e)
     rec = db > np.percentile(db, 90) - 25
+    # kliknutie na začiatku nahrávky nie je reč: okraj vety je prvý a posledný úsek aspoň 150 ms s krátkymi prestávkami
+    huste = np.convolve(rec, np.ones(15), "valid") >= 12
+    if huste.any():
+        a, b = int(np.argmax(huste)), len(huste) - 1 - int(np.argmax(huste[::-1])) + 15
+        rec[:a] = rec[b:] = False
     ix = np.flatnonzero(rec)
     pauzy = [(int(a) * 10 + 10, int(b) * 10) for a, b in zip(ix, ix[1:]) if b - a >= 26]
     return int(ix[0]) * 10, int(ix[-1]) * 10 + 10, pauzy
@@ -601,7 +606,7 @@ def suhrn_prikazu(dir_):
     v = [x for p in sorted(Path(dir_).rglob("prikaz-*.json")) for x in json.loads(p.read_text(encoding="utf-8"))]
     r = ["### kometa prepis – celý postup", "",
          "| jazyk, režim | zvuk | min | WER % (95 %) | vynechané / pridané | s na min zvuku | začiatok titulku, stredná / 90 %, ms "
-         "| koniec | titulkov | dlhé / rýchle | riadok končí predložkou |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+         "| skôr / neskôr o viac než 300 ms | koniec | titulkov | dlhé / rýchle | riadok končí predložkou |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     skupiny = {}
     for x in v:
         for z in x["zony"]:
@@ -609,13 +614,14 @@ def suhrn_prikazu(dir_):
     for (j, rezim, zona), z in sorted(skupiny.items()):
         x = [y for y in v if (y["jazyk"], y["rezim"]) == (j, rezim) and (y["meno"] == "vety") == (zona == "vety")]
         if not sum(q[0] for q in z):
-            r.append(f"| {j} {rezim} | {zona} | | | – / {sum(q[3] for q in z)} |" + " |" * 6)
+            r.append(f"| {j} {rezim} | {zona} | | | – / {sum(q[3] for q in z)} |" + " |" * 7)
             continue
         a, b = rozsah(z) if len(z) > 9 else (0, 0)
         spolu = [sum(y[k] for y in x) for k in ("minut", "cas", "titulkov", "dlhe", "rychle", "predlozky", "riadkov")]
         r.append(f"| {j} {rezim} | {zona} | {spolu[0]:.0f} | **{podiel(z):.1f}**" + (f" ({a:.1f}–{b:.1f})" if b else "")
                  + f" | {sum(q[2] for q in z)} / {sum(q[3] for q in z)} | {spolu[1] / spolu[0]:.0f} "
-                 f"| {odchylka([q for y in x for q in y['zaciatky']])} | {odchylka([q for y in x for q in y['konce']])} "
+                 f"| {odchylka([q for y in x for q in y['zaciatky']])} "
+                 f"| {sum(q < -300 for y in x for q in y['zaciatky'])} / {sum(q > 300 for y in x for q in y['zaciatky'])} z {sum(len(y['zaciatky']) for y in x)} | {odchylka([q for y in x for q in y['konce']])} "
                  f"| {spolu[2]} | {spolu[3]} / {spolu[4]} | {spolu[5]} z {spolu[6]} |")
     print("\n".join(r))
 
@@ -710,13 +716,15 @@ def suhrn(dir_):
 def zoznam(vyber):
     """Pomalé modely po 75 vetách a dlhý zvuk zvlášť (úloha do hodiny), rýchle naraz."""
     out = []
-    if vyber == "kolo2":
+    if vyber.startswith("kolo2"):
         for (j, rezim), m in ZOSTAVY.items():
             # druhé nahrávky: na prvých sa vyberali pravidlá
             po = 75 if rezim == "presny" else 300
             out += [{"jazyk": j, "rezim": rezim, "modely": " ".join(m), "vety": f"{DRUHE + i}:{DRUHE + i + po}",
                      "dlhy": "--dlhy" if i == 0 else "", "prevod": "".join(MODELY[x].get("prevod", "") for x in m),
                      "meno": f"prikaz-{j}-{rezim.replace(' ', '-')}-{i}"} for i in range(0, VIET_SPOLU, po)]
+        # napr. kolo2-rychly: len úlohy s takým menom
+        out = [u for u in out if re.search(vyber.removeprefix("kolo2").removeprefix("-"), u["meno"])]
         print(json.dumps(out))
         return
     if vyber == "kolo1":

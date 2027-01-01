@@ -130,7 +130,7 @@ def slova_srt(t):
 
 
 VETY = [("Dobrý den, vítejte u dalšího dílu našeho pořadu.", 1200), ("Dnes si ukážeme, jak správně vyměnit olej v motoru a na co si dát při tom pozor.", 900),
-        ("Máš to?", 800), ("Ano, mám.", 1500), ("Nejdřív si připravte klíč, nádobu na olej a čistý hadr, protože se vám bude hodit.", 1000)]
+        ("Máš to?", 800), ("Ano – mám.", 1500), ("Nejdřív si připravte klíč, nádobu na olej a čistý hadr, protože se vám bude hodit.", 1000)]
 
 
 def celok():

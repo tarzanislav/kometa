@@ -185,8 +185,28 @@ fn cez_rozbor(t: &[Titulok], jazyk: &str) -> Option<Vec<Titulok>> {
     (slova(t) == slova(&out) && h.dlhe == 0).then_some(out)
 }
 
+/// Slovo s medzerou („svet –“) na samostatné časti: počet slov musí sedieť s textom titulku.
+fn jednotlivo(slova: &[Slovo]) -> Vec<Slovo> {
+    let mut out = Vec::with_capacity(slova.len());
+    for s in slova {
+        let casti: Vec<&str> = s.text.split_whitespace().collect();
+        let n = casti.len() as i64;
+        for (i, c) in casti.into_iter().enumerate() {
+            let cas = |k: i64| s.od + (s.do_ - s.od) * k / n;
+            out.push(Slovo {
+                od: cas(i as i64),
+                do_: cas(i as i64 + 1).max(cas(i as i64) + 1),
+                text: c.into(),
+                istota: s.istota,
+            });
+        }
+    }
+    out
+}
+
 /// Poskladá titulky zo slov celého videa.
 pub fn titulky(slova: &[Slovo], jazyk: &str) -> Vec<Titulok> {
+    let slova = &jednotlivo(slova)[..];
     // úseky: koniec vety alebo dlhá pauza
     let mut useky: Vec<(usize, usize)> = vec![];
     let mut zac = 0;
@@ -374,11 +394,13 @@ mod testy {
                     text: zaklad[(r / 512) as usize % zaklad.len()].into(),
                     istota: None,
                 });
-                od += d + if r.is_multiple_of(11) {
-                    900
-                } else {
-                    (r % 90) as i64
-                };
+                od += d
+                    + 1
+                    + if r.is_multiple_of(11) {
+                        900
+                    } else {
+                        (r % 90) as i64
+                    };
             }
             let t = titulky(&s, "sk");
             assert_eq!(
