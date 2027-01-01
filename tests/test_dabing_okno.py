@@ -199,12 +199,13 @@ def video(p, jazyky=("cze",), stopy=(), kodek_titulkov=None):
     a = ["-f", "lavfi", "-i", f"testsrc=s=128x96:r=10:d={DLZKA}", "-f", "lavfi", "-i", f"aevalsrc='{TONY}':s=16000:d={DLZKA}"]
     for i, (_, _, t, _) in enumerate(stopy):
         a += ["-i", srt(D / f"vstup{i}.srt", [t, "ďalší riadok"])]
+    # Opus: kodér AAC sa v novšom FFmpeg na týchto čistých tónoch zasekol (Windows, macOS)
     a += ["-map", "0:v"]
     for i, j in enumerate(jazyky):
         a += ["-map", "1:a", *([f"-metadata:s:a:{i}", f"language={j}"] if j else [])]
     for i, (j, n, _, v) in enumerate(stopy):
         a += ["-map", f"{i + 2}:s", f"-metadata:s:s:{i}", f"language={j}", f"-metadata:s:s:{i}", f"title={n}", f"-disposition:s:{i}", v or "0"]
-    ffmpeg(*a, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", *(["-c:s", "mov_text" if p.suffix == ".mp4" else "srt"] if stopy else []), p)
+    ffmpeg(*a, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "libopus", *(["-c:s", "mov_text" if p.suffix == ".mp4" else "srt"] if stopy else []), p)
     return p
 
 
@@ -290,7 +291,7 @@ def vlozenie():
     video(k / "06 ruske.mkv", ("rus",))
     (k / "07 zle.mkv").write_bytes(b"toto nie je video")
     dts = k / "08 avi.avi"
-    ffmpeg("-i", k / "01 mkv.mkv", "-map", "0", "-c:v", "mpeg4", "-c:a", "copy", dts)
+    ffmpeg("-i", k / "01 mkv.mkv", "-map", "0", "-c:v", "mpeg4", "-c:a", "libmp3lame", dts)
     o = Okno(priprav_domov("v"))
     try:
         pripraveny(o)
