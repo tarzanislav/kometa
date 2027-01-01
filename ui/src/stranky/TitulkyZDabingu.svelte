@@ -220,7 +220,7 @@
     {#if j.prekazka}
       <div class="upozornenie" role="status">
         <Ikona meno="pozor" velkost={18} />
-        <span><b>{j.nazov}:</b> {j.prekazka}</span>
+        <span>{#if !j.prekazka.startsWith(j.nazov)}<b>{j.nazov}:</b>{' '}{/if}{j.prekazka}</span>
         {#if j.chyba.some((id) => app.stav?.rec?.modely.find((m) => m.id === id)?.zverejneny)}
           <button class="tl" onclick={() => (app.stranka = 'nastavenia')}>Nastavenia → Titulky z dabingu</button>
         {/if}

@@ -111,7 +111,7 @@ pub fn prekazka(v: &Vnutro, jazyk: &str, rezim: Rezim, malo_pamate: bool) -> Str
 }
 
 pub const NEZVEREJNENE: &str =
-    "Slovenčina bude dostupná, keď budú zverejnené slovenské modely. Čeština funguje už teraz.";
+    "Slovenčina bude dostupná, keď budú zverejnené slovenské modely. Čeština je dostupná už teraz.";
 
 /// Po spustení Komety: zoznam modelov a na pozadí ich stav.
 pub fn spusti(v: &Arc<Vnutro>) {

@@ -71,8 +71,9 @@ impl Pomocnik {
             .find(|p| p.is_file())
             .ok_or_else(|| {
                 Chyba::Ine(format!(
-                    "Chýba pomocný program {} – daj ho do toho istého priečinka ako program kometa.",
-                    meno()
+                    "Chýba pomocný program {} (v aplikácii Kometa je). K programu noGUI stiahni z vydania súbor kometa-rec-{}-… a daj ho do toho istého priečinka ako program kometa.",
+                    meno(),
+                    crate::VERZIA
                 ))
             })?;
         Ok(Self { program, vlakna })
@@ -93,8 +94,13 @@ impl Pomocnik {
     /// Overí, že na tomto počítači prepis pôjde (AVX2).
     pub async fn over(&self) -> Vysledok<()> {
         let o = self.prikaz().arg("info").output().await.map_err(|e| {
+            let rada = if e.kind() == std::io::ErrorKind::PermissionDenied && cfg!(unix) {
+                " – povoľ jeho spustenie (chmod +x)"
+            } else {
+                ""
+            };
             Chyba::Ine(format!(
-                "Pomocný program {} sa nespustil: {e}",
+                "Pomocný program {} sa nespustil: {e}{rada}",
                 self.program.display()
             ))
         })?;

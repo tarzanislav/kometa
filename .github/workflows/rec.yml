@@ -7,9 +7,9 @@ name: Rec – prepis reči
 on:
   push:
     branches: [main]
-    paths: ['rec/**', 'jadro/src/rec/**', 'tests/test_rec.py', 'tools/skuska-dabingu/**', '.cargo/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/rec.yml']
+    paths: ['rec/**', 'jadro/src/rec/**', 'jadro/src/sluzba/dabing.rs', 'jadro/src/sluzba/rec_modely.rs', 'jadro/src/sluzba/spracovanie/titulky/**', 'ui/src/stranky/*Dabingu.svelte', 'tests/test_rec.py', 'tests/test_dabing_okno.py', 'tools/skuska-dabingu/**', '.cargo/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/rec.yml']
   pull_request:
-    paths: ['rec/**', 'jadro/src/rec/**', 'tests/test_rec.py', 'tools/skuska-dabingu/**', '.cargo/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/rec.yml']
+    paths: ['rec/**', 'jadro/src/rec/**', 'jadro/src/sluzba/dabing.rs', 'jadro/src/sluzba/rec_modely.rs', 'jadro/src/sluzba/spracovanie/titulky/**', 'ui/src/stranky/*Dabingu.svelte', 'tests/test_rec.py', 'tests/test_dabing_okno.py', 'tools/skuska-dabingu/**', '.cargo/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/rec.yml']
 
 permissions:
   contents: read
@@ -106,6 +106,17 @@ jobs:
           cp "target/rec/release/kometa-rec$e" target/rec/debug/
           py=python3; [ "$RUNNER_OS" = Windows ] && py=python
           $py tests/test_rec.py target/rec/debug
+      - name: Titulky z dabingu v okne – modely, rad, pauza, pád, plný disk, vloženie do MKV a MP4
+        shell: bash
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            python3 -m pip install --user -q playwright
+            python3 -m playwright install --with-deps chromium
+          fi
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          $py tests/test_dabing_okno.py target/rec/debug
       - name: Skript skúšky dabingu (vopred dané slová namiesto modelov)
         if: runner.os == 'Windows'
         shell: powershell

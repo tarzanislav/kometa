@@ -783,7 +783,15 @@ async fn uloha(v: &Arc<Vnutro>, mut l: Listok, zrus: CancellationToken) -> bool 
             u.dovod.clear();
         });
     };
-    hlas("Čakám na preklad titulkov, ktorý práve beží…", None);
+    let obsadene = ulohy::TAZKA_PRACA.try_lock().is_err();
+    hlas(
+        if obsadene {
+            "Čaká, kým skončí preklad titulkov…"
+        } else {
+            "Pripravujem…"
+        },
+        None,
+    );
     let r = {
         let praca = tokio::select! {
             p = ulohy::TAZKA_PRACA.lock() => Some(p),

@@ -925,12 +925,9 @@ async fn uloha(v: &Arc<Vnutro>, id: &str, zrus: CancellationToken) -> Vysledok1 
 }
 
 async fn uloha_s_listkom(v: &Arc<Vnutro>, l: &mut Listok, zrus: CancellationToken) -> bool {
-    hlas_priebeh(
-        v,
-        l,
-        "Čakám na titulky z dabingu, ktoré sa práve vytvárajú…",
-        None,
-    );
+    if super::spracovanie::ulohy::TAZKA_PRACA.try_lock().is_err() {
+        hlas_priebeh(v, l, "Čaká, kým skončia titulky z dabingu…", None);
+    }
     let praca = tokio::select! {
         p = super::spracovanie::ulohy::TAZKA_PRACA.lock() => Some(p),
         _ = zrus.cancelled() => None,

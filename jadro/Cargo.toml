@@ -5,7 +5,7 @@ edition = "2021"
 description = "Kometa – vlastné jadro na sťahovanie: HTTP po úsekoch s pokračovaním, HLS, DASH"
 license = "MIT"
 repository = "https://github.com/tarzanislav/kometa"
-rust-version = "1.89"
+rust-version = "1.93" # sevenz-rust2 0.25
 publish = false
 
 [lib]
