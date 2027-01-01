@@ -323,14 +323,8 @@ pub async fn prepis(
             z.subor.display()
         )));
     }
-    let mut zostava = katalog::zostava(&z.jazyk, z.rezim)
+    let zostava = katalog::zostava(&z.jazyk, z.rezim, z.malo_pamate, z.bez_tretieho)
         .ok_or_else(|| Chyba::Ine("Prepis vie češtinu (cs) a slovenčinu (sk).".into()))?;
-    if z.malo_pamate && zostava.hlavny == Some(katalog::KINIT_LARGE) {
-        zostava.hlavny = Some(katalog::KINIT_TURBO);
-    }
-    if z.malo_pamate || z.bez_tretieho {
-        zostava.treti = None;
-    }
     let c = ciel(z)?;
     let modely = najdi_modely(z, &zostava)?;
     let p = Pomocnik::najdi(vlakna(z))?;

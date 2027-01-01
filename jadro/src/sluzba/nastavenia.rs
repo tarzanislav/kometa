@@ -41,7 +41,7 @@ pub const ZVUK: [(&str, &str); 3] = [
 ];
 
 /// Kľúče, ktoré smie meniť okno.
-pub const KLUCE_OKNA: [&str; 51] = [
+pub const KLUCE_OKNA: [&str; 53] = [
     "outdir",
     "konverzia_priecinok",
     "dl_preset",
@@ -93,6 +93,8 @@ pub const KLUCE_OKNA: [&str; 51] = [
     "preklad_rezim",
     "preklad_priecinok",
     "preklad_vlakna",
+    "rec_rezim",
+    "rec_usporny",
 ];
 
 /// Domovský priečinok používateľa.
@@ -514,6 +516,9 @@ fn predvolene() -> Map<String, Value> {
         ("preklad_rezim", json!("presny")),
         ("preklad_priecinok", json!("")),
         ("preklad_vlakna", json!(0)),
+        // titulky z dabingu: presný / rýchly prepis, menšie modely pre málo pamäte
+        ("rec_rezim", json!("presny")),
+        ("rec_usporny", json!(false)),
         // titulky aj strojovým prekladom IRIS (voľba pri sťahovaní, predvolene áno)
         ("titulky_iris", json!(true)),
     ] {
@@ -569,7 +574,8 @@ pub fn over(k: &str, v: &Value) -> Option<Value> {
         "autoresume" | "include_original" | "keep_separate" | "rozbalovat" | "strazca"
         | "strazca_ukazat" | "titulky_auto" | "titulky_original" | "titulky_srt"
         | "titulky_iris" | "vlozit_udaje" | "vlozit_kapitoly" | "vlozit_obal" | "aktualizacie"
-        | "kurzy_setrne" | "linka_zapnute" | "linka_merat_v_noci" | "preklad_zapnute" => {
+        | "kurzy_setrne" | "linka_zapnute" | "linka_merat_v_noci" | "preklad_zapnute"
+        | "rec_usporny" => {
             json!(v.as_bool()?)
         }
         "titulky" => jedno_z(v, &["vypnute", "jazyky", "vybrane"], "vypnute"),
@@ -607,7 +613,7 @@ pub fn over(k: &str, v: &Value) -> Option<Value> {
         "linka_mbs" => json!(desatinne(v)?.clamp(0.1, 1000.0)),
         "linka_kapacita" => json!(desatinne(v)?.clamp(0.0, 100_000.0)),
         "linka_den_od" | "linka_den_do" => json!(cas_dna(v)?),
-        "preklad_rezim" => jedno_z(v, &["presny", "rychly"], "presny"),
+        "rec_rezim" | "preklad_rezim" => jedno_z(v, &["presny", "rychly"], "presny"),
         // prázdny = predvolený priečinok prekladov (v priečinku sťahovania)
         "preklad_priecinok" => json!(v.as_str()?.trim()),
         "preklad_vlakna" => json!(cele(v)?.clamp(0, 256)),

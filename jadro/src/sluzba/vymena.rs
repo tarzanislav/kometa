@@ -726,8 +726,12 @@ impl Zaznamy {
     }
 }
 
-/// Čaká súbor na výmenu prekladu (alebo sa práve vymieňa)?
+/// Čaká súbor na výmenu prekladu alebo na titulky z dabingu (alebo sa práve mení)?
 pub fn vo_vymene(v: &Vnutro, cesta: &Path) -> bool {
+    super::dabing::v_rade(v, cesta) || caka_na_vymenu(v, cesta)
+}
+
+fn caka_na_vymenu(v: &Vnutro, cesta: &Path) -> bool {
     let cesty: Vec<String> = v
         .preklady
         .lock()

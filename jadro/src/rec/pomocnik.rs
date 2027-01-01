@@ -41,6 +41,20 @@ fn meno() -> &'static str {
     }
 }
 
+/// Pomocník pod menom z vydania („kometa-rec-2.9.0-linux-x86_64“) vedľa samostatného programu.
+fn vedla_s_verziou() -> Option<PathBuf> {
+    let predpona = format!("kometa-rec-{}-", crate::VERZIA);
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|m| m.to_string_lossy().starts_with(&predpona))
+        })
+}
+
 impl Pomocnik {
     /// Nájde program: `KOMETA_REC`, vedľa Komety, `~/.kometa/rec`.
     pub fn najdi(vlakna: usize) -> Vysledok<Self> {
@@ -52,6 +66,7 @@ impl Pomocnik {
                     .ok()
                     .and_then(|p| Some(p.parent()?.join(meno()))),
             )
+            .chain(vedla_s_verziou())
             .chain([super::koren().join(meno())])
             .find(|p| p.is_file())
             .ok_or_else(|| {
@@ -107,8 +122,12 @@ impl Pomocnik {
         let mut p = self
             .prikaz()
             .args(argumenty)
+            // otvorený vstup = Kometa žije; keď zanikne, pomocník skončí s ňou
+            .stdin(Stdio::piped())
+            .env("KOMETA_REC_STRAZ", "1")
             .spawn()
             .map_err(|e| Chyba::Ine(format!("Pomocný program sa nespustil: {e}")))?;
+        let _drzi = p.stdin.take();
         let mut out = BufReader::new(p.stdout.take().expect("stdout")).lines();
         let mut err = p.stderr.take().expect("stderr");
         let chyba = tokio::spawn(async move {

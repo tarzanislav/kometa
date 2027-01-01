@@ -925,8 +925,20 @@ async fn uloha(v: &Arc<Vnutro>, id: &str, zrus: CancellationToken) -> Vysledok1 
 }
 
 async fn uloha_s_listkom(v: &Arc<Vnutro>, l: &mut Listok, zrus: CancellationToken) -> bool {
+    hlas_priebeh(
+        v,
+        l,
+        "Čakám na titulky z dabingu, ktoré sa práve vytvárajú…",
+        None,
+    );
+    let praca = tokio::select! {
+        p = super::spracovanie::ulohy::TAZKA_PRACA.lock() => Some(p),
+        _ = zrus.cancelled() => None,
+    };
     hlas_priebeh(v, l, "Pripravujem preklad…", None);
-    let r = if l.vymena.is_some() {
+    let r = if praca.is_none() {
+        Err(Chyba::Pauza)
+    } else if l.vymena.is_some() {
         match pockaj_pre_skusku(&zrus).await {
             Ok(()) => vymena::vykonaj(v, l, &zrus).await,
             Err(e) => Err(e),
@@ -934,6 +946,7 @@ async fn uloha_s_listkom(v: &Arc<Vnutro>, l: &mut Listok, zrus: CancellationToke
     } else {
         vykonaj(v, l, &zrus).await
     };
+    drop(praca);
     let zrusena = v.preklady.lock().unwrap().zrusene.remove(&l.id);
     match r {
         Ok(Koniec::Hotovo(c)) => {

@@ -245,6 +245,18 @@ fn prepis(model: &Path, cesta: &Path, jazyk: &str, okna: &Path, vlakna: i32) -> 
     Ok(())
 }
 
+/// Skončí spolu s Kometou: tá drží jeho štandardný vstup otvorený, a keď zanikne (aj pádom), vstup sa
+/// zavrie. Bez toho by po zatvorení Komety dorábal okno a inštalátor by ho nevedel nahradiť.
+fn straz_rodica() {
+    if std::env::var_os("KOMETA_REC_STRAZ").is_none() {
+        return;
+    }
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        std::process::exit(4);
+    });
+}
+
 fn main() -> ExitCode {
     let a = Argumenty::parse();
     let chyba = procesor::chyba();
@@ -260,6 +272,7 @@ fn main() -> ExitCode {
         eprintln!("{}", procesor::veta(&chyba));
         return ExitCode::from(3);
     }
+    straz_rodica();
     #[cfg(feature = "falosny")]
     if let Some(r) = falosny::skus(&a.prikaz) {
         return r;

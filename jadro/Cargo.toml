@@ -49,6 +49,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Ole",
     "Win32_System_Variant",
     "Win32_System_Power",
+    "Win32_System_SystemInformation",
     "Win32_UI_Shell",
 ] }
 # makro #[implement] (udalosti IMAPI2) potrebuje windows-core priamo
