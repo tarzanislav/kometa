@@ -2971,7 +2971,7 @@ def preklad_v_okne(o: Okno, p: dict) -> bool:
                        and pol.get_by_role("button", name="Odstrániť").count() == 0
                        and pol.get_by_role("button", name="Zrušiť a odstrániť").count() == 0)
             s.get_by_role("button", name="Vyčistiť hotové").click()
-            s.locator(".toast", has_text="na preklad titulkov – ostali").first.wait_for(timeout=5000)
+            s.locator(".toast", has_text="na preklad alebo vytvorenie titulkov – ostali").first.wait_for(timeout=5000)
             skontroluj("okno: Vyčistiť hotové nechá položku, ktorá čaká na preklad (a povie to)",
                        polozka(o.data("stav"), p["url"]) is not None)
             pol.get_by_role("button", name="Zrušiť preklad").click()

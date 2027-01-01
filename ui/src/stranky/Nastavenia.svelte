@@ -8,6 +8,7 @@
   import NahladTemy from './NahladTemy.svelte'
   import PoradieNazvov from '../components/PoradieNazvov.svelte'
   import NastaveniaLinky from './NastaveniaLinky.svelte'
+  import NastaveniaDabingu from './NastaveniaDabingu.svelte'
   import NastaveniaPrekladu from './NastaveniaPrekladu.svelte'
 
   const n = $derived(app.nastavenia!)
@@ -281,6 +282,7 @@
 
   {#if jadroRust && app.init?.funkcie?.preklad}
     <NastaveniaPrekladu />
+    <NastaveniaDabingu />
   {/if}
 
   {#if jadroRust}

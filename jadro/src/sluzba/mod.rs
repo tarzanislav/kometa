@@ -1967,6 +1967,7 @@ fn polozka_pre_okno(p: &Polozka) -> Value {
             "stav": x.stav, "uloha": x.uloha, "jazyky": x.jazyky, "dovod": x.dovod,
             "text": x.text, "podiel": x.podiel, "chraneny": x.chraneny(), "vymena": x.vymena,
         })),
+        "dabing": p.dabing,
         "davka": p.priecinok,
         "treba_heslo": p.treba_heslo,
         "s_heslom": !p.heslo.is_empty(),

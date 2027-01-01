@@ -20,7 +20,7 @@
   async function potvrdit() {
     bezi = true
     const ostali = (n?: number) =>
-      n ? ` ${pocet(n, 'Položka čaká', 'Položky čakajú', 'Položiek čaká')} na preklad titulkov – ostali (odstráni ich len „Zrušiť preklad“).` : ''
+      n ? ` ${pocet(n, 'Položka čaká', 'Položky čakajú', 'Položiek čaká')} na preklad alebo vytvorenie titulkov – ostali.` : ''
     if (co === 'front') {
       const r = await skus<{ chranene?: number } | null>('vycistit_front')
       toast(`Front je prázdny. Stiahnuté súbory ostali na disku.${ostali(r?.chranene)}`, 'ok')
@@ -62,8 +62,8 @@
   {/if}
   {#if info?.chranene}
     <p class="tlmene male">
-      {pocet(info.chranene, 'Položka čaká', 'Položky čakajú', 'Položiek čaká')} na preklad titulkov – tie aj ich súbory v priečinku
-      prekladov ostanú.
+      {pocet(info.chranene, 'Položka čaká', 'Položky čakajú', 'Položiek čaká')} na preklad alebo vytvorenie titulkov – tie aj ich
+      súbory ostanú. Uvoľnia sa po skončení alebo zrušení úlohy na karte Titulky a preklad.
     </p>
   {/if}
 

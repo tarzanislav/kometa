@@ -108,7 +108,7 @@
     toast(
       `Z frontu odstránené: ${pocet(n, 'video', 'videá', 'videí')} s jazykovými stopami. Stiahnuté súbory ostali na disku.` +
         (r?.chranene
-          ? ` ${pocet(r.chranene, 'Video čaká', 'Videá čakajú', 'Videí čaká')} na preklad titulkov – ostali (odstráni ich len „Zrušiť preklad“).`
+          ? ` ${pocet(r.chranene, 'Video čaká', 'Videá čakajú', 'Videí čaká')} na preklad alebo vytvorenie titulkov – ostali.`
           : ''),
       'ok',
     )

@@ -132,7 +132,7 @@
   /** Položky, ktoré čakajú na preklad, hromadné mazanie nezoberie – povedať to. */
   function toastChranene(n: number) {
     toast(
-      `${pocet(n, 'položka čaká', 'položky čakajú', 'položiek čaká')} na preklad titulkov – ostali. Odstráni ich len „Zrušiť preklad“.`,
+      `${pocet(n, 'položka čaká', 'položky čakajú', 'položiek čaká')} na preklad alebo vytvorenie titulkov – ostali. Zrušiť to môžeš na karte Titulky a preklad.`,
       'ok',
     )
   }

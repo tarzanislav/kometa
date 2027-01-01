@@ -67,6 +67,9 @@ pub struct Listok {
     /// miesta (ms), ktoré si treba pozrieť
     #[serde(default)]
     pub neiste: Vec<i64>,
+    /// upozornenia prepisu (napr. kratší zvuk)
+    #[serde(default)]
+    pub upozornenia: Vec<String>,
     /// poradie v rade
     pub vytvorene: f64,
 }
@@ -136,6 +139,7 @@ pub struct Uloha {
     pub vysledok: String,
     /// miesta na kontrolu („12:05“)
     pub neiste: Vec<String>,
+    pub upozornenia: Vec<String>,
     /// predošlé titulky z dabingu sa dajú vrátiť
     pub vratit: bool,
 }
@@ -187,6 +191,17 @@ pub fn v_rade(v: &Vnutro, cesta: &Path) -> bool {
         .map(|l| l.video.clone())
         .collect();
     cesty.iter().any(|c| rovnaka_cesta(Path::new(c), cesta))
+}
+
+/// To isté aj pre priečinok: čaká niektoré video v ňom?
+pub fn v_rade_pod(v: &Vnutro, cesta: &Path) -> bool {
+    let cesty: Vec<PathBuf> = {
+        let s = v.dabing.lock().unwrap();
+        s.listky.iter().map(|l| PathBuf::from(&l.video)).collect()
+    };
+    cesty
+        .iter()
+        .any(|c| c.ancestors().any(|p| rovnaka_cesta(p, cesta)))
 }
 
 /// Označí položky frontu, ktorých súbor je v rade – hromadné tlačidlá ich nezoberú.
@@ -391,17 +406,26 @@ async fn posud_video(v: &Arc<Vnutro>, ff: &Path, cesta: &Path) -> NajdeneVideo {
             },
         )
         .is_ok();
-        Some((m.stopy().to_vec(), vklada))
+        // vynútené titulky (nápisy v obraze) nie sú preklad celého videa
+        let d = crate::media::prebal::citaj(&c).ok();
+        let vynutene: Vec<usize> = (d.iter().flat_map(|d| d.stopy.iter().enumerate()))
+            .filter(|(_, s)| s.vynutena)
+            .map(|(i, _)| i)
+            .collect();
+        Some((m.stopy().to_vec(), vynutene, vklada))
     })
     .await
     .ok()
     .flatten();
-    let Some((stopy, vklada)) = titulky else {
+    let Some((stopy, vynutene, vklada)) = titulky else {
         n.vedla = true;
         return n;
     };
     n.vedla = !vklada;
-    for s in stopy.iter().filter(|s| s.druh() == Druh::Titulky) {
+    for (i, s) in stopy.iter().enumerate() {
+        if s.druh() != Druh::Titulky || vynutene.contains(&i) {
+            continue;
+        }
         let j = s.jazyk.as_deref().map(iso639_1).unwrap_or_default();
         if !["cs", "sk"].contains(&j.as_str()) {
             continue;
@@ -452,7 +476,14 @@ pub async fn nacitaj(v: &Arc<Vnutro>, cesty: Vec<PathBuf>) -> Vysledok<Value> {
         v.dabing.lock().unwrap().hladanie = Some((hotove.len(), spolu));
     }
     v.dabing.lock().unwrap().hladanie = None;
-    Ok(json!({ "videa": hotove, "najviac": spolu >= konverzia::NAJVIAC_SUBOROV }))
+    // najmenej voľného miesta na diskoch videí a v domovskom priečinku (dočasný zvuk)
+    let mut priecinky: Vec<PathBuf> = hotove.iter().map(|n| PathBuf::from(&n.cesta)).collect();
+    priecinky.sort_by(|a, b| a.parent().cmp(&b.parent()));
+    priecinky.dedup_by(|a, b| a.parent() == b.parent());
+    priecinky.truncate(200);
+    priecinky.push(rec::koren());
+    let volne = priecinky.iter().filter_map(|p| vloz::volne_miesto(p)).min();
+    Ok(json!({ "videa": hotove, "volne": volne, "najviac": spolu >= konverzia::NAJVIAC_SUBOROV }))
 }
 
 fn chyba_ffmpeg() -> Chyba {
@@ -493,7 +524,7 @@ pub fn pridaj(v: &Arc<Vnutro>, polozky: Vec<NaDabing>) -> Vysledok<Value> {
             "vyber jazyk a zvukovú stopu".into()
         } else if !cesta.is_file() {
             "súbor už nie je".into()
-        } else if preklady::chraneny_subor(&preklady::koren(v), &cesta) {
+        } else if preklady::chraneny(v, &cesta) && !v_rade(v, &cesta) {
             "čaká na preklad titulkov".into()
         } else if caka_rovnaka(v, &cesta, &p.jazyk) {
             "už je v rade".into()
@@ -580,7 +611,8 @@ pub fn pokracuj(v: &Arc<Vnutro>) {
     rozbehni(v);
 }
 
-/// Zruší úlohu. Video ostane, ako je; rozpracovaný prepis sa zahodí.
+/// Zruší úlohu. Video ostane, ako je, a hotový prepis sa zmaže. (Rozpracované časti v priečinku práce
+/// čaká bežné upratanie – pri novom zaradení toho istého videa sa použijú.)
 pub fn zrus(v: &Arc<Vnutro>, id: &str) -> bool {
     let (bola, bezi) = {
         let mut s = v.dabing.lock().unwrap();
@@ -776,6 +808,7 @@ async fn uloha(v: &Arc<Vnutro>, mut l: Listok, zrus: CancellationToken) -> bool 
             ukonci(v, &id, stav, &dovod, Some(&kde));
             v.dabing.lock().unwrap().uprav(&id, |u| {
                 u.neiste = neiste;
+                u.upozornenia = l.upozornenia.clone();
                 u.vratit = vratit;
             });
             v.zapis(if stav == "hotovo" {
@@ -839,6 +872,10 @@ async fn vykonaj(
             ));
         }
         l.stav = "bezi".into();
+        // prepisuje sa dnešný obsah súboru – od tejto chvíle sa už meniť nesmie
+        if let Some((velkost, zmenene)) = odtlacok(l.cesta()) {
+            (l.velkost, l.zmenene_ms) = (velkost, zmenene);
+        }
         uloz_listok(l)?;
         let z = rec::Ziadost {
             subor: l.cesta().to_path_buf(),
@@ -864,12 +901,31 @@ async fn vykonaj(
             e => Chyba::Ine(format!("{NEPREPISANE} {e}")),
         })?;
         l.neiste = r.neiste;
+        l.upozornenia = r.upozornenia;
         l.stav = "prepisane".into();
         uloz_listok(l)?;
         zapamataj_rychlost(l, zaciatok.elapsed());
     }
     hlas("Vkladám titulky do videa…", Some(0.98));
-    vloz_do_videa(l, zrus).await
+    let k = vloz_do_videa(l, zrus).await?;
+    if matches!(k, Koniec::DoVidea { .. }) {
+        zosulad_ostatne(v, l);
+    }
+    Ok(k)
+}
+
+/// Vloženie video zmenilo; ďalšie úlohy toho istého videa (druhý jazyk) to nesmú brať ako cudziu zmenu.
+fn zosulad_ostatne(v: &Vnutro, l: &Listok) {
+    let Some((velkost, zmenene)) = odtlacok(l.cesta()) else {
+        return;
+    };
+    let mut s = v.dabing.lock().unwrap();
+    for x in s.listky.iter_mut().filter(|x| {
+        x.id != l.id && x.video == l.video && (x.velkost, x.zmenene_ms) == (l.velkost, l.zmenene_ms)
+    }) {
+        (x.velkost, x.zmenene_ms) = (velkost, zmenene);
+        let _ = uloz_listok(x);
+    }
 }
 
 fn zapamataj_rychlost(l: &Listok, cas: Duration) {

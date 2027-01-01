@@ -45,6 +45,8 @@ export interface Polozka {
   setrne?: boolean
   /** preklad titulkov IRIS (video v priečinku prekladov) */
   preklad?: PrekladPolozky | null
+  /** súbor je v rade titulkov z dabingu – chránený pred mazaním */
+  dabing?: boolean
 }
 
 /** Preklad titulkov IRIS pri položke frontu. */
@@ -521,6 +523,10 @@ export interface Stav {
   preklad?: StavPrekladu
   /** rad prekladov titulkov IRIS */
   preklady?: StavRaduPrekladov
+  /** titulky z dabingu: modely na prepis reči */
+  rec?: StavRecModelov
+  /** titulky z dabingu: rad */
+  dabing?: StavDabingu
   /** nová verzia Komety */
   aktualizacia?: StavAktualizacie
   /** strážca schránky: zachytené odkazy (len aplikácia) */
@@ -623,6 +629,10 @@ export interface Nastavenia {
   preklad_priecinok?: string
   /** vlákna prekladu (0 = polovica jadier) */
   preklad_vlakna?: number
+  /** titulky z dabingu: presný alebo rýchly prepis */
+  rec_rezim?: 'presny' | 'rychly'
+  /** titulky z dabingu: úspornejšie modely pre počítač s málo pamäte */
+  rec_usporny?: boolean
 }
 
 export interface Init {
@@ -676,6 +686,8 @@ export interface Funkcie {
   napalovanie?: boolean
   /** offline preklad titulkov (modely IRIS) */
   preklad?: boolean
+  /** titulky z dabingu (prepis reči) */
+  dabing?: boolean
 }
 
 export interface StavNastrojov {
@@ -891,4 +903,88 @@ export interface PlanDisku {
   priecinkov: number
   upozornenia: string[]
   chyby: string[]
+}
+
+/** Model na prepis reči (Nastavenia → Titulky z dabingu). */
+export interface ModelReci {
+  id: string
+  nazov: string
+  subor: string
+  velkost: number
+  licencia: string
+  autori: string
+  stranka: string
+  jazyk: 'cs' | 'sk'
+  /** dá sa stiahnuť */
+  zverejneny: boolean
+  nainstalovany: boolean
+  stahuje: boolean
+  caka: boolean
+  overuje: boolean
+  stiahnute: number
+  rozpracovane: number
+  chyba: string
+}
+
+export interface StavRecModelov {
+  modely: ModelReci[]
+  jazyky: {
+    kod: 'cs' | 'sk'
+    nazov: string
+    /** modely zvoleného režimu a tie, ktoré z nich chýbajú */
+    potrebne: string[]
+    chyba: string[]
+    pripraveny: boolean
+    /** prečo sa prepis nedá spustiť */
+    prekazka: string
+  }[]
+  bezi: boolean
+  text: string
+  priecinok: string
+  malo_pamate: boolean
+}
+
+export interface UlohaDabingu {
+  id: string
+  nazov: string
+  cesta: string
+  jazyk: 'cs' | 'sk'
+  /** vedla = hotové, ale titulky sú v súbore .srt vedľa videa */
+  stav: 'caka' | 'bezi' | 'hotovo' | 'vedla' | 'chyba' | 'zrusene'
+  text: string
+  podiel?: number | null
+  dovod: string
+  vysledok: string
+  /** miesta, ktoré si treba pozrieť („12:05“) */
+  neiste: string[]
+  upozornenia: string[]
+  vratit: boolean
+}
+
+export interface StavDabingu {
+  ulohy: UlohaDabingu[]
+  bezi: string | null
+  pauza: boolean
+  caka: number
+  /** prehľadávanie súborov: hotové, spolu */
+  hladanie: [number, number] | null
+  rychlost: { jazyk: 'cs' | 'sk'; sekund_na_minutu: number; zmerana: boolean }[]
+}
+
+/** Video nájdené na karte Titulky z dabingu. */
+export interface VideoDabingu {
+  cesta: string
+  nazov: string
+  priecinok: string
+  trvanie_ms: number
+  velkost: number
+  stopy: { cislo: number; popis: string; jazyk: string }[]
+  /** istý výber [jazyk, stopa] */
+  ponuka: ['cs' | 'sk', number][]
+  ma_dabing: string[]
+  /** [jazyk, id] titulkov, ku ktorým je odložená predošlá verzia */
+  vratit: [string, string][]
+  ma_autora: string[]
+  vedla: boolean
+  preskocit: string
 }
