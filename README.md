@@ -31,7 +31,7 @@ YouTube · Vimeo (aj vložené) · Facebook · Instagram · TikTok · Webshare �
 - **Hudobné CD:** vlož CD a Kometa ho uloží do FLAC, MP3 či iného formátu – album, názvy skladieb a obal nájde v MusicBrainz, súbory roztriedi podľa značiek. Presné čítanie overí každú skladbu dvojitým čítaním. Chránené a šifrované disky slušne odmietne.
 - **Napaľovanie:** zvukové CD zo skladieb (MP3, FLAC…) s vyrovnanou hlasitosťou, ktoré prehrá aj starý prehrávač a auto; dátové CD a DVD zo súborov a priečinkov (ISO 9660 + Joliet) a hotové obrazy ISO. Disk sa uzavrie a overí, prepisovateľný disk sa dá vymazať. Vo Windows cez systémové IMAPI2, v macOS a Linuxe zatiaľ skúšobne.
 - **Rovnaká hlasitosť zvuku (EBU R128):** tiché dialógy, hlasné efekty aj rozdiely medzi dielmi seriálu sa vyrovnajú – zvuk sa celý zmeria a v dvoch prechodoch presne upraví na −16 LUFS (TV a mobil) alebo −23 LUFS (vysielanie), špičky pod −1 dBTP. Voliteľne zjemnenie dynamiky na nočné pozeranie. Obraz sa pri tom neprekóduje.
-- **Automatická aktualizácia:** nová verzia sa stiahne z GitHubu, overí kontrolným súčtom a nainštaluje, keď potvrdíš – inak sama pri ďalšom spustení.
+- **Aktualizácia po kliknutí:** novú verziu Kometa nájde na GitHube, stiahne a overí kontrolným súčtom; nainštaluje ju, len keď na to klikneš – nikdy sama.
 - Formáty: najlepšia kvalita, **Full HD 1080p presne** (keď ho video nemá, najbližšia kvalita), MP4 pre TV a mobil, najviac 1080p alebo 720p, MP3, zvuk v pôvodnej kvalite.
 
 | Nastavenia a témy | Nočný režim |
@@ -139,16 +139,16 @@ Do stiahnutého videa (MKV aj MP4) Kometa vloží:
 
 Každú z týchto vecí vypneš v *Nastaveniach* (časť *Do stiahnutého videa vložiť*). Aplikácia to zapisuje vlastným kódom pri spájaní stôp (aj do `.opus`); pri MP3, ktoré sťahuje a prevádza yt-dlp s FFmpeg, použije jeho voľby na vloženie údajov, kapitol a obrázka. Priamy súbor z bežnej stránky ostane presne taký, aký je na webe.
 
-### Automatická aktualizácia
+### Aktualizácia
 
-Kometa sa po spustení a potom raz za 12 hodín pozrie na [vydania na GitHube](https://github.com/tarzanislav/kometa/releases). Novú verziu stiahne a overí súčtom SHA-256 zo zoznamu `SHA256SUMS.txt` (aj odtlačkom, ktorý o súbore uvádza GitHub) – neoverený súbor nikdy nespustí. V okne sa objaví pás **Nová verzia … je stiahnutá a overená** s tlačidlom **Nainštalovať teraz**; ak ju nenainštaluješ, nainštaluje sa sama pri ďalšom spustení (len raz – keď sa inštalácia nedokončí, neskúša sa dookola a okno to povie).
+Kometa sa po spustení a potom raz za 12 hodín pozrie na [vydania na GitHube](https://github.com/tarzanislav/kometa/releases). Novú verziu stiahne a overí súčtom SHA-256 zo zoznamu `SHA256SUMS.txt` (aj odtlačkom, ktorý o súbore uvádza GitHub) – neoverený súbor nikdy nespustí. V okne sa objaví pás **Nová verzia … je stiahnutá a overená** s tlačidlami **Nainštalovať teraz** a **Pri ďalšom spustení**. **Bez kliknutia sa nenainštaluje nič** – ani pri spustení, ani pri zatvorení Komety. Voľba platí na jeden pokus; keď sa inštalácia nedokončí, neskúša sa dookola a okno to povie.
 
 - **Windows:** Kometa sa zatvorí (sťahovania uloží, konverzie a čítanie CD zastaví), inštalátor počká na jej úplné zatvorenie, beží viditeľne s ukazovateľom priebehu, bez otázok, a potom sa Kometa spustí znova. Počas napaľovania disku sa aktualizácia nespustí.
 - **Linux:** AppImage sa vymení na mieste; balík DEB si vypýta heslo správcu.
 - **macOS:** aplikácia sa vymení z obrazu DMG.
 - **Program bez okna (noGUI)** sa vymení, nová verzia platí od ďalšieho spustenia.
 
-Automatickú aktualizáciu vypneš v *Nastaveniach → Aktualizácie*; tam je aj **Skontrolovať teraz**.
+Hľadanie a sťahovanie nových verzií vypneš v *Nastaveniach → Aktualizácie*; tam je aj **Skontrolovať teraz**.
 
 ### Heslá a archívy
 - **Súbor chránený heslom** (Webshare, Datoid): heslo zadaj vopred tlačidlom **Heslo** pod poľom na odkazy, alebo neskôr – položka sa hneď na začiatku zastaví a pri nej je políčko na heslo.
@@ -265,7 +265,7 @@ Video DVD a Blu-ray Kometa zatiaľ nenapaľuje.
 - **Šetrenie linky:** koľko internetovej linky smie Kometa použiť – **časť linky** (5–95 % z kapacity), **pevná rýchlosť** v MB/s alebo **podľa času** (napr. cez deň 7:00–23:00 50 %, v noci celá linka). Strop platí pre všetky sťahovania spolu (aj yt-dlp, Jazykové stopy, kurzy, účty, aktualizácie) a zmena platí hneď, aj počas sťahovania. Rýchly prepínač **Vyp / 75 % / 50 % / 25 %** je v bočnom paneli pod rýchlosťou. **Kapacita linky:** *Zmerať teraz* (asi 10 s, testovací súbor z verejného servera Hetzner alebo OVH, 100–400 MB; sťahovania medzitým počkajú), rýchlosť podľa zmluvy v Mbit/s, alebo odhad z bežného sťahovania (nič navyše sa nesťahuje). Voliteľne meranie samo v noci (2:00–5:00, najviac raz za tri noci) a porovnanie noci a dňa s odporúčaním, koľko linky nechať Komete cez deň. Údaje sú v `~/.kometa/linka.json`.
 - **Zvuk vo videách z YouTube** (AAC + Opus, len AAC, len Opus) a **pokračovanie nedokončených sťahovaní po spustení**.
 - **Do stiahnutého videa vložiť:** údaje o videu, kapitoly, obrázok videa (každé sa dá vypnúť).
-- **Aktualizácie:** automaticky (predvolene zapnuté) a **Skontrolovať teraz**.
+- **Aktualizácie:** hľadať a stiahnuť nové verzie (predvolene zapnuté; inštaluje sa len po kliknutí) a **Skontrolovať teraz**.
 - **Priečinok na sťahovanie.** (Konverzie majú vlastný priečinok – nastavíš ho v karte *Konverzia videa* alebo *Konverzia zvuku*.)
 - **Titulky z dabingu:** presný alebo rýchly prepis, modely na prepis reči (stiahnuť, pokračovať, zmazať) a na počítači s menšou pamäťou úsporné modely.
 - **Pomocníci:** **yt-dlp** a **Deno** (JavaScript, ktorý yt-dlp potrebuje na YouTube) si Kometa doinštaluje sama chvíľu po prvom spustení a raz denne skontroluje, či nie je nový yt-dlp (Deno pri novej hlavnej verzii) – z oficiálnych vydaní, overené kontrolným súčtom. Nepoužíva tie zo systému, takže nič netreba inštalovať zvlášť. FFmpeg (len MP3) sa dá doinštalovať jedným klikom. FFmpeg sa stiahne zo zostavení [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) (Windows, Linux) a pred použitím sa overí kontrolný súčet; v macOS ho nainštaluješ cez Homebrew (`brew install ffmpeg`).
@@ -381,7 +381,7 @@ V priečinku [`jadro/`](jadro) je jadro Komety v Ruste: jeden spustiteľný súb
 
 ## Plán ďalšieho vývoja
 
-1. **Jadro v Ruste a aplikácia** – hotové: súbory, HLS, DASH, vlastné spájanie do MKV/MP4 bez FFmpeg, skener stránok, Vimeo a ďalšie prehrávače, front, účty Webshare/Fastshare, yt-dlp ako pomocník a natívne okno (Tauri). Jazykové stopy YouTube, inštalačné balíky a automatická aktualizácia sú hotové; od verzie 2.0 je Kometa len aplikácia, bez Pythonu. Ďalej titulky a Android.
+1. **Jadro v Ruste a aplikácia** – hotové: súbory, HLS, DASH, vlastné spájanie do MKV/MP4 bez FFmpeg, skener stránok, Vimeo a ďalšie prehrávače, front, účty Webshare/Fastshare, yt-dlp ako pomocník a natívne okno (Tauri). Jazykové stopy YouTube, inštalačné balíky a aktualizácia po kliknutí sú hotové; od verzie 2.0 je Kometa len aplikácia, bez Pythonu. Ďalej titulky a Android.
 2. **Titulky a preklad lokálnou AI** – prepis reči, preložené titulky vložené do MKV/MP4. Bez účtu, bez internetu, bez kreditov.
 3. **AI dabing** – preklad zvuku do iného jazyka ako nová zvuková stopa: šablóny hlasov (ženské a mužské, rôzny vek), prirodzený prednes, zachovaná hudba a zvuky pozadia. Podrobný plán a pravidlá (licencie hlasov, ochrana skutočných ľudí, označovanie) sú v [docs/plan-ai.md](docs/plan-ai.md).
 

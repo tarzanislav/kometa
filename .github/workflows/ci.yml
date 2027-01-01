@@ -178,7 +178,7 @@ jobs:
           # pomocník, ktorý práve „prepisuje“ (falošný model s dlhým čakaním); stráži vstup od Komety
           $prac = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'prepis')
           [IO.File]::WriteAllText("$prac\m.gguf", '{"falosny":true,"spomal_ms":900000}')
-          [IO.File]::WriteAllText("$prac\okna.jsonl", '{"id":0,"od_ms":0,"do_ms":1000}')
+          [IO.File]::WriteAllText("$prac\okna.jsonl", '{"id":"0","od_ms":0,"do_ms":1000}')
           [IO.File]::WriteAllBytes("$prac\zvuk.raw", [byte[]]::new(32000))
           function Prepisuj($straz) {
             $s = [Diagnostics.ProcessStartInfo]::new($rec)

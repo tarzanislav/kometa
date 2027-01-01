@@ -944,6 +944,8 @@ export interface StavRecModelov {
   bezi: boolean
   text: string
   priecinok: string
+  /** procesor zvládne prepis (AVX2) */
+  procesor: boolean
   malo_pamate: boolean
 }
 

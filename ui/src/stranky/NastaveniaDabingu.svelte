@@ -67,9 +67,11 @@
         <div class="riadok">
           <div>
             <p class="nazov">{j.nazov}</p>
-            {#if !j.pripraveny && !stahovatelne(j.chyba).length}<p class="male tlmene">{j.prekazka}</p>{/if}
+            {#if r?.procesor === false || (!j.pripraveny && !stahovatelne(j.chyba).length)}<p class="male tlmene">{j.prekazka}</p>{/if}
           </div>
-          {#if j.pripraveny}
+          {#if r?.procesor === false}
+            <span class="male tlmene">Na tomto počítači nepôjde</span>
+          {:else if j.pripraveny}
             <span class="stav-ok"><Ikona meno="fajka" velkost={16} /> Pripravené</span>
           {:else if stahovatelne(j.chyba).some((m) => m.stahuje || m.caka)}
             <button class="tl tiche" onclick={() => skus('rec_zrusit')}>Zastaviť sťahovanie</button>

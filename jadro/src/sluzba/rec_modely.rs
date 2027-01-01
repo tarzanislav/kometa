@@ -100,8 +100,26 @@ pub fn chybaju(v: &Vnutro, jazyk: &str, rezim: Rezim, malo_pamate: bool) -> Vec<
         .collect()
 }
 
+/// To isté overuje pomocník pred prácou; okno to má povedať skôr, než sa stiahnu gigabajty.
+fn procesor_staci() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("fma")
+            && is_x86_feature_detected!("f16c")
+            && is_x86_feature_detected!("bmi2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        true
+    }
+}
+
 /// Veta, prečo sa v jazyku prepis nedá spustiť (prázdna = dá sa).
 pub fn prekazka(v: &Vnutro, jazyk: &str, rezim: Rezim, malo_pamate: bool) -> String {
+    if !procesor_staci() {
+        return "Procesor tohto počítača prepis reči nezvládne – treba AVX2 (Intel od r. 2013, AMD od r. 2015). Modely nesťahuj.".into();
+    }
     let c = chybaju(v, jazyk, rezim, malo_pamate);
     if c.is_empty() {
         return String::new();
@@ -372,6 +390,7 @@ pub fn pre_okno(v: &Vnutro) -> Value {
     json!({
         "modely": s.modely, "jazyky": jazyky, "bezi": s.bezi, "text": s.text,
         "priecinok": rec::koren().join("modely").to_string_lossy(),
+        "procesor": procesor_staci(),
         "malo_pamate": pamat().is_some_and(|p| p < MALO_PAMATE),
     })
 }

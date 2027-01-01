@@ -374,9 +374,9 @@
     <h2 id="h-aktualizacie">Aktualizácie</h2>
     <div class="riadky">
       <Prepinac
-        nazov="Aktualizovať automaticky"
+        nazov="Hľadať a stiahnuť nové verzie"
         zapnute={n.aktualizacie ?? true}
-        popis="Kometa sa občas pozrie na GitHub. Novú verziu stiahne, overí kontrolným súčtom a nainštaluje, keď potvrdíš – inak sama pri ďalšom spustení."
+        popis="Kometa sa občas pozrie na GitHub. Novú verziu stiahne, overí kontrolným súčtom a ukáže ti to. Nainštaluje ju, len keď na to klikneš – nikdy sama."
         zmena={(v) => nastav({ aktualizacie: v })}
       />
       <div class="riadok-zvuk">

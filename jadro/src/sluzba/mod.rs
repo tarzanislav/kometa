@@ -1323,7 +1323,9 @@ impl Sluzba {
             "jazyky_zistit" => jazyky::zisti(v, arg::<Vec<String>>(a, 0)?).await?,
             "aktualizacia_skontroluj" => aktualizacie::skontroluj(v).await,
             "aktualizacia_instaluj" => aktualizacie::instaluj(v)?,
-            "aktualizacia_pri_starte" => aktualizacie::pri_starte(v),
+            "aktualizacia_pri_starte" => {
+                aktualizacie::pri_starte(v, a.first().and_then(Value::as_bool).unwrap_or(true))
+            }
             "jazyky_nacitat" => jazyky::nacitaj(v, &arg::<String>(a, 0)?).await?,
             "nazvy_videi" => {
                 jazyky::nazvy_videi(
