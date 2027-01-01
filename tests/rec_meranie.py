@@ -80,7 +80,7 @@ MODELY = {
     "kinit-whisper-small-sk": {
         "repo": "kinit/whisper-small-sk", "rev": "004b77c4a43880c5b38db72fdc0922ae16fea4f1", "prevod": "whisper",
         "subory": {"model.safetensors": "efee939fc2fd549ed2435254412106e6424c7f7583f343eb8dc0e8b1bb383a74"},
-        "zdroj": "kinit/whisper-small-sk@004b77c", "licencia": "Apache 2.0", "jazyky": ["sk"],
+        "zdroj": "kinit/whisper-small-sk@004b77c", "licencia": "Apache 2.0", "jazyky": ["sk"], "pomaly": True,
     },
     "kinit-parakeet-v3-sk": {
         "repo": "kinit/parakeet-tdt-0.6b-v3-sk", "rev": "cd1ee3b325b9140abcba7b83048f20ebcfffffad", "prevod": "parakeet",
@@ -363,7 +363,7 @@ def spoj_okna(useky, najviac=28_000, medzera=2_000):
 
 def presnost_casov(zony, slova):
     """Odchýlky začiatkov a koncov (ms) proti energii: okraje viet a slová po vnútorných pauzách."""
-    zac, kon, cez, pauz = [], [], 0, 0
+    zac, kon, po_pauze, cez, pauz = [], [], [], 0, 0
     for z in zony:
         for a, b, pauzy in z.get("casy", []) if z["meno"] == "čistá reč" else []:
             s = [w for w in slova if a - 400 <= (w["od_ms"] + w["do_ms"]) / 2 <= b + 400]
@@ -377,8 +377,8 @@ def presnost_casov(zony, slova):
                 cez += any(w["od_ms"] + 60 < stred < w["do_ms"] - 60 for w in s)
                 po = [w["od_ms"] - q for w in s if w["od_ms"] > stred - 60]
                 if po:
-                    zac.append(min(po, key=abs))
-    return {"zaciatky": zac, "konce": kon, "slov_cez_pauzu": cez, "pauz": pauz}
+                    po_pauze.append(min(po, key=abs))
+    return {"zaciatky": zac, "konce": kon, "po_pauze": po_pauze, "slov_cez_pauzu": cez, "pauz": pauz}
 
 
 def meraj(a):
@@ -402,13 +402,14 @@ def meraj(a):
                            "--okna", zoznam, "--vlakna", 4])
         return r[0], r[1:], pamat
 
-    hlavicka, r, pamat = prepis(np.concatenate(zvuk), okna)
-    v = {
-        "model": a.model, "jazyk": jazyk, "od": od, "hlavicka": hlavicka, "pamat_mb": pamat,
-        "velkost": Path(a.subor).stat().st_size, "procesor": procesor(), "vety": [], "ukazky": [],
-        "zvuk_ms": sum(o["do_ms"] - o["od_ms"] for o in okna), "vypocet_ms": sum(x["vypocet_ms"] for x in r),
-        "chyb_okien": sum(x["typ"] == "chyba_okna" for x in r),
-    }
+    v = {"model": a.model, "jazyk": jazyk, "od": od, "pamat_mb": 0, "velkost": Path(a.subor).stat().st_size,
+         "procesor": procesor(), "vety": [], "ukazky": [], "zvuk_ms": 0, "vypocet_ms": 0, "chyb_okien": 0}
+    r = []
+    if vyber:
+        v["hlavicka"], r, v["pamat_mb"] = prepis(np.concatenate(zvuk), okna)
+        v["zvuk_ms"] = sum(o["do_ms"] - o["od_ms"] for o in okna)
+        v["vypocet_ms"] = sum(x["vypocet_ms"] for x in r)
+        v["chyb_okien"] = sum(x["typ"] == "chyba_okna" for x in r)
     for (_, _, text), x in zip(vyber, r, strict=True):
         vzor, prep = uprav(text), uprav(x["text"])
         c = chyby(vzor, prep)
@@ -423,7 +424,7 @@ def meraj(a):
         uloz(x, raw)
         useky, _ = spusti([a.rec, "vad", "--model", a.vad, "--zvuk", raw])
         okna = spoj_okna(useky)
-        _, r, pamat = prepis(x, okna)
+        v["hlavicka"], r, pamat = prepis(x, okna)
         v["pamat_mb"] = max(v["pamat_mb"], pamat)
         slova = [w for o in r for w in o["slova"]]
         d = {"okien": len(okna), "zvuk_ms": len(x) * 1000 // FREKVENCIA,
@@ -470,9 +471,9 @@ def rozsah(v, w=None, kol=2000):
     return out[int(kol * .025)], out[int(kol * .975)]
 
 
-def median(x):
-    x = sorted(x)
-    return x[len(x) // 2] if x else None
+def odchylka(x):
+    x = sorted(map(abs, x))
+    return f"{x[len(x) // 2]} / {x[int(len(x) * .9)]}" if x else "–"
 
 
 def suhrn(dir_):
@@ -485,8 +486,9 @@ def suhrn(dir_):
         if not modely:
             continue
         vety = {m: {c["od"] + i: v for c in cs for i, v in enumerate(c["vety"])} for m, cs in modely.items()}
-        poradie = sorted(modely, key=lambda m: podiel(vety[m].values()))
-        naj = vety[poradie[0]]
+        bez_viet = [m for m in modely if not vety[m]]
+        poradie = sorted((m for m in modely if vety[m]), key=lambda m: podiel(vety[m].values()))
+        naj = vety[poradie[0]] if poradie else {}
         r += [f"### {jazyk.upper()} – vety FLEURS", "",
               "| model | viet | WER % | 95 % rozsah | horší než prvý o | CER % | s na min zvuku | pamäť MB | int8 MB | licencia |",
               "|---|---|---|---|---|---|---|---|---|---|"]
@@ -501,14 +503,14 @@ def suhrn(dir_):
             cas = sum(c["vypocet_ms"] for c in cs) / sum(c["zvuk_ms"] for c in cs) * 60
             r.append(f"| {m} | {len(v)} | **{podiel(v):.1f}** | {a:.1f}–{b:.1f} | {rozdiel} | {podiel(v, (5,), 4):.1f} "
                      f"| {cas:.1f} | {max(c['pamat_mb'] for c in cs):.0f} | {cs[0]['velkost'] / 1e6:.0f} | {MODELY[m]['licencia']} |")
-        dlhe = [(m, c["dlhy"]) for m in poradie for c in modely[m] if "dlhy" in c]
+        dlhe = [(m, c["dlhy"]) for m in poradie + bez_viet for c in modely[m] if "dlhy" in c]
         if dlhe:
             zony = list(dict.fromkeys(z[0] for z in dlhe[0][1]["zony"] if z[2]))
             r += ["", f"**{jazyk.upper()} – dlhý zvuk** ({dlhe[0][1]['zvuk_ms'] / 60000:.1f} min, okná podľa VAD; "
                   "WER % / vynechané / pridané slová)", "",
                   f"| model | {' | '.join(zony)} | slov v tichu a hudbe s VAD | bez VAD (ticho / šum / hudba) "
-                  "| s na min reči | začiatok slova: medián / 90 % ms | koniec vety: medián ms | slovo cez pauzu |",
-                  "|---|" + "---|" * (len(zony) + 6)]
+                  "| s na min reči | odchýlka času, stredná / 90 %, ms: začiatok vety | po pauze | koniec vety | slovo cez pauzu |",
+                  "|---|" + "---|" * (len(zony) + 7)]
             for m, d in dlhe:
                 bunky = []
                 for z in zony:
@@ -518,11 +520,10 @@ def suhrn(dir_):
                 bez = " / ".join(str(sum(q[2] for q in d["bez_vad"] if q[0] == z)) for z in ("ticho", "šum", "hudba"))
                 c = d["casy"]
                 if c["zaciatky"]:
-                    absolutne = sorted(map(abs, c["zaciatky"]))
-                    casy = (f"{median(c['zaciatky']):+d} / {absolutne[int(len(absolutne) * .9)]} "
-                            f"| {median(c['konce']):+d} | {c['slov_cez_pauzu']} z {c['pauz']}")
+                    casy = " | ".join(odchylka(c[k]) for k in ("zaciatky", "po_pauze", "konce"))
+                    casy += f" | {c['slov_cez_pauzu']} z {c['pauz']}"
                 else:
-                    casy = "nedáva | – | –"
+                    casy = "nedáva | – | – | –"
                 r.append(f"| {m} | {' | '.join(bunky)} | {vym} | {bez} | {d['vypocet_ms'] / d['okna_ms'] * 60:.1f} | {casy} |")
         r.append("")
     r += ["<details><summary>Ukážky chýb (verejná sada FLEURS) a procesory</summary>", ""]
@@ -539,13 +540,14 @@ def suhrn(dir_):
 
 
 def zoznam(vyber):
-    """Pomalé modely po 100 vetách (úloha do hodiny), rýchle naraz."""
+    """Pomalé modely po 75 vetách a dlhý zvuk zvlášť (úloha do hodiny), rýchle naraz."""
     out = []
     for m, x in MODELY.items():
         for j in x["jazyky"]:
-            casti = ["0:100", "100:200", "200:300"] if x.get("pomaly") else ["0:300"]
-            for i, c in enumerate(casti):
-                u = {"model": m, "jazyk": j, "vety": c, "dlhy": "--dlhy" if i == 0 else "",
+            casti = ["0:75", "75:150", "150:225", "225:300", "dlhy"] if x.get("pomaly") else ["0:300"]
+            for c in casti:
+                u = {"model": m, "jazyk": j, "vety": "0:0" if c == "dlhy" else c,
+                     "dlhy": "--dlhy" if c == "dlhy" or len(casti) == 1 else "",
                      "prevod": x.get("prevod", ""), "meno": f"{m}-{j}-{c.split(':')[0]}"}
                 if re.search(vyber or "", u["meno"]):
                     out.append(u)

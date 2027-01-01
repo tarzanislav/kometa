@@ -10,21 +10,21 @@ on:
       vyber:
         description: 'Len úlohy, ktorých meno zodpovedá výrazu (napr. canary|parakeet); prázdne = všetky'
         default: ''
-  push:
-    branches: ['rec-1-*']
-    paths: ['.github/workflows/rec-meranie.yml', 'tests/rec_meranie.py']
+  pull_request:
+    types: [labeled]
 
 permissions:
   contents: read
 
 env:
-  VYBER: ${{ inputs.vyber || 'kinit-parakeet|small-sk|canary-1b-v2-cs|large-v3-cs-0' }}
+  VYBER: ${{ inputs.vyber }}
   TRANSCRIBE: fcdf11ce393741db1bf7a84c9d3b6d74c6684866 # v0.6.0
   PYTHONUTF8: '1'
 
 jobs:
   zostav:
     name: Programy a zoznam úloh
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.label.name == 'rec-meranie' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -100,7 +100,7 @@ jobs:
   suhrn:
     name: Súhrn
     needs: meranie
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.meranie.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
