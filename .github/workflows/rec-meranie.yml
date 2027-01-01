@@ -52,6 +52,16 @@ jobs:
           cmake --build b -j 4 --target transcribe-quantize | tail -2
           cp "$(find b -name transcribe-quantize -type f)" ../programy/
           cp -r scripts ../programy/
+      - name: whisper.cpp (len porovnanie hľadania lúčom)
+        if: contains(env.VYBER, 'kolo1')
+        run: |
+          git clone -q --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp w && git -C w log -1 --format=%H
+          git clone -q --depth 1 https://github.com/openai/whisper o && git -C o log -1 --format=%H
+          cmake -S w -B w/b -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON > /dev/null
+          cmake --build w/b -j 4 --target whisper-cli whisper-quantize 2>&1 | tail -3
+          mkdir -p programy/whispercpp/openai/whisper && cp -r o/whisper/assets programy/whispercpp/openai/whisper/
+          find w/b/bin -type f | head; cp w/b/bin/whisper-cli w/models/convert-h5-to-ggml.py programy/whispercpp/
+          cp "$(find w/b/bin -name '*quantize*' -type f | head -1)" programy/whispercpp/whisper-quantize
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: programy
@@ -87,18 +97,20 @@ jobs:
           python -m pip freeze
       - name: Model
         run: |
-          chmod +x programy/kometa-rec programy/transcribe-quantize
+          chmod +x programy/kometa-rec programy/transcribe-quantize programy/whispercpp/whisper-* 2>/dev/null || true
           python tests/rec_meranie.py model --model ${{ matrix.u.model }} --ciel modely --nastroje programy
       - name: Meranie
         run: |
           mkdir vysledky
           python tests/rec_meranie.py meraj --model ${{ matrix.u.model }} --subor modely/${{ matrix.u.model }}-Q8_0.gguf \
             --jazyk ${{ matrix.u.jazyk }} --vety ${{ matrix.u.vety }} ${{ matrix.u.dlhy }} --rec programy/kometa-rec \
-            --vad rec/testdata/ggml-silero-v6.2.0.bin --data data --vysledok vysledky/rec-${{ matrix.u.meno }}.json
+            --vad rec/testdata/ggml-silero-v6.2.0.bin --data data --vysledok vysledky/rec-${{ matrix.u.meno }}.json \
+            --prepisy vysledky/prepis-${{ matrix.u.meno }}.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vysledok-${{ matrix.u.meno }}
           path: vysledky/
+          retention-days: 3
 
   suhrn:
     name: Súhrn
@@ -115,3 +127,14 @@ jobs:
           pattern: vysledok-*
           path: vysledky
       - run: python3 tests/rec_meranie.py suhrn vysledky
+      - name: Spojenie modelov
+        if: contains(env.VYBER, 'kolo1')
+        run: |
+          python3 -m pip install -q --user rapidfuzz==4.0.1
+          python3 tests/rec_spojenie.py vysledky | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Medzivýsledky do vyrovnávacej pamäte (ďalší rozbor bez nového merania)
+        if: contains(env.VYBER, 'kolo1')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vysledky
+          key: rec-prepisy-${{ github.run_id }}

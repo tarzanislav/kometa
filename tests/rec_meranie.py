@@ -107,6 +107,12 @@ HUDBA = {  # CC0 1.0
     "akordy.wav": (COMMONS + "8/89/Audio_files_of_spanish_guitar_chords_11.wav",
                    "49eb7266d251bf860f4bfdf014fa23e59dc980341b8d70f0d3f91944d6242985"),
 }
+# presnejšie váhy (f16) tých istých modelov – kolo1
+MODELY["canary-1b-v2-f16"] = MODELY["canary-1b-v2"] | {
+    "subory": {"canary-1b-v2-F16.gguf": "eadda53cd1652d65cd12ff7ac4b7dc64cba1ce9837aae0c86e4222e8db89e320"}}
+MODELY["kinit-whisper-large-v3-sk-f16"] = MODELY["kinit-whisper-large-v3-sk"] | {"vahy": "F16"}
+MODELY["kinit-whisper-large-v3-sk-luc5"] = MODELY["kinit-whisper-large-v3-sk"] | {"prevod": "whispercpp"}
+MIMO_BEZNEHO = ("-f16", "-luc5")
 VIET_SPOLU = 300  # ďalšie vety FLEURS sú v dlhom zvuku
 DRUHE = 1000  # od tohto čísla: tie isté vety v druhej nahrávke (iný hlas) – väčšia vzorka pre tesné výsledky
 
@@ -162,7 +168,7 @@ def model(meno, ciel, nastroje):
     # prevodník Parakeet pozná druh modelu podľa mena priečinka výsledku
     cely = ciel / ("parakeet-tdt-0.6b-v3" if m["prevod"] == "parakeet" else "whisper") / "cely.gguf"
     cely.parent.mkdir(exist_ok=True)
-    if m["prevod"] == "whisper":
+    if m["prevod"] in ("whisper", "whispercpp"):
         for s in DROBNE_WHISPER + m.get("drobne", []):
             stiahni(zaklad + s, zdroj / s)
         if len(subory) > 1:  # prevodník číta len jeden súbor váh
@@ -176,6 +182,14 @@ def model(meno, ciel, nastroje):
             subory = [zdroj / "model.safetensors"]
         povodny = "openai/" + m["repo"].split("/")[1].removesuffix("-sk")
         prikaz = [sys.executable, skripty / "convert-whisper.py", zdroj, cely, "--repo-id", povodny]
+        if m["prevod"] == "whispercpp":  # hľadanie lúčom vie len whisper.cpp, má vlastný formát
+            w = Path(nastroje) / "whispercpp"
+            subprocess.run([sys.executable, w / "convert-h5-to-ggml.py", zdroj, w / "openai", ciel], check=True)
+            for s in subory:
+                s.unlink()
+            subprocess.run([w / "whisper-quantize", ciel / "ggml-model.bin", hotovy, "q8_0"], check=True)
+            (ciel / "ggml-model.bin").unlink()
+            return
     else:
         # prevodník má inak povolený pickle s ľubovoľným kódom – tu smú z .nemo prísť len tenzory
         p = skripty / "convert-parakeet.py"
@@ -193,7 +207,7 @@ def model(meno, ciel, nastroje):
     for s in subory:
         s.unlink()
     kvantovac = next(p for p in Path(nastroje).rglob("transcribe-quantize") if p.is_file())
-    subprocess.run([kvantovac, cely, hotovy, "--quant", "Q8_0"], check=True)
+    subprocess.run([kvantovac, cely, hotovy, "--quant", m.get("vahy", "Q8_0")], check=True)
     cely.unlink()
     print(f"{hotovy.name}: {hotovy.stat().st_size} B, SHA-256 {sha256(hotovy)}")
 
@@ -362,6 +376,25 @@ def spusti(prikaz):
     return riadky, zdroje.ru_maxrss / 1024
 
 
+def prepis_lucom(a, x, okna, data):
+    """Whisper s hľadaním lúčom (5) cez whisper.cpp – len na porovnanie."""
+    import soundfile as sf
+    kam = data / "luc"
+    kam.mkdir(exist_ok=True)
+    prikaz = [Path(a.rec).parent / "whispercpp" / "whisper-cli", "-m", a.subor, "-l", a.jazyk, "-t", 4, "-bs", 5, "-bo", 5,
+              "-nt", "-np", "-otxt"]
+    for o in okna:
+        w = kam / f"{o['id']}.wav"
+        sf.write(w, x[o["od_ms"] * 16:o["do_ms"] * 16], FREKVENCIA, subtype="PCM_16")
+        prikaz += ["-f", w]
+    t = time.time()
+    subprocess.run([str(y) for y in prikaz], check=True, stdout=subprocess.DEVNULL)
+    ms = (time.time() - t) * 1000 / len(okna)
+    r = [{"typ": "okno", **o, "text": (kam / f"{o['id']}.wav.txt").read_text(encoding="utf-8").replace("\n", " "),
+          "slova": [], "vypocet_ms": ms} for o in okna]
+    return {"vypocet": "CPU, whisper.cpp"}, r, 0
+
+
 def spoj_okna(useky, najviac=28_000, medzera=2_000):
     out = []
     for u in useky:
@@ -409,6 +442,8 @@ def meraj(a):
     raw, zoznam = data / "zvuk.raw", data / "okna.jsonl"
 
     def prepis(x, okna):
+        if MODELY[a.model].get("prevod") == "whispercpp":
+            return prepis_lucom(a, x, okna, data)
         uloz(x, raw)
         zoznam.write_text("\n".join(map(json.dumps, okna)), encoding="utf-8")
         r, pamat = spusti([a.rec, "prepis", "--model", a.subor, "--zvuk", raw, "--jazyk", jazyk,
@@ -432,6 +467,11 @@ def meraj(a):
         elif sum(c):
             v["ukazky"].append([sum(c) / len(vzor), " ".join(vzor)[:110], " ".join(prep)[:110]])
     v["ukazky"] = sorted(v["ukazky"], reverse=True)[:2]
+    if a.prepisy and vyber:
+        # medzivýsledok pre spojenie modelov v súhrnnej úlohe (verejná sada); nikam sa neukladá natrvalo
+        Path(a.prepisy).write_text(json.dumps({"model": a.model, "jazyk": jazyk, "od": od, "vety": [
+            [t, x["text"], [[w["text"], w.get("istota")] for w in x["slova"]]]
+            for (_, _, t), x in zip(vyber, r, strict=True)]}, ensure_ascii=False), encoding="utf-8")
     if a.dlhy:
         x, zony = dlhy_zvuk(vety[VIET_SPOLU:], data)
         uloz(x, raw)
@@ -555,7 +595,23 @@ def suhrn(dir_):
 def zoznam(vyber):
     """Pomalé modely po 75 vetách a dlhý zvuk zvlášť (úloha do hodiny), rýchle naraz."""
     out = []
+    if vyber == "kolo1":
+        kusy = [(0, 300), (1000, 1300)]
+        for m, j, rozsahy, po in (
+            ("canary-1b-v2", "cs", kusy, 300), ("canary-1b-v2-f16", "cs", kusy[:1], 300), ("parakeet-ultra", "cs", kusy, 300),
+            ("parakeet-v3", "cs", kusy, 300), ("whisper-large-v3", "cs", kusy[:1], 75),
+            ("kinit-whisper-large-v3-sk", "sk", kusy, 75), ("kinit-whisper-large-v3-sk-f16", "sk", kusy[:1], 75),
+            ("kinit-whisper-large-v3-sk-luc5", "sk", kusy[:1], 50), ("kinit-parakeet-v3-sk", "sk", kusy, 300),
+            ("canary-1b-v2", "sk", kusy, 300),
+        ):
+            for a, b in rozsahy:
+                out += [{"model": m, "jazyk": j, "vety": f"{i}:{i + po}", "dlhy": "", "prevod": MODELY[m].get("prevod", ""),
+                         "meno": f"{m}-{j}-{i}"} for i in range(a, b, po)]
+        print(json.dumps(out))
+        return
     for m, x in MODELY.items():
+        if m.endswith(MIMO_BEZNEHO):
+            continue
         for j in x["jazyky"]:
             casti = ["0:75", "75:150", "150:225", "225:300", "dlhy"] if x.get("pomaly") else ["0:300"]
             if "druhe" in vyber:
@@ -583,6 +639,7 @@ def main():
     for x in ("subor", "vety", "rec", "vad", "data", "vysledok"):
         q.add_argument(f"--{x}", required=True)
     q.add_argument("--dlhy", action="store_true")
+    q.add_argument("--prepisy")
     s.add_parser("suhrn").add_argument("dir")
     a = p.parse_args()
     if a.prikaz == "zoznam":
