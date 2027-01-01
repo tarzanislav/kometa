@@ -4,7 +4,7 @@ version = "2.8.1"
 
 [workspace]
 resolver = "2"
-members = ["jadro", "aplikacia"]
+members = ["jadro", "aplikacia", "rec"]
 # bežné `cargo build` zostaví len jadro (aplikácia potrebuje WebView – WebKitGTK na Linuxe)
 default-members = ["jadro"]
 

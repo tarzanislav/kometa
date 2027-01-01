@@ -1,0 +1,16 @@
+[package]
+name = "kometa-rec"
+version.workspace = true
+edition = "2021"
+description = "Kometa – pomocník na prepis reči (titulky z dabingu), beží ako samostatný program"
+license = "MIT"
+repository = "https://github.com/tarzanislav/kometa"
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+# presná verzia: knižnica je mladá a mení sa; nová sa prijme až po novom meraní (rec-meranie.yml)
+transcribe-cpp = { version = "=0.6.0", default-features = false }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

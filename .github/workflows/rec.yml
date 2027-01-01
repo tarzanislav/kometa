@@ -1,0 +1,79 @@
+name: Rec – prepis reči
+
+# Pomocník kometa-rec (titulky z dabingu): zostavenie a skúšky na 3 systémoch, najstarší podporovaný
+# Rust a správanie na procesore bez AVX2. Beží len pri zmene svojich súborov, bez modelov a bez
+# sťahovania (Silero VAD, 885 kB, je v rec/testdata). Meranie skutočných modelov: rec-meranie.yml.
+
+on:
+  push:
+    branches: [main]
+    paths: ['rec/**', '.cargo/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/rec.yml']
+  pull_request:
+    paths: ['rec/**', '.cargo/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/rec.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  rec:
+    name: kometa-rec (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: target/rec
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Zostavená knižnica z vyrovnávacej pamäte
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/rec
+          key: rec-${{ matrix.os }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml', 'rec/Cargo.toml') }}
+      - name: Najstarší podporovaný Rust
+        if: runner.os == 'Linux'
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal
+          cargo +1.89.0 check --locked -p kometa-rec
+      - name: Skúšky
+        run: cargo test --release --locked -p kometa-rec
+      - name: Kontrola kódu
+        if: runner.os == 'Linux'
+        run: cargo clippy --release --locked -p kometa-rec --all-targets -- -D warnings
+      - name: Program pre oba druhy Macu
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --release --locked -p kometa-rec
+          cargo build --release --locked -p kometa-rec --target x86_64-apple-darwin
+          lipo -create -output kometa-rec-macos target/rec/release/kometa-rec target/rec/x86_64-apple-darwin/release/kometa-rec
+          lipo -info kometa-rec-macos
+          ls -la kometa-rec-macos
+      - name: Procesor bez AVX2 dostane vetu, nie pád
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q qemu-user
+          cargo build --release --locked -p kometa-rec
+          p=target/rec/release/kometa-rec
+          ls -la "$p"
+          qemu-x86_64 -cpu Nehalem "$p" info | tee info.json
+          grep -q '"pojde":false' info.json
+          kod=0
+          qemu-x86_64 -cpu Nehalem "$p" vad --model rec/testdata/ggml-silero-v6.2.0.bin --zvuk /dev/null 2> chyba.txt || kod=$?
+          cat chyba.txt
+          [ "$kod" = 3 ] && grep -q 'procesor nemá' chyba.txt
+          # výpočty nesmú byť zostavené pre procesor servera (AVX-512)
+          objdump -d --no-show-raw-insn "$p" > kod.txt
+          if grep -q '%zmm' kod.txt; then
+            echo "::error::kometa-rec obsahuje inštrukcie AVX-512."; grep -m5 '%zmm' kod.txt; exit 1
+          fi
+      - name: Veľkosť programu
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --release --locked -p kometa-rec
+          ls -la target/rec/release/kometa-rec.exe

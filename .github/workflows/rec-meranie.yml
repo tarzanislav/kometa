@@ -1,0 +1,117 @@
+name: Rec – meranie modelov
+
+# Modely na prepis reči na verejných nahrávkach (tests/rec_meranie.py): chybovosť, čas, pamäť, správanie
+# v tichu a hudbe a presnosť časov. Spúšťa sa ručne, v PR štítkom „rec-meranie“ alebo
+# „rec-meranie:VÝRAZ“ (len úlohy, ktorých meno zodpovedá výrazu). Modely, dáta aj nástroje
+# majú pripnutú revíziu a SHA-256; nič sa nezverejňuje – do súhrnu idú len čísla a krátke ukážky.
+
+on:
+  workflow_dispatch:
+    inputs:
+      vyber:
+        description: 'Len úlohy, ktorých meno zodpovedá výrazu (napr. canary|parakeet); prázdne = všetky'
+        default: ''
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+env:
+  VYBER: ${{ inputs.vyber || github.event.label.name }}
+  TRANSCRIBE: fcdf11ce393741db1bf7a84c9d3b6d74c6684866 # v0.6.0
+  PYTHONUTF8: '1'
+
+jobs:
+  zostav:
+    name: Programy a zoznam úloh
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.event.label.name, 'rec-meranie') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      ulohy: ${{ steps.zoznam.outputs.ulohy }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: zoznam
+        run: |
+          vyber="${VYBER#rec-meranie}"; vyber="${vyber#:}"
+          echo "ulohy=$(python3 tests/rec_meranie.py zoznam --vyber "$vyber")" >> "$GITHUB_OUTPUT"
+      - name: kometa-rec
+        run: |
+          cargo build --release --locked -p kometa-rec
+          mkdir programy && cp target/release/kometa-rec programy/
+      - name: Nástroje na prevod modelov (transcribe.cpp, pripnutá revízia)
+        run: |
+          git init -q transcribe && cd transcribe
+          git fetch -q --depth 1 https://github.com/handy-computer/transcribe.cpp "$TRANSCRIBE"
+          git checkout -q FETCH_HEAD
+          cmake -B b -DCMAKE_BUILD_TYPE=Release -DTRANSCRIBE_BUILD_TOOLS=ON -DTRANSCRIBE_BUILD_TESTS=OFF \
+            -DTRANSCRIBE_BUILD_EXAMPLES=OFF -DTRANSCRIBE_BUILD_SHARED=OFF -DGGML_NATIVE=OFF > /dev/null
+          cmake --build b -j 4 --target transcribe-quantize | tail -2
+          cp "$(find b -name transcribe-quantize -type f)" ../programy/
+          cp -r scripts ../programy/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programy
+          path: programy/
+          retention-days: 3
+
+  meranie:
+    name: ${{ matrix.u.meno }}
+    needs: zostav
+    strategy:
+      fail-fast: false
+      matrix:
+        u: ${{ fromJSON(needs.zostav.outputs.ulohy) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programy
+          path: programy
+      - run: python -m pip install -q numpy==2.5.3 rapidfuzz==4.0.1 soundfile==0.14.0 soxr==1.2.0
+      - name: Knižnice na prevod modelu
+        if: matrix.u.prevod != ''
+        run: |
+          python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -q gguf safetensors sentencepiece omegaconf pyyaml huggingface-hub transformers==5.6.1
+          python -m pip freeze
+      - name: Model
+        run: |
+          chmod +x programy/kometa-rec programy/transcribe-quantize
+          python tests/rec_meranie.py model --model ${{ matrix.u.model }} --ciel modely --nastroje programy
+      - name: Meranie
+        run: |
+          mkdir vysledky
+          python tests/rec_meranie.py meraj --model ${{ matrix.u.model }} --subor modely/${{ matrix.u.model }}-Q8_0.gguf \
+            --jazyk ${{ matrix.u.jazyk }} --vety ${{ matrix.u.vety }} ${{ matrix.u.dlhy }} --rec programy/kometa-rec \
+            --vad rec/testdata/ggml-silero-v6.2.0.bin --data data --vysledok vysledky/rec-${{ matrix.u.meno }}.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vysledok-${{ matrix.u.meno }}
+          path: vysledky/
+
+  suhrn:
+    name: Súhrn
+    needs: meranie
+    if: ${{ !cancelled() && needs.meranie.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vysledok-*
+          path: vysledky
+      - run: python3 tests/rec_meranie.py suhrn vysledky

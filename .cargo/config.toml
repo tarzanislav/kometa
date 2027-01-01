@@ -1,0 +1,6 @@
+# Zostavenie knižnice transcribe.cpp v pomocníkovi kometa-rec: bez tohto by sa prispôsobila procesoru
+# počítača, na ktorom sa zostavuje (na serveri GitHub aj AVX-512), a inde by spadla. Na x86-64 treba
+# AVX2, FMA, F16C a BMI2 (Intel od 2013, AMD od 2015) – kometa-rec to pri spustení overí.
+# Na ARM tieto voľby nemajú účinok.
+[env]
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON"
