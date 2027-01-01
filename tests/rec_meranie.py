@@ -163,6 +163,15 @@ def model(meno, ciel, nastroje):
     if m["prevod"] == "whisper":
         for s in DROBNE_WHISPER + m.get("drobne", []):
             stiahni(zaklad + s, zdroj / s)
+        if len(subory) > 1:  # prevodník číta len jeden súbor váh
+            from safetensors.numpy import load_file, save_file
+            vahy = {}
+            for s in subory:
+                vahy |= load_file(s)
+                s.unlink()
+            save_file(vahy, zdroj / "model.safetensors", {"format": "pt"})
+            del vahy
+            subory = [zdroj / "model.safetensors"]
         povodny = "openai/" + m["repo"].split("/")[1].removesuffix("-sk")
         prikaz = [sys.executable, skripty / "convert-whisper.py", zdroj, cely, "--repo-id", povodny]
     else:

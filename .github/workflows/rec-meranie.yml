@@ -1,7 +1,8 @@
 name: Rec – meranie modelov
 
 # Modely na prepis reči na verejných nahrávkach (tests/rec_meranie.py): chybovosť, čas, pamäť, správanie
-# v tichu a hudbe a presnosť časov. Spúšťa sa ručne, v PR štítkom „rec-meranie“. Modely, dáta aj nástroje
+# v tichu a hudbe a presnosť časov. Spúšťa sa ručne, v PR štítkom „rec-meranie“ alebo
+# „rec-meranie:VÝRAZ“ (len úlohy, ktorých meno zodpovedá výrazu). Modely, dáta aj nástroje
 # majú pripnutú revíziu a SHA-256; nič sa nezverejňuje – do súhrnu idú len čísla a krátke ukážky.
 
 on:
@@ -17,14 +18,14 @@ permissions:
   contents: read
 
 env:
-  VYBER: ${{ inputs.vyber }}
+  VYBER: ${{ inputs.vyber || github.event.label.name }}
   TRANSCRIBE: fcdf11ce393741db1bf7a84c9d3b6d74c6684866 # v0.6.0
   PYTHONUTF8: '1'
 
 jobs:
   zostav:
     name: Programy a zoznam úloh
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.label.name == 'rec-meranie' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.event.label.name, 'rec-meranie') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -34,7 +35,9 @@ jobs:
         with:
           persist-credentials: false
       - id: zoznam
-        run: echo "ulohy=$(python3 tests/rec_meranie.py zoznam --vyber "$VYBER")" >> "$GITHUB_OUTPUT"
+        run: |
+          vyber="${VYBER#rec-meranie}"; vyber="${vyber#:}"
+          echo "ulohy=$(python3 tests/rec_meranie.py zoznam --vyber "$vyber")" >> "$GITHUB_OUTPUT"
       - name: kometa-rec
         run: |
           cargo build --release --locked -p kometa-rec
