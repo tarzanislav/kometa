@@ -107,6 +107,7 @@ jobs:
             Windows)
               kam="$(cygpath -w "$d")\\Kometa"
               MSYS2_ARG_CONV_EXCL='*' "dist/Kometa-$v-windows-x64-setup.exe" /S "/D=$kam"
+              for p in "$d"/Kometa/*.exe dist/kometa-*noGUI.exe; do echo "$p: $(grep -aoiE "(vcruntime|msvcp|vcomp)[0-9_]*\.dll" "$p" | sort -u | tr "\n" " ")"; done
               over "$d/Kometa/kometa-rec.exe"; over "dist/kometa-rec-$v-windows-x64.exe"
               MSYS2_ARG_CONV_EXCL='*' "$d/Kometa/uninstall.exe" /S "_?=$kam"
               [ ! -e "$d/Kometa/kometa-rec.exe" ] || { echo "::error::Odinštalovanie nechalo pomocníka."; exit 1; } ;;

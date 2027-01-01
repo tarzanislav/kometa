@@ -20,8 +20,18 @@ case "$(uname -s)" in
       "$kam/kometa-rec-aarch64-apple-darwin" "$kam/kometa-rec-x86_64-apple-darwin"
     ;;
   *)
+    e=""
+    if [ "${OS:-}" = Windows_NT ]; then
+      # knižnice Visual C++ priamo v programe – v čistom Windows nie sú a pomocník by sa nespustil
+      e=.exe
+      export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
+      TRANSCRIBE_CMAKE_ARGS="$(sed -n 's/^TRANSCRIBE_CMAKE_ARGS = "\(.*\)"/\1/p' .cargo/config.toml | tr -d '\r') -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"
+      export TRANSCRIBE_CMAKE_ARGS
+    fi
     cargo build --locked --release -p kometa-rec "$@"
-    e=""; [ "${OS:-}" = Windows_NT ] && e=.exe
+    if [ -n "$e" ] && grep -aoiE '(vcruntime|msvcp|vcomp|concrt)[0-9_]*\.dll' "$ciel/release/kometa-rec.exe" | sort -u | grep .; then
+      echo "::error::kometa-rec.exe potrebuje knižnice Visual C++, ktoré v čistom Windows chýbajú."; exit 1
+    fi
     cp "$ciel/release/kometa-rec$e" "$kam/kometa-rec-$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')$e"
     ;;
 esac
