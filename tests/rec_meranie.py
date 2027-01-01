@@ -2,7 +2,8 @@
 """Meranie modelov na prepis reči (titulky z dabingu) – workflow rec-meranie.yml.
 
   rec_meranie.py zoznam [--vyber TEXT]
-      úlohy merania ako JSON pre GitHub Actions (model × jazyk × časť viet)
+      úlohy merania ako JSON pre GitHub Actions (model × jazyk × časť viet); TEXT je výraz pre meno
+      úlohy, so slovom „druhe“ sa merajú druhé nahrávky viet (väčšia vzorka pre tesné výsledky)
   rec_meranie.py model --model M --ciel DIR [--nastroje DIR]
       stiahne model s pripnutou revíziou a SHA-256; modely KInIT prevedie do GGUF a int8 (Q8_0)
       nástrojmi knižnice transcribe.cpp (pripnutá revízia, priečinok --nastroje)
@@ -107,6 +108,7 @@ HUDBA = {  # CC0 1.0
                    "49eb7266d251bf860f4bfdf014fa23e59dc980341b8d70f0d3f91944d6242985"),
 }
 VIET_SPOLU = 300  # ďalšie vety FLEURS sú v dlhom zvuku
+DRUHE = 1000  # od tohto čísla: tie isté vety v druhej nahrávke (iný hlas) – väčšia vzorka pre tesné výsledky
 
 
 # ---------------------------------------------------------------------------------------------
@@ -230,8 +232,8 @@ def vzorky(cesta):
     return np.asarray(x, dtype="float32")
 
 
-def fleurs(jazyk, data):
-    """Vety testovacej časti: každá raz (prvá nahrávka), v pevnom náhodnom poradí."""
+def fleurs(jazyk, data, nahravka=0):
+    """Vety testovacej časti: každá raz (prvá alebo ďalšia nahrávka), v pevnom náhodnom poradí."""
     data = Path(data)
     data.mkdir(parents=True, exist_ok=True)
     priecinok, sucet_tsv, sucet_tar = FLEURS_SUBORY[jazyk]
@@ -244,10 +246,10 @@ def fleurs(jazyk, data):
     vety = {}
     for r in tsv.read_text(encoding="utf-8").splitlines():
         p = r.split("\t")
-        vety.setdefault(p[0], (p[1], p[2]))
+        vety.setdefault(p[0], []).append((p[1], p[2]))
     zoznam = sorted(vety.items())
     random.Random(29).shuffle(zoznam)
-    return [(k, kam / "test" / subor, text) for k, (subor, text) in zoznam]
+    return [(k, kam / "test" / n[nahravka][0], n[nahravka][1]) for k, n in zoznam if len(n) > nahravka]
 
 
 def uloz(x, cesta):
@@ -395,6 +397,8 @@ def meraj(a):
     vety = fleurs(jazyk, data)
     od, do_ = map(int, a.vety.split(":"))
     vyber = vety[od:min(do_, VIET_SPOLU)]
+    if od >= DRUHE:
+        vyber = fleurs(jazyk, data, 1)[od - DRUHE:min(do_ - DRUHE, VIET_SPOLU)]
     import numpy as np
     zvuk, okna, n = [], [], 0
     for i, (_, subor, _) in enumerate(vyber):
@@ -554,11 +558,13 @@ def zoznam(vyber):
     for m, x in MODELY.items():
         for j in x["jazyky"]:
             casti = ["0:75", "75:150", "150:225", "225:300", "dlhy"] if x.get("pomaly") else ["0:300"]
+            if "druhe" in vyber:
+                casti = [f"{DRUHE + i}:{DRUHE + i + 75}" for i in range(0, VIET_SPOLU, 75)]
             for c in casti:
                 u = {"model": m, "jazyk": j, "vety": "0:0" if c == "dlhy" else c,
-                     "dlhy": "--dlhy" if c == "dlhy" or len(casti) == 1 else "",
+                     "dlhy": "--dlhy" if c in ("dlhy", "0:300") else "",
                      "prevod": x.get("prevod", ""), "meno": f"{m}-{j}-{c.split(':')[0]}"}
-                if re.search(vyber or "", u["meno"]):
+                if re.search(vyber.replace("druhe", ""), u["meno"]):
                     out.append(u)
     print(json.dumps(out))
 
