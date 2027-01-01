@@ -10,6 +10,8 @@
   rec_meranie.py meraj --model M --subor GGUF --jazyk cs --vety 0:100 --dlhy --rec PROGRAM
                        --vad MODEL --data DIR --vysledok SUBOR
       prepíše verejné vety FLEURS a dlhý zvuk s tichom, šumom a hudbou, zapíše len čísla
+  rec_meranie.py prikaz --jazyk cs --rezim presny --modely DIR --vety 0:300 --dlhy --kometa PROGRAM …
+      zmeria celý príkaz `kometa prepis`: text, časy a delenie titulkov
   rec_meranie.py suhrn DIR
       spojí výsledky a vypíše tabuľky (aj do súhrnu behu)
 
@@ -152,7 +154,7 @@ def stiahni(url, ciel, sucet=None):
     return ciel
 
 
-def model(meno, ciel, nastroje):
+def model(meno, ciel, nastroje, kometa=False):
     m = MODELY[meno]
     ciel = Path(ciel)
     ciel.mkdir(parents=True, exist_ok=True)
@@ -160,7 +162,7 @@ def model(meno, ciel, nastroje):
     zdroj = ciel / "zdroj"
     zdroj.mkdir(exist_ok=True)
     subory = [stiahni(zaklad + s, zdroj / s, sucet) for s, sucet in m["subory"].items()]
-    hotovy = ciel / f"{meno}-Q8_0.gguf"
+    hotovy = ciel / (MENA[meno] if kometa else f"{meno}-Q8_0.gguf")
     if "prevod" not in m:
         os.replace(subory[0], hotovy)
         return
@@ -506,6 +508,115 @@ def procesor():
 
 
 # ---------------------------------------------------------------------------------------------
+# Celý príkaz `kometa prepis`
+# ---------------------------------------------------------------------------------------------
+
+# mená súborov, ktoré hľadá Kometa (jadro/src/rec/katalog.rs)
+MENA = {
+    "canary-1b-v2": "canary-1b-v2-Q8_0.gguf", "parakeet-ultra": "parakeet-ultra-Q8_0.gguf",
+    "kinit-parakeet-v3-sk": "parakeet-tdt-0.6b-v3-sk-Q8_0.gguf",
+    "kinit-whisper-large-v3-sk": "whisper-large-v3-sk-Q8_0.gguf",
+}
+ZOSTAVY = {
+    ("cs", "presny"): ["canary-1b-v2", "parakeet-ultra"], ("cs", "rychly"): ["parakeet-ultra"],
+    ("sk", "presny"): ["kinit-whisper-large-v3-sk", "kinit-parakeet-v3-sk"], ("sk", "rychly"): ["kinit-parakeet-v3-sk"],
+}
+
+
+def citaj_srt(p):
+    out = []
+    for b in Path(p).read_text(encoding="utf-8").strip().split("\n\n"):
+        r = b.split("\n")
+        c = [int(h) * 3600000 + int(m) * 60000 + int(s) * 1000 + int(x)
+             for h, m, s, x in re.findall(r"(\d+):(\d+):(\d+),(\d+)", r[1])]
+        out.append((*c, r[2:]))
+    return out
+
+
+def prikaz(a):
+    """Zmeria `kometa prepis` na verejnom zvuku: vety s prestávkami a dlhý zvuk s hudbou."""
+    import numpy as np
+    import soundfile as sf
+    data = Path(a.data)
+    vety = fleurs(a.jazyk, data)
+    od, do_ = map(int, a.vety.split(":"))
+    vysledok = []
+    for meno in ["vety"] + (["dlhý zvuk"] if a.dlhy else []):
+        if meno == "vety":
+            g, kusy, zony, n = np.random.default_rng(29), [], [], 0
+            for _, subor, text in vety[od:do_]:
+                x = hlasitost(vzorky(subor), -23)
+                z, k, _ = hranice_reci(x)
+                t = n * 1000 // FREKVENCIA
+                zony.append({"meno": "vety", "od": t, "do": t + len(x) // 16, "text": text, "casy": [[t + z, t + k, []]]})
+                kusy += [x, np.zeros(int(g.uniform(1, 2.5) * FREKVENCIA), dtype="float32")]
+                n += len(kusy[-2]) + len(kusy[-1])
+            x = np.concatenate(kusy)
+        else:
+            x, zony = dlhy_zvuk(vety[VIET_SPOLU:], data)
+        wav, srt = data / "prikaz.wav", data / "prikaz.srt"
+        srt.unlink(missing_ok=True)
+        sf.write(wav, x, FREKVENCIA, subtype="PCM_16")
+        t = time.time()
+        p = subprocess.run([a.kometa, "prepis", wav, "--jazyk", a.jazyk, "--rezim", a.rezim, "--models", a.modely,
+                            "--vystup", srt, "--vlakna", "4"], capture_output=True, text=True, encoding="utf-8")
+        cas = time.time() - t
+        print("\n".join(r for r in p.stderr.splitlines() if "%" not in r), flush=True)
+        if p.returncode:
+            sys.exit(f"kometa prepis skončil kódom {p.returncode}")
+        tit = citaj_srt(srt)
+        v = {"jazyk": a.jazyk, "rezim": a.rezim, "meno": meno, "od": od, "minut": len(x) / FREKVENCIA / 60, "cas": cas,
+             "procesor": procesor(), "zony": [], "zaciatky": [], "konce": [], "titulkov": len(tit), "mimo": 0,
+             "dlhe": sum(len(r) > 2 or any(len(y) > 42 for y in r) for _, _, r in tit),
+             "rychle": sum(len(" ".join(r)) * 1000 > 21 * (k - z) for z, k, r in tit),
+             "predlozky": sum(y.split()[-1].lower() in PREDLOZKY for _, _, r in tit for y in r if y.split()),
+             "riadkov": sum(len(r) for _, _, r in tit)}
+        pouzite = set()
+        for z in zony:
+            moje = [i for i, t in enumerate(tit) if z["od"] - 400 <= (t[0] + t[1]) / 2 < z["do"] + 400]
+            pouzite |= set(moje)
+            vzor, prep = uprav(z.get("text", "")), uprav(" ".join(" ".join(tit[i][2]) for i in moje))
+            v["zony"].append([z["meno"], len(vzor), *chyby(vzor, prep)])
+            for zac, kon, _ in z.get("casy", []):
+                moje = [tit[i] for i in moje if tit[i][1] > zac - 300 and tit[i][0] < kon + 300] if meno == "vety" else \
+                    [t for t in tit if t[1] > zac + 200 and t[0] < kon - 200]
+                if moje:
+                    v["zaciatky"].append(moje[0][0] - zac)
+                    v["konce"].append(moje[-1][1] - kon)
+        v["mimo"] = len(tit) - len(pouzite)
+        vysledok.append(v)
+    Path(a.vysledok).write_text(json.dumps(vysledok, ensure_ascii=False), encoding="utf-8")
+    suhrn_prikazu(Path(a.vysledok).parent)
+
+
+PREDLOZKY = {"a", "i", "k", "o", "s", "u", "v", "z", "do", "na", "od", "po", "pri", "při", "pre", "pro", "za", "sa", "se", "si",
+             "vo", "zo", "ku", "ke", "ve", "ze"}
+
+
+def suhrn_prikazu(dir_):
+    v = [x for p in sorted(Path(dir_).rglob("prikaz-*.json")) for x in json.loads(p.read_text(encoding="utf-8"))]
+    r = ["### kometa prepis – celý postup", "",
+         "| jazyk, režim | zvuk | min | WER % (95 %) | vynechané / pridané | s na min zvuku | začiatok titulku, stredná / 90 %, ms "
+         "| koniec | titulkov | dlhé / rýchle | riadok končí predložkou |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+    skupiny = {}
+    for x in v:
+        for z in x["zony"]:
+            skupiny.setdefault((x["jazyk"], x["rezim"], z[0]), []).append(z[1:])
+    for (j, rezim, zona), z in sorted(skupiny.items()):
+        x = [y for y in v if (y["jazyk"], y["rezim"]) == (j, rezim) and (y["meno"] == "vety") == (zona == "vety")]
+        if not sum(q[0] for q in z):
+            r.append(f"| {j} {rezim} | {zona} | | | – / {sum(q[3] for q in z)} |" + " |" * 6)
+            continue
+        a, b = rozsah(z) if len(z) > 9 else (0, 0)
+        spolu = [sum(y[k] for y in x) for k in ("minut", "cas", "titulkov", "dlhe", "rychle", "predlozky", "riadkov")]
+        r.append(f"| {j} {rezim} | {zona} | {spolu[0]:.0f} | **{podiel(z):.1f}**" + (f" ({a:.1f}–{b:.1f})" if b else "")
+                 + f" | {sum(q[2] for q in z)} / {sum(q[3] for q in z)} | {spolu[1] / spolu[0]:.0f} "
+                 f"| {odchylka([q for y in x for q in y['zaciatky']])} | {odchylka([q for y in x for q in y['konce']])} "
+                 f"| {spolu[2]} | {spolu[3]} / {spolu[4]} | {spolu[5]} z {spolu[6]} |")
+    print("\n".join(r))
+
+
+# ---------------------------------------------------------------------------------------------
 # Súhrn
 # ---------------------------------------------------------------------------------------------
 
@@ -595,6 +706,14 @@ def suhrn(dir_):
 def zoznam(vyber):
     """Pomalé modely po 75 vetách a dlhý zvuk zvlášť (úloha do hodiny), rýchle naraz."""
     out = []
+    if vyber == "kolo2":
+        for (j, rezim), m in ZOSTAVY.items():
+            po = 75 if (j, rezim) == ("sk", "presny") else 300
+            out += [{"jazyk": j, "rezim": rezim, "modely": " ".join(m), "vety": f"{i}:{i + po}", "dlhy": "--dlhy" if i == 0 else "",
+                     "prevod": "".join(MODELY[x].get("prevod", "") for x in m), "meno": f"prikaz-{j}-{rezim}-{i}"}
+                    for i in range(0, VIET_SPOLU, po)]
+        print(json.dumps(out))
+        return
     if vyber == "kolo1":
         kusy = [(0, 300), (1000, 1300)]
         for m, j, rozsahy, po in (
@@ -633,6 +752,7 @@ def main():
     q.add_argument("--model", required=True, choices=MODELY)
     q.add_argument("--ciel", required=True)
     q.add_argument("--nastroje")
+    q.add_argument("--kometa", action="store_true", help="meno súboru, aké hľadá `kometa prepis`")
     q = s.add_parser("meraj")
     q.add_argument("--model", required=True, choices=MODELY)
     q.add_argument("--jazyk", required=True, choices=FLEURS_SUBORY)
@@ -640,14 +760,24 @@ def main():
         q.add_argument(f"--{x}", required=True)
     q.add_argument("--dlhy", action="store_true")
     q.add_argument("--prepisy")
+    q = s.add_parser("prikaz")
+    q.add_argument("--jazyk", required=True, choices=FLEURS_SUBORY)
+    for x in ("rezim", "modely", "vety", "kometa", "data", "vysledok"):
+        q.add_argument(f"--{x}", required=True)
+    q.add_argument("--dlhy", action="store_true")
     s.add_parser("suhrn").add_argument("dir")
+    s.add_parser("suhrn-prikazu").add_argument("dir")
     a = p.parse_args()
     if a.prikaz == "zoznam":
         zoznam(a.vyber)
     elif a.prikaz == "model":
-        model(a.model, a.ciel, a.nastroje)
+        model(a.model, a.ciel, a.nastroje, a.kometa)
     elif a.prikaz == "meraj":
         meraj(a)
+    elif a.prikaz == "prikaz":
+        prikaz(a)
+    elif a.prikaz == "suhrn-prikazu":
+        suhrn_prikazu(a.dir)
     else:
         suhrn(a.dir)
 

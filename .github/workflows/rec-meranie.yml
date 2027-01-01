@@ -42,6 +42,9 @@ jobs:
         run: |
           cargo build --release --locked -p kometa-rec
           mkdir programy && cp target/release/kometa-rec programy/
+      - name: kometa (celý príkaz prepis)
+        if: contains(env.VYBER, 'kolo2')
+        run: cargo build --release --locked -p kometa-jadro && cp target/release/kometa programy/
       - name: Nástroje na prevod modelov (transcribe.cpp, pripnutá revízia)
         run: |
           git init -q transcribe && cd transcribe
@@ -68,9 +71,76 @@ jobs:
           path: programy/
           retention-days: 3
 
+  prikaz:
+    name: ${{ matrix.u.meno }}
+    needs: zostav
+    if: ${{ contains(inputs.vyber || github.event.label.name, 'kolo2') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        u: ${{ fromJSON(needs.zostav.outputs.ulohy) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programy
+          path: programy
+      - name: Knižnice a FFmpeg
+        run: |
+          python -m pip install -q numpy==2.5.3 rapidfuzz==4.0.1 soundfile==0.14.0 soxr==1.2.0
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+      - name: Knižnice na prevod modelu
+        if: matrix.u.prevod != ''
+        run: |
+          python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -q gguf safetensors sentencepiece omegaconf pyyaml huggingface-hub transformers==5.6.1
+      - name: Modely
+        run: |
+          chmod +x programy/kometa programy/kometa-rec programy/transcribe-quantize
+          for m in ${{ matrix.u.modely }}; do
+            python tests/rec_meranie.py model --kometa --model "$m" --ciel modely --nastroje programy
+            rm -rf modely/zdroj
+          done
+          ls -la modely
+      - name: kometa prepis
+        run: |
+          mkdir vysledky data
+          python tests/rec_meranie.py prikaz --jazyk ${{ matrix.u.jazyk }} --rezim ${{ matrix.u.rezim }} --modely modely \
+            --vety ${{ matrix.u.vety }} ${{ matrix.u.dlhy }} --kometa programy/kometa --data data \
+            --vysledok vysledky/${{ matrix.u.meno }}.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vysledok-${{ matrix.u.meno }}
+          path: vysledky/
+          retention-days: 3
+
+  suhrn-prikazu:
+    name: Súhrn celého príkazu
+    needs: prikaz
+    if: ${{ !cancelled() && needs.prikaz.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vysledok-*
+          path: vysledky
+      - run: python3 tests/rec_meranie.py suhrn-prikazu vysledky | tee -a "$GITHUB_STEP_SUMMARY"
+
   meranie:
     name: ${{ matrix.u.meno }}
     needs: zostav
+    if: ${{ !contains(inputs.vyber || github.event.label.name, 'kolo2') }}
     strategy:
       fail-fast: false
       matrix:
