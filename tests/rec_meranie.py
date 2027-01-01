@@ -157,7 +157,9 @@ def model(meno, ciel, nastroje):
         os.replace(subory[0], hotovy)
         return
     skripty = Path(nastroje) / "scripts"
-    cely = ciel / "cely.gguf"
+    # prevodník Parakeet pozná druh modelu podľa mena priečinka výsledku
+    cely = ciel / ("parakeet-tdt-0.6b-v3" if m["prevod"] == "parakeet" else "whisper") / "cely.gguf"
+    cely.parent.mkdir(exist_ok=True)
     if m["prevod"] == "whisper":
         for s in DROBNE_WHISPER + m.get("drobne", []):
             stiahni(zaklad + s, zdroj / s)
@@ -180,7 +182,7 @@ def model(meno, ciel, nastroje):
     for s in subory:
         s.unlink()
     kvantovac = next(p for p in Path(nastroje).rglob("transcribe-quantize") if p.is_file())
-    subprocess.run([kvantovac, cely, hotovy, "Q8_0"], check=True)
+    subprocess.run([kvantovac, cely, hotovy, "--quant", "Q8_0"], check=True)
     cely.unlink()
     print(f"{hotovy.name}: {hotovy.stat().st_size} B, SHA-256 {sha256(hotovy)}")
 
