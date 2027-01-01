@@ -240,8 +240,8 @@ fn hlasitost(p: &Path) -> std::io::Result<f64> {
         if k < 2 {
             break;
         }
-        for x in b[..k].chunks_exact(2) {
-            s += (f64::from(i16::from_le_bytes([x[0], x[1]])) / 32768.0).powi(2);
+        for x in b[..k].as_chunks::<2>().0 {
+            s += (f64::from(i16::from_le_bytes(*x)) / 32768.0).powi(2);
         }
         n += (k / 2) as u64;
     }
@@ -256,8 +256,10 @@ pub fn vzorky(p: &Path, od: i64, do_: i64) -> std::io::Result<Vec<i16>> {
     f.seek(SeekFrom::Start(a as u64))?;
     let mut d = vec![0u8; (b - a).max(0) as usize];
     f.read_exact(&mut d)?;
-    Ok(d.chunks_exact(2)
-        .map(|x| i16::from_le_bytes([x[0], x[1]]))
+    Ok(d.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|x| i16::from_le_bytes(*x))
         .collect())
 }
 

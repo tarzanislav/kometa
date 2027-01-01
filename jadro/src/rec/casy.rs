@@ -19,7 +19,9 @@ const NAJDLHSIE_MS: i64 = 2_000;
 pub fn pauzy(pcm: &[i16], od: i64) -> Vec<(i64, i64)> {
     const N: usize = 16 * KUS_MS as usize;
     let db: Vec<f64> = pcm
-        .chunks_exact(N)
+        .as_chunks::<N>()
+        .0
+        .iter()
         .map(|k| {
             let e = k.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / N as f64;
             10.0 * (e + 1.0).log10()

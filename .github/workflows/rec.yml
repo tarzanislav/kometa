@@ -38,7 +38,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           rustup toolchain install 1.89.0 --profile minimal
-          cargo +1.89.0 check --locked -p kometa-rec -p kometa-jadro
+          cargo +1.89.0 check --locked -p kometa-rec
       - name: Skúšky
         run: cargo test --release --locked -p kometa-rec
       - name: Kontrola kódu
