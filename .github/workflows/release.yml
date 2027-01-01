@@ -129,6 +129,13 @@ jobs:
           for f in *; do
             case "$f" in *"$VERSION"*) ;; *) echo "::error::$f nemá v názve verziu $VERSION."; exit 1 ;; esac
           done
+          # vydanie je nemenné – čo by teraz chýbalo, sa už doplniť nedá
+          for f in "Kometa-$VERSION-windows-x64-setup.exe" "kometa-$VERSION-windows-x64-noGUI.exe" "kometa-rec-$VERSION-windows-x64.exe" \
+                   "Kometa-$VERSION-macos.dmg" "kometa-$VERSION-macos-noGUI" "kometa-rec-$VERSION-macos" \
+                   "Kometa-$VERSION-linux-x86_64.AppImage" "Kometa-$VERSION-linux-amd64.deb" \
+                   "kometa-$VERSION-linux-x86_64-noGUI" "kometa-rec-$VERSION-linux-x86_64"; do
+            [ -s "$f" ] || { echo "::error::Vo vydaní chýba $f."; exit 1; }
+          done
           subory=(*)   # zoznam pred vytvorením SHA256SUMS.txt – inak by v ňom bol aj on sám
           { echo "# Kometa $VERSION"; sha256sum -- "${subory[@]}"; } > ../SHA256SUMS.txt
           mv ../SHA256SUMS.txt SHA256SUMS.txt

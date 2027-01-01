@@ -47,7 +47,7 @@ def ok(co, podmienka, detail=""):
 
 
 def ffmpeg(*a):
-    subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", *map(str, a)], check=True)
+    subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *map(str, a)], check=True, timeout=120)
 
 
 def slova():
@@ -196,7 +196,7 @@ def video(p, jazyky=("cze",), stopy=(), kodek_titulkov=None):
     """Video s tónmi na miestach slov; `stopy` = [(jazyk, názov, text, vlastnosti)]."""
     p = Path(p)
     p.parent.mkdir(parents=True, exist_ok=True)
-    a = ["-f", "lavfi", "-i", f"testsrc2=s=64x48:r=10:d={DLZKA}", "-f", "lavfi", "-i", f"aevalsrc='{TONY}':s=16000:d={DLZKA}"]
+    a = ["-f", "lavfi", "-i", f"testsrc=s=128x96:r=10:d={DLZKA}", "-f", "lavfi", "-i", f"aevalsrc='{TONY}':s=16000:d={DLZKA}"]
     for i, (_, _, t, _) in enumerate(stopy):
         a += ["-i", srt(D / f"vstup{i}.srt", [t, "ďalší riadok"])]
     a += ["-map", "0:v"]
