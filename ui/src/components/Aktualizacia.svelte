@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Pás o novej verzii Komety: nainštalovať hneď, alebo pri ďalšom spustení.
+  // Pás o novej verzii Komety: nainštalovať hneď alebo pri ďalšom spustení – vždy len po kliknutí.
   import { app, skus, toast } from '../lib/app.svelte'
   import type { StavAktualizacie } from '../lib/typy'
   import Ikona from './Ikona.svelte'
@@ -19,9 +19,8 @@
     if (r?.chyba) toast(r.chyba, 'chyba')
   }
 
-  async function neskor() {
-    await skus('aktualizacia_pri_starte')
-    skryta = true
+  async function priStarte(ano: boolean) {
+    await skus('aktualizacia_pri_starte', ano)
   }
 </script>
 
@@ -37,7 +36,7 @@
         Je dostupná nová verzia Komety {a.najnovsia}.
       {:else}
         Nová verzia Komety {a.najnovsia} je stiahnutá a overená.
-        {a.pri_starte ? 'Ak ju nenainštaluješ teraz, nainštaluje sa sama pri ďalšom spustení.' : ''}
+        {a.pri_starte ? 'Nainštaluje sa pri ďalšom spustení, ako si zvolil.' : 'Nainštaluje sa, len keď na to klikneš.'}
       {/if}
       {#if a.stranka}
         <a href={a.stranka} target="_blank" rel="noreferrer">Čo je nové</a>
@@ -46,7 +45,14 @@
     {#if a.pripravena && !a.instaluje && !a.nainstalovana}
       <div class="akcie">
         <button class="tl hlavne" onclick={instalovat} disabled={pracuje}>Nainštalovať teraz</button>
-        <button class="tl tiche" onclick={neskor}>{a.pri_starte ? 'Neskôr' : 'Pri ďalšom spustení'}</button>
+        {#if a.pri_starte}
+          <button class="tl" onclick={() => priStarte(false)}>Neinštalovať pri spustení</button>
+        {:else}
+          <button class="tl" onclick={() => priStarte(true)}>Pri ďalšom spustení</button>
+        {/if}
+        <button class="tl tiche ikona" aria-label="Skryť" onclick={() => (skryta = true)}>
+          <Ikona meno="zavriet" velkost={16} />
+        </button>
       </div>
     {:else if !a.instaluje}
       <button class="tl tiche ikona" aria-label="Skryť" onclick={() => (skryta = true)}>

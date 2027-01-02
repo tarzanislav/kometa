@@ -5,7 +5,7 @@ edition = "2021"
 description = "Kometa – vlastné jadro na sťahovanie: HTTP po úsekoch s pokračovaním, HLS, DASH"
 license = "MIT"
 repository = "https://github.com/tarzanislav/kometa"
-rust-version = "1.89"
+rust-version = "1.93" # sevenz-rust2 0.25
 publish = false
 
 [lib]
@@ -15,6 +15,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "kometa"
 path = "src/main.rs"
+
+[features]
+# premenné prostredia pre skúšky (src/skusky.rs) – v dodanej Komete vypnuté, balicky.yml to kontroluje
+skusky = []
 
 [dependencies]
 thiserror = "2"
@@ -49,6 +53,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Ole",
     "Win32_System_Variant",
     "Win32_System_Power",
+    "Win32_System_SystemInformation",
     "Win32_UI_Shell",
 ] }
 # makro #[implement] (udalosti IMAPI2) potrebuje windows-core priamo

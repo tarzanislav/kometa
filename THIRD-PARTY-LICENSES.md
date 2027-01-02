@@ -42,7 +42,8 @@ si ich stiahne na požiadanie; autori a licencie sú v časti
 
 ### Prepis reči (pomocník kometa-rec)
 
-Samostatný program `rec/` (titulky z dabingu) – pripravuje sa, v inštalátoroch zatiaľ nie je.
+Samostatný program `rec/` (titulky z dabingu) – je v inštalátoroch a balíkoch Komety vedľa nej a ako
+súbor `kometa-rec-…` k programu noGUI.
 
 | súčasť | autor | licencia | plné znenie |
 |---|---|---|---|
@@ -51,8 +52,20 @@ Samostatný program `rec/` (titulky z dabingu) – pripravuje sa, v inštalátor
 | [miniz](https://github.com/richgel999/miniz) (v transcribe.cpp) | © 2013–2014 RAD Game Tools and Valve Software, © 2010–2014 Rich Geldreich and Tenacious Software LLC | MIT | tamže |
 | [Silero VAD](https://github.com/snakers4/silero-vad) – hľadanie reči: kód v transcribe.cpp a model `rec/testdata/ggml-silero-v6.2.0.bin` ([ggml-org/whisper-vad](https://huggingface.co/ggml-org/whisper-vad), SHA-256 `2aa269b7…`) | © 2020–present Silero Team | MIT | tamže |
 
-Modely na prepis reči Kometa zatiaľ nesťahuje ani nepribaľuje. Kandidátov a ich licencie má
-`tests/rec_meranie.py`; meria ich len na serveri GitHub na verejných nahrávkach
+Modely na prepis reči nie sú v repozitári ani v inštalátoroch. Kometa si ich stiahne na požiadanie
+(*Nastavenia → Titulky z dabingu*) v pripnutej revízii a overí ich SHA-256; adresy a súčty sú len
+v `jadro/src/rec/katalog.rs`. Súbory sú upravené: prevod do formátu GGUF a kvantovanie Q8_0.
+
+| model | autor | licencia | úprava | sťahuje sa |
+|---|---|---|---|---|
+| [Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2) | NVIDIA | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | [handy-computer](https://huggingface.co/handy-computer) | áno |
+| [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) | NVIDIA, Moondream | CC BY 4.0 | handy-computer | áno |
+| [Whisper large-v3](https://huggingface.co/openai/whisper-large-v3) | OpenAI | Apache 2.0 | handy-computer | áno |
+| [Whisper large-v3 SK](https://huggingface.co/kinit/whisper-large-v3-sk) | OpenAI; Kempelen Institute of Intelligent Technologies (KInIT) | Apache 2.0 | prevod do GGUF Q8_0 | zatiaľ nie (nezverejnené) |
+| [Parakeet TDT 0.6B v3 SK](https://huggingface.co/kinit/parakeet-tdt-0.6b-v3-sk) | NVIDIA; Kempelen Institute of Intelligent Technologies (KInIT) | CC BY 4.0 | prevod do GGUF Q8_0 | zatiaľ nie (nezverejnené) |
+| [Whisper large-v3-turbo SK](https://huggingface.co/kinit/whisper-large-v3-turbo-sk) | OpenAI; Kempelen Institute of Intelligent Technologies (KInIT) | MIT | prevod do GGUF Q8_0 | zatiaľ nie (nezverejnené) |
+
+Merania (`tests/rec_meranie.py`) bežia len na serveri GitHub na verejných nahrávkach
 ([FLEURS](https://huggingface.co/datasets/google/fleurs), Google, CC BY 4.0; dve nahrávky gitary
 z Wikimedia Commons, CC0).
 

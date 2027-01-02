@@ -6,6 +6,10 @@
 ; to close Kometa“ a inštalácia skončí. Preto inštalátor bez otázok najprv počká, kým sa Kometa
 ; naozaj zatvorí (najviac 60 s), a až potom príde kontrola šablóny. Nič sa neobchádza: ak Kometa
 ; beží ďalej, rozhodne kontrola šablóny ako doteraz.
+;
+; Pomocník kometa-rec.exe (titulky z dabingu) skončí sám hneď, ako zanikne Kometa, ktorá ho spustila.
+; Inštalátor na to počká; keby predsa ostal visieť, ukončí ho – inak by sa jeho súbor nedal vymeniť
+; a aktualizácia by zlyhala. O prácu sa nepríde, prepis pokračuje po častiach.
 
 !include LogicLib.nsh
 
@@ -14,6 +18,7 @@
   ${If} $PassiveMode = 1
   ${OrIf} ${Silent}
     !insertmacro KOMETA_POCKAJ_NA_ZATVORENIE "$INSTDIR\${MAINBINARYNAME}.exe" 240
+    !insertmacro KOMETA_UVOLNI_POMOCNIKA
   ${EndIf}
 !macroend
 
@@ -22,6 +27,7 @@
   ${If} $PassiveMode = 1
   ${OrIf} ${Silent}
     !insertmacro KOMETA_POCKAJ_NA_ZATVORENIE "$INSTDIR\${MAINBINARYNAME}.exe" 240
+    !insertmacro KOMETA_UVOLNI_POMOCNIKA
   ${EndIf}
 !macroend
 
@@ -51,5 +57,24 @@
     ${Loop}
   ${EndIf}
   Pop $R9
+  Pop $R8
+!macroend
+
+; Pomocník: najprv 10 s čakania, potom ukončenie, ak jeho súbor v priečinku Komety stále niekto drží.
+!macro KOMETA_UVOLNI_POMOCNIKA
+  !insertmacro KOMETA_POCKAJ_NA_ZATVORENIE "$INSTDIR\kometa-rec.exe" 40
+  Push $R8
+  ${If} ${FileExists} "$INSTDIR\kometa-rec.exe"
+    ClearErrors
+    FileOpen $R8 "$INSTDIR\kometa-rec.exe" a
+    ${If} ${Errors}
+      DetailPrint "Ukončujem pomocný program kometa-rec."
+      nsis_tauri_utils::KillProcessCurrentUser "kometa-rec.exe"
+      Pop $R8
+      !insertmacro KOMETA_POCKAJ_NA_ZATVORENIE "$INSTDIR\kometa-rec.exe" 20
+    ${Else}
+      FileClose $R8
+    ${EndIf}
+  ${EndIf}
   Pop $R8
 !macroend

@@ -8,6 +8,7 @@
   import NahladTemy from './NahladTemy.svelte'
   import PoradieNazvov from '../components/PoradieNazvov.svelte'
   import NastaveniaLinky from './NastaveniaLinky.svelte'
+  import NastaveniaDabingu from './NastaveniaDabingu.svelte'
   import NastaveniaPrekladu from './NastaveniaPrekladu.svelte'
 
   const n = $derived(app.nastavenia!)
@@ -281,6 +282,7 @@
 
   {#if jadroRust && app.init?.funkcie?.preklad}
     <NastaveniaPrekladu />
+    <NastaveniaDabingu />
   {/if}
 
   {#if jadroRust}
@@ -372,9 +374,9 @@
     <h2 id="h-aktualizacie">Aktualizácie</h2>
     <div class="riadky">
       <Prepinac
-        nazov="Aktualizovať automaticky"
+        nazov="Hľadať a stiahnuť nové verzie"
         zapnute={n.aktualizacie ?? true}
-        popis="Kometa sa občas pozrie na GitHub. Novú verziu stiahne, overí kontrolným súčtom a nainštaluje, keď potvrdíš – inak sama pri ďalšom spustení."
+        popis="Kometa sa občas pozrie na GitHub. Novú verziu stiahne, overí kontrolným súčtom a ukáže ti to. Nainštaluje ju, len keď na to klikneš – nikdy sama."
         zmena={(v) => nastav({ aktualizacie: v })}
       />
       <div class="riadok-zvuk">

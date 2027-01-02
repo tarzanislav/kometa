@@ -107,6 +107,10 @@ struct Stav<T> {
     po_davke: Option<PoDavke<T>>,
 }
 
+/// Výpočet na celý procesor (preklad titulkov, prepis reči) robí naraz len jedna úloha – inak by sa
+/// brzdili a prekročili pamäť. Poradie je podľa príchodu, takže sa rady striedajú po videách.
+pub static TAZKA_PRACA: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Rad úloh spracovania: úlohy idú po jednej v poradí pridania; po vyprázdnení radu sa zavolá
 /// súhrn dávky s výsledkami všetkých jej úloh.
 pub struct Rad<T> {

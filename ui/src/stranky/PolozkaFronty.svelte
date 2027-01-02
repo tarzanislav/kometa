@@ -226,6 +226,11 @@
     {:else if p.stav === 'rozbalene'}
       <p class="male tlmene">Na stránke bolo viac videí – každé je vo fronte samostatne.</p>
     {/if}
+    {#if p.stav === 'hotovo' && p.dabing}
+      <p class="male tlmene">
+        Video je v rade titulkov z dabingu (karta Titulky a preklad) – kým je tam, Kometa ho nezmaže.
+      </p>
+    {/if}
     {#if p.stav === 'hotovo' && pr}
       <div class="preklad male {pr.stav}" role="status" aria-label="Preklad titulkov IRIS">
         <Ikona meno="jazyky" velkost={15} />

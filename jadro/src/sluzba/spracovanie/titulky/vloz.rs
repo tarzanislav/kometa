@@ -11,6 +11,7 @@
 //! povie prečo.
 
 use super::nahradenie;
+use super::povod::{self, DruhStopy};
 use super::ziskaj::Stopa;
 use crate::chyba::{Chyba, Vysledok};
 use crate::jazyk::{iso639_1 as dvojpismenovy, NASE};
@@ -381,8 +382,12 @@ fn nova_stopa(s: &Stopa) -> Vysledok<NovaStopa> {
 }
 
 /// Predvolené titulky výsledku podľa stôp súboru a zmien.
+///
+/// Keď sú medzi nimi titulky z dabingu, pri výbere platí poradie titulky autora → dabing → strojový
+/// preklad (inak poradie stôp) a vynútené titulky sa nerátajú.
 fn predvolene(
     d: &DoplnkySuboru,
+    info: &[InfoStopy],
     vymeny: &[Vymena],
     nove: &[Stopa],
     orig: Option<&str>,
@@ -401,6 +406,25 @@ fn predvolene(
         .filter(|k| !k.is_empty());
     let orig = zo_suboru.or(orig.map(dvojpismenovy));
     let nova = |s: &Stopa| (dvojpismenovy(&s.kod), s.original);
+    let mut dolezitost: Vec<Option<u8>> = d
+        .stopy
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.druh == Druh::Titulky)
+        .map(|(i, s)| match vymeny.iter().find(|v| v.stopa == i) {
+            _ if s.vynutena => None,
+            Some(v) => Some(dolezitost_povodu(v.nova.povod)),
+            None => Some(info.get(i).map_or(0, |x| {
+                let j = x.jazyk.as_deref().map(dvojpismenovy).unwrap_or_default();
+                match povod::rozpoznaj(x.nazov.as_deref().unwrap_or(""), x.znacka.as_deref(), &j) {
+                    DruhStopy::Strojovy(_) => 2,
+                    DruhStopy::Rec => 1,
+                    DruhStopy::Original | DruhStopy::Ine => 0,
+                }
+            })),
+        })
+        .collect();
+    dolezitost.extend(nove.iter().map(|s| Some(dolezitost_povodu(s.povod))));
     let mut vsetky: Vec<(String, bool)> = d
         .stopy
         .iter()
@@ -416,7 +440,25 @@ fn predvolene(
         })
         .collect();
     vsetky.extend(nove.iter().map(nova));
-    predvolene_titulky(&zvuk, orig.as_deref(), &vsetky)
+    if !dolezitost.contains(&Some(1)) {
+        return predvolene_titulky(&zvuk, orig.as_deref(), &vsetky);
+    }
+    let mut poradie: Vec<usize> = (0..vsetky.len())
+        .filter(|&i| dolezitost[i].is_some())
+        .collect();
+    poradie.sort_by_key(|&i| dolezitost[i]);
+    let zoradene: Vec<(String, bool)> = poradie.iter().map(|&i| vsetky[i].clone()).collect();
+    predvolene_titulky(&zvuk, orig.as_deref(), &zoradene).map(|i| poradie[i])
+}
+
+/// Poradie pri výbere predvolených titulkov: 0 = autor a neznáme, 1 = dabing, 2 = strojový preklad.
+fn dolezitost_povodu(p: titulky::Povod) -> u8 {
+    use titulky::Povod;
+    match p {
+        Povod::Autor | Povod::Rozpoznane => 0,
+        Povod::Rec => 1,
+        Povod::PrekladZdroja | Povod::PrekladIris { .. } => 2,
+    }
 }
 
 /// Odtlačok zoznamu stôp (kodek, jazyk, názov a značka). Zmenu titulkov ukáže, aj keď veľkosť
@@ -475,7 +517,7 @@ fn uprav_blokujuco(
             .map(|v| Ok((v.stopa, nova_stopa(&v.nova)?)))
             .collect::<Vysledok<_>>()?,
         pridat: nove.iter().map(nova_stopa).collect::<Vysledok<_>>()?,
-        predvolene: predvolene(&d, vymeny, nove, orig),
+        predvolene: predvolene(&d, crate::media::otvor(ciel)?.stopy(), vymeny, nove, orig),
         ponechat_priznaky: !vymeny.is_empty(),
     };
     let potrebne = pred.0 + (32 << 20);
@@ -501,7 +543,7 @@ fn uprav_blokujuco(
 /// Voľné miesto na disku, kde bude `cesta` (bajty); None = nedá sa zistiť.
 #[cfg(unix)]
 #[allow(clippy::unnecessary_cast)] // šírka polí statvfs sa v systémoch líši
-fn volne_miesto(cesta: &Path) -> Option<u64> {
+pub(crate) fn volne_miesto(cesta: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let dir = cesta.parent().filter(|p| !p.as_os_str().is_empty());
     let c = std::ffi::CString::new(dir.unwrap_or(Path::new(".")).as_os_str().as_bytes()).ok()?;
@@ -518,7 +560,7 @@ fn volne_miesto(cesta: &Path) -> Option<u64> {
 
 /// Voľné miesto na disku, kde bude `cesta` (bajty); None = nedá sa zistiť.
 #[cfg(windows)]
-fn volne_miesto(cesta: &Path) -> Option<u64> {
+pub(crate) fn volne_miesto(cesta: &Path) -> Option<u64> {
     use windows::core::HSTRING;
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let dir = cesta.parent().filter(|p| !p.as_os_str().is_empty());
@@ -530,7 +572,7 @@ fn volne_miesto(cesta: &Path) -> Option<u64> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn volne_miesto(_: &Path) -> Option<u64> {
+pub(crate) fn volne_miesto(_: &Path) -> Option<u64> {
     None
 }
 
@@ -638,6 +680,61 @@ mod testy {
             predvolene_titulky("cs", None, &t(&[("ru", true), ("sk", false)])),
             None
         );
+    }
+
+    #[test]
+    fn predvolene_autor_dabing_preklad() {
+        use crate::media::prebal::StopaObsahu;
+        let obsah = |druh, j: &str, vynutena| StopaObsahu {
+            druh,
+            jazyk: Some(j.into()),
+            predvolena: druh == Druh::Zvuk,
+            vynutena,
+            povodna: None,
+        };
+        let info = |j: &str, nazov: &str| InfoStopy {
+            kodek: crate::media::Kodek::Srt,
+            konfig: vec![],
+            sirka: 0,
+            vyska: 0,
+            frekvencia: 0,
+            kanaly: 0,
+            jazyk: Some(j.into()),
+            nazov: Some(nazov.into()),
+            znacka: None,
+        };
+        let iris = "Čeština – strojový preklad IRIS (z ruštiny)";
+        let rec = Stopa {
+            kod: "cs".into(),
+            cesta: PathBuf::new(),
+            povod: Povod::Rec,
+            original: false,
+            znacka: None,
+        };
+        let p = |zvuk: &str, stopy: &[(&str, &str, bool)]| {
+            let mut d = DoplnkySuboru::default();
+            d.stopy.push(obsah(Druh::Zvuk, zvuk, false));
+            let mut i = vec![info(zvuk, "")];
+            for (j, n, v) in stopy {
+                d.stopy.push(obsah(Druh::Titulky, j, *v));
+                i.push(info(j, n));
+            }
+            predvolene(&d, &i, &[], std::slice::from_ref(&rec), None)
+        };
+        // ruský zvuk: dabing pred strojovým prekladom, titulky autora pred dabingom
+        assert_eq!(p("rus", &[("cze", iris, false)]), Some(1));
+        assert_eq!(
+            p("rus", &[("cze", iris, false), ("cze", "Čeština", false)]),
+            Some(1)
+        );
+        assert_eq!(
+            p("rus", &[("slo", "Slovenčina", false), ("cze", iris, false)]),
+            Some(0)
+        );
+        // vynútené titulky sa nepočítajú a zmena ich nechá tak
+        assert_eq!(p("rus", &[("cze", "Čeština", true)]), Some(1));
+        // pri českom zvuku sa prepis dabingu sám nezapne
+        assert_eq!(p("cze", &[("rus", "Ruština – originál", false)]), None);
     }
 
     #[test]

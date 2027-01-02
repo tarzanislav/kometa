@@ -1,13 +1,16 @@
-//! Automatická aktualizácia Komety z vydaní na GitHube.
+//! Aktualizácia Komety z vydaní na GitHube: nájde, stiahne a overí ju sama, **nainštaluje ju len po
+//! kliknutí človeka**.
 //!
 //! 1. Po spustení (a potom raz za 12 hodín) sa opýta GitHubu na posledné vydanie.
 //! 2. Ak je novšie, stiahne súbor pre tento systém a spôsob inštalácie (inštalátor Windows,
 //!    AppImage, DEB, DMG alebo samostatný program) a overí ho súčtom SHA-256 zo zoznamu
 //!    `SHA256SUMS.txt` toho istého vydania, ak ho GitHub uvádza, aj jeho vlastným odtlačkom.
 //!    Neoverený súbor sa nikdy nespustí.
-//! 3. Okno ukáže, že je pripravená nová verzia – nainštalovať hneď, alebo pri ďalšom spustení.
-//!    Pri ďalšom spustení sa nainštaluje sama, ale len raz: ak sa inštalácia nedokončí, neskúša
-//!    sa dookola a okno to povie.
+//! 3. Okno ukáže, že je pripravená nová verzia. Človek klikne „Nainštalovať teraz“ alebo „Pri ďalšom
+//!    spustení“; bez toho sa nenainštaluje nikdy – ani pri spustení, ani pri zatvorení. Voľba platí
+//!    pre jednu konkrétnu stiahnutú verziu a jeden pokus.
+//! 4. Kometa do 2.8.1 si pripravovala inštaláciu aj bez kliknutia (`pri_starte` v `caka.json`). Ten
+//!    príznak sa už nečíta: taká príprava sa len ponúkne na kliknutie.
 //!
 //! Inštalátor beží viditeľne (Windows s ukazovateľom priebehu, bez otázok), nič sa nespúšťa skryto.
 //! Vo Windows sa spustí až po úplnom zatvorení Komety (pomocný skript `instaluj.cmd` počká na jej
@@ -16,6 +19,7 @@
 
 use super::Vnutro;
 use crate::chyba::{Chyba, Vysledok};
+use crate::skusky::premenna;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -50,10 +54,13 @@ impl Balik {
     /// Spôsob inštalácie podľa okna („aplikacia“ = Tauri, inak samostatný program) a systému.
     pub fn zisti(okno: &str) -> Balik {
         // skúška: spôsob sa dá určiť zvonka (inak by testovací program z cargo bol „vývojový“)
-        if std::env::var_os("KOMETA_AKTUALIZACIE_ZAKLAD").is_some() {
-            match std::env::var("KOMETA_AKTUALIZACIE_BALIK").as_deref() {
-                Ok("instalator") => return Balik::Instalator,
-                Ok("program") => return Balik::Program,
+        if premenna!("KOMETA_AKTUALIZACIE_ZAKLAD").is_some() {
+            match premenna!("KOMETA_AKTUALIZACIE_BALIK")
+                .as_ref()
+                .and_then(|x| x.to_str())
+            {
+                Some("instalator") => return Balik::Instalator,
+                Some("program") => return Balik::Program,
                 _ => {}
             }
         }
@@ -111,7 +118,7 @@ pub struct StavAktualizacie {
     pub stahuje: bool,
     /// stiahnutá a overená – dá sa inštalovať
     pub pripravena: bool,
-    /// nainštaluje sa sama pri ďalšom spustení
+    /// človek zvolil inštaláciu pri ďalšom spustení
     pub pri_starte: bool,
     pub instaluje: bool,
     /// samostatný program: nová verzia je na mieste, platí od ďalšieho spustenia
@@ -126,7 +133,10 @@ struct Caka {
     verzia: String,
     subor: String,
     sha256: String,
-    pri_starte: bool,
+    /// človek klikol „Pri ďalšom spustení“ (staré `pri_starte` nastavovala Kometa sama, preto iné meno)
+    #[serde(default)]
+    zvolene_pri_starte: bool,
+    #[serde(default)]
     pokusy: u32,
 }
 
@@ -153,11 +163,13 @@ pub fn novsia(a: &str, b: &str) -> bool {
 }
 
 fn skuska() -> bool {
-    std::env::var("KOMETA_AKTUALIZACIE_SKUSKA").is_ok_and(|x| x == "1")
+    premenna!("KOMETA_AKTUALIZACIE_SKUSKA").is_some_and(|x| x == "1")
 }
 
 fn adresa() -> String {
-    std::env::var("KOMETA_AKTUALIZACIE_ZAKLAD").unwrap_or_else(|_| ADRESA.into())
+    premenna!("KOMETA_AKTUALIZACIE_ZAKLAD")
+        .and_then(|x| x.into_string().ok())
+        .unwrap_or_else(|| ADRESA.into())
 }
 
 fn priecinok(v: &Vnutro) -> PathBuf {
@@ -270,7 +282,8 @@ fn nastav(v: &Vnutro, f: impl FnOnce(&mut StavAktualizacie)) {
     f(&mut v.aktualizacia.lock().unwrap());
 }
 
-/// Pri spustení: dokončenú aktualizáciu uprace, čakajúcu nainštaluje (raz), potom kontroluje.
+/// Pri spustení: dokončenú aktualizáciu uprace, čakajúcu nainštaluje, len keď to človek minule
+/// zvolil (raz), potom kontroluje.
 pub fn spusti(v: &Arc<Vnutro>) {
     nastav(v, |s| {
         s.verzia = v.verzia.to_string();
@@ -293,17 +306,17 @@ pub fn spusti(v: &Arc<Vnutro>) {
             nastav(v, |s| {
                 s.najnovsia = Some(c.verzia.clone());
                 s.pripravena = true;
-                s.pri_starte = c.pri_starte;
+                s.pri_starte = c.zvolene_pri_starte;
                 if c.pokusy > 0 {
                     s.chyba = Some(nedokoncena(&c.verzia));
                 }
             });
-            if c.pri_starte && c.pokusy == 0 {
+            if c.zvolene_pri_starte && c.pokusy == 0 {
                 let v2 = v.clone();
                 v.rt_spawn(async move {
                     tokio::time::sleep(Duration::from_millis(1500)).await;
                     v2.zapis(format!(
-                        "⬆ Inštalujem Kometu {} (pripravenú minule)…",
+                        "⬆ Inštalujem Kometu {} – zvolil si to minule…",
                         c.verzia
                     ));
                     if let Err(e) = instaluj(&v2) {
@@ -316,7 +329,7 @@ pub fn spusti(v: &Arc<Vnutro>) {
     }
     let v2 = v.clone();
     v.rt_spawn(async move {
-        let prvy = if std::env::var_os("KOMETA_AKTUALIZACIE_ZAKLAD").is_some() {
+        let prvy = if premenna!("KOMETA_AKTUALIZACIE_ZAKLAD").is_some() {
             Duration::from_millis(300)
         } else {
             Duration::from_secs(8)
@@ -332,8 +345,7 @@ pub fn spusti(v: &Arc<Vnutro>) {
     });
 }
 
-/// Opýta sa GitHubu na posledné vydanie; novšie stiahne a overí. Pri vypnutej automatickej
-/// aktualizácii (kontrola na žiadosť z okna) sa pri ďalšom spustení nenainštaluje sama.
+/// Opýta sa GitHubu na posledné vydanie; novšie stiahne a overí. Nič neinštaluje.
 pub async fn skontroluj(v: &Arc<Vnutro>) -> Value {
     {
         let s = v.aktualizacia.lock().unwrap();
@@ -401,7 +413,7 @@ async fn skontroluj_vnutri(v: &Arc<Vnutro>) -> Vysledok<()> {
         {
             nastav(v, |s| {
                 s.pripravena = true;
-                s.pri_starte = c.pri_starte;
+                s.pri_starte = c.zvolene_pri_starte;
                 if c.pokusy > 0 {
                     s.chyba = Some(nedokoncena(&c.verzia));
                 }
@@ -481,18 +493,17 @@ async fn skontroluj_vnutri(v: &Arc<Vnutro>) -> Vysledok<()> {
         ));
     }
     tokio::fs::rename(&docasny, d.join(&meno)).await?;
-    let auto = v.nastavenia.lock().unwrap().ano("aktualizacie", true);
     let c = Caka {
         verzia: verzia.clone(),
         subor: meno,
         sha256: ocakavany,
-        // automatická aktualizácia zapnutá → nainštaluje sa pri ďalšom spustení sama
-        pri_starte: auto,
+        // nainštaluje sa až po kliknutí
+        zvolene_pri_starte: false,
         pokusy: 0,
     };
     uloz_caka(v, &c)?;
     v.zapis(format!(
-        "⬆ Pripravená nová verzia Komety {verzia} – nainštaluješ ju hneď, alebo sa nainštaluje pri ďalšom spustení."
+        "⬆ Pripravená nová verzia Komety {verzia} – nainštaluje sa, keď na to klikneš."
     ));
     v.prostredie.oznam(
         "Nová verzia Komety",
@@ -500,19 +511,19 @@ async fn skontroluj_vnutri(v: &Arc<Vnutro>) -> Vysledok<()> {
     );
     nastav(v, |s| {
         s.pripravena = true;
-        s.pri_starte = c.pri_starte;
+        s.pri_starte = c.zvolene_pri_starte;
     });
     Ok(())
 }
 
-/// Odloží inštaláciu na ďalšie spustenie (aj keď je automatická aktualizácia vypnutá).
-pub fn pri_starte(v: &Vnutro) -> Value {
+/// Človek zvolil inštaláciu pri ďalšom spustení, alebo voľbu zrušil (`ano` = false).
+pub fn pri_starte(v: &Vnutro, ano: bool) -> Value {
     if let Some(mut c) = nacitaj_caka(v) {
-        c.pri_starte = true;
+        c.zvolene_pri_starte = ano;
         c.pokusy = 0;
         let _ = uloz_caka(v, &c);
         nastav(v, |s| {
-            s.pri_starte = true;
+            s.pri_starte = ano;
             s.chyba = None;
         });
     }
@@ -536,6 +547,7 @@ pub fn instaluj(v: &Arc<Vnutro>) -> Vysledok<Value> {
         return Err(Chyba::Ine(p));
     }
     c.pokusy += 1;
+    c.zvolene_pri_starte = false; // súhlas platí na jeden pokus
     uloz_caka(v, &c)?;
     let balik = v.aktualizacia.lock().unwrap().balik;
     nastav(v, |s| {
@@ -674,6 +686,16 @@ fn spusti_po_skonceni(prikaz: &str) -> Vysledok<()> {
 #[cfg(test)]
 mod testy {
     use super::*;
+
+    /// Dodaná Kometa (bez vlastnosti `skusky`) premenné zo skúšok neberie.
+    #[cfg(not(feature = "skusky"))]
+    #[test]
+    fn adresa_vydani_sa_zvonka_nezmeni() {
+        std::env::set_var("KOMETA_AKTUALIZACIE_ZAKLAD", "http://127.0.0.1:1/podvrh");
+        std::env::set_var("KOMETA_AKTUALIZACIE_BALIK", "program");
+        assert_eq!(adresa(), ADRESA);
+        assert_eq!(Balik::zisti("aplikacia"), Balik::Rucne); // zostavenie z cargo
+    }
 
     #[test]
     fn porovnanie_verzii() {

@@ -537,6 +537,7 @@ async fn spusti(cli: Cli, zrusenie: CancellationToken) -> Vysledok<()> {
             zahodit: false,
         } => {
             let z = rec::Ziadost {
+                uloha: None,
                 subor: subor.unwrap_or_default(),
                 jazyk: jazyk.unwrap_or_default(),
                 rezim: if rezim == "rychly" {

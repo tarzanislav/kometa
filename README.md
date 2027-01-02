@@ -24,13 +24,14 @@ YouTube · Vimeo (aj vložené) · Facebook · Instagram · TikTok · Webshare �
 - **Jazykové stopy z YouTube**: z videí s preloženým zvukom stiahne vybrané jazyky a spojí ich s videom do jedného `.mkv` alebo `.mp4`. Predvolené poradie je CZ, SK, EN, PL, HU, RU (zmeníš ho ťahaním) a pôvodná stopa ide na koniec. Pri každom jazyku zvolíš AAC, Opus alebo oboje; stopy idú po jazykoch – CZ (AAC), CZ (Opus), SK (AAC)… Jazyky zvolíš aj pre celý playlist či kanál naraz.
 - **Názvy videí z YouTube po česky či slovensky**: názov videa (aj meno súboru) v prvom jazyku, v ktorom ho video na YouTube má – predvolene čeština → slovenčina → angličtina → pôvodný názov (poradie zmeníš v Nastaveniach). Pôvodný názov ostane v súbore ako ďalšia značka.
 - **Offline preklad titulkov (IRIS):** titulky z ruštiny do češtiny, slovenčiny a angličtiny bez internetu a bez YouTube – pri sťahovaní z YouTube aj pre tvoje vlastné videá a priečinky (karta *Titulky a preklad*). Preklady sú pokope v priečinku prekladov (*1 Na preklad → 2 Prekladá sa → 3 Preložené*) a nič, čo čaká na preklad, nezmaže žiadne hromadné mazanie.
+- **Titulky z dabingu:** z českého dabingu vytvorí Kometa titulky priamo v tvojom počítači – prepíše reč, opraví začiatky viet podľa zvuku a vloží ich do videa. Zvuk ani text nikam neodchádza. Slovenčina pribudne po zverejnení slovenských modelov.
 - **Titulky, kapitoly, údaje o videu a obrázok priamo v súbore** – v MKV aj v MP4, vlastným kódom bez FFmpeg. Titulky v CZ, SK, EN a v origináli (aj automatický preklad YouTube), kapitoly z YouTube, názov, autor, dátum, odkaz a popis videa, náhľad ako obrázok súboru; dabing a pôvodný jazyk sú označené (prehrávače a Jellyfin to ukážu).
 - **Konverzia videa:** jeden súbor aj celé série v podpriečinkoch – napr. AV1 alebo VP9 → H.264, Opus → AAC, do MP4 pre TV a mobil alebo menšieho HEVC. Prekóduje sa len to, čo treba, obraz kóduje grafická karta (NVIDIA, Intel, AMD, Apple), ak ju máš. Výsledky idú do vlastného priečinka pre konverzie (oddelene od stiahnutých súborov) s rovnakou štruktúrou priečinkov ako zdroj.
 - **Konverzia zvuku:** hudba do MP3 (LAME VBR aj CBR), AAC, Opus, Ogg Vorbis, WMA, FLAC, ALAC a WAV – celé albumy, viac súborov naraz. Značky a obal sa zachovajú a dajú sa upraviť (aj hromadne, z názvu súboru, obal z priečinka), súbory sa roztriedia podľa vzoru `{interpret}/{album} ({rok})/{cislo} - {nazov}`. Hlasitosť cez **ReplayGain 2.0** (len značky, skladba aj album) alebo skutočnou úpravou podľa EBU R128; album sa meria presne podľa normy nad celým albumom. Čo už je v cieľovom formáte, sa neprekóduje.
 - **Hudobné CD:** vlož CD a Kometa ho uloží do FLAC, MP3 či iného formátu – album, názvy skladieb a obal nájde v MusicBrainz, súbory roztriedi podľa značiek. Presné čítanie overí každú skladbu dvojitým čítaním. Chránené a šifrované disky slušne odmietne.
 - **Napaľovanie:** zvukové CD zo skladieb (MP3, FLAC…) s vyrovnanou hlasitosťou, ktoré prehrá aj starý prehrávač a auto; dátové CD a DVD zo súborov a priečinkov (ISO 9660 + Joliet) a hotové obrazy ISO. Disk sa uzavrie a overí, prepisovateľný disk sa dá vymazať. Vo Windows cez systémové IMAPI2, v macOS a Linuxe zatiaľ skúšobne.
 - **Rovnaká hlasitosť zvuku (EBU R128):** tiché dialógy, hlasné efekty aj rozdiely medzi dielmi seriálu sa vyrovnajú – zvuk sa celý zmeria a v dvoch prechodoch presne upraví na −16 LUFS (TV a mobil) alebo −23 LUFS (vysielanie), špičky pod −1 dBTP. Voliteľne zjemnenie dynamiky na nočné pozeranie. Obraz sa pri tom neprekóduje.
-- **Automatická aktualizácia:** nová verzia sa stiahne z GitHubu, overí kontrolným súčtom a nainštaluje, keď potvrdíš – inak sama pri ďalšom spustení.
+- **Aktualizácia po kliknutí:** novú verziu Kometa nájde na GitHube, stiahne a overí kontrolným súčtom; nainštaluje ju, len keď na to klikneš – nikdy sama.
 - Formáty: najlepšia kvalita, **Full HD 1080p presne** (keď ho video nemá, najbližšia kvalita), MP4 pre TV a mobil, najviac 1080p alebo 720p, MP3, zvuk v pôvodnej kvalite.
 
 | Nastavenia a témy | Nočný režim |
@@ -48,7 +49,7 @@ Z [Vydaní (Releases)](https://github.com/tarzanislav/kometa/releases) stiahni s
 - **Windows 10/11:** `Kometa-X.Y.Z-windows-x64-setup.exe` – inštaluje sa len pre teba, bez práv správcu. Inštalátor nie je digitálne podpísaný, preto Windows ukáže „Windows ochránil váš počítač“ → **Ďalšie informácie → Spustiť aj tak**.
 - **macOS 11+ (Apple Silicon aj Intel):** `Kometa-X.Y.Z-macos.dmg` – presuň Kometu do Aplikácií. Pri prvom spustení: pravé tlačidlo → **Otvoriť** (alebo Nastavenia systému → Súkromie a bezpečnosť → **Aj tak otvoriť**).
 - **Linux:** `Kometa-X.Y.Z-linux-x86_64.AppImage` (stačí povoliť spustenie) alebo `Kometa-X.Y.Z-linux-amd64.deb` pre Ubuntu/Debian.
-- **Bez inštalácie, pre príkazový riadok:** `kometa-X.Y.Z-…-noGUI` je jeden súbor bez vlastného okna (dvojklikom sa nič neotvorí). Príkaz `kometa okno` z neho otvorí rozhranie v okne Edge/Chrome, ostatné príkazy sú v časti o jadre nižšie. Na bežné používanie stačí aplikácia vyššie.
+- **Bez inštalácie, pre príkazový riadok:** `kometa-X.Y.Z-…-noGUI` je jeden súbor bez vlastného okna (dvojklikom sa nič neotvorí). Príkaz `kometa okno` z neho otvorí rozhranie v okne Edge/Chrome, ostatné príkazy sú v časti o jadre nižšie. Na bežné používanie stačí aplikácia vyššie. Na titulky z dabingu si k nemu stiahni aj `kometa-rec-X.Y.Z-…` rovnakej verzie a daj ho do toho istého priečinka bez premenovania (v macOS a Linuxe mu povoľ spustenie); v aplikácii už je. Obidva súbory drž vo vlastnom priečinku, nie medzi stiahnutými súbormi.
 
 Kontrolné súčty všetkých súborov sú v `SHA256SUMS.txt`.
 
@@ -114,6 +115,20 @@ Kometa prekladá titulky sama – modelmi IRIS, bez internetu a bez YouTube – 
 
 **Staršie preklady – výmena za lepšie:** preklady sa časom zlepšujú, preto si stiahnuté videá stačí nechať. V karte *Titulky a preklad* prepni na **Staršie preklady** a vyber video, priečinok kanála alebo celé *3 Preložené*. Kometa ukáže, čím je čo preložené (IRIS a jeho verzia, rýchly či presný režim, preklad YouTube), čo sa dá zlepšiť a čo preskočí a prečo. Po **ukážke** pár viet (originál / doterajší / nový preklad) výmenu potvrdíš alebo zrušíš. Prekladá sa vždy z titulkov originálu; mení sa len strojový preklad – titulky autora, originál, prepis dabingu a preklad, ktorý si upravil, ostanú. Kde má nový preklad zjavnú chybu (chýbajúca veta alebo číslo, azbuka, stratený zápor, slová dokola), ostane doterajší text. Video ostáva v svojom priečinku a nič sa nesťahuje; doterajší preklad sa odloží a tlačidlo **Vrátiť predošlý preklad** ho dá späť. Ktorý model je lepší, meria projekt [IRIS](https://github.com/tarzanislav/iris) – Kometa len porovná verziu a ponúkne výmenu.
 
+### Titulky z dabingu (offline)
+
+Keď má video český dabing, ale nemá české titulky, Kometa ich z neho vytvorí: v karte *Titulky a preklad* prepni na **Titulky z dabingu**. Sú to titulky **podľa dabingu, nie preklad** – dabing býva skrátený alebo voľnejší než originál.
+
+1. V *Nastaveniach → Titulky z dabingu* stiahni modely na prepis reči. **Presný (odporúčané)** použije tri modely (spolu asi 3,6 GB) a výsledky porovná; často trvá dlhšie než samo video. **Rýchly** použije jeden (asi 740 MB), je mnohonásobne rýchlejší, ale má viac chýb. Modely sa overia kontrolným súčtom a prerušené sťahovanie pokračuje.
+2. Pridaj videá, priečinok alebo celý kanál. Kometa vyberie zvukovú stopu podľa označenia jazyka; keď si nie je istá, nebude hádať a stopu vyberieš ty. Ukáže odhad času, potrebné miesto a čo preskočí a prečo.
+3. **Vytvoriť titulky.** Videá idú po jednom a nie naraz s prekladom titulkov. Prácu môžeš pozastaviť, zrušiť aj zavrieť Kometu – pokračuje tam, kde skončila.
+
+Titulky sa vložia do videa ako ďalšia stopa **„Čeština – podľa dabingu“**; obraz, zvuk a všetky ostatné titulky ostanú bez zmeny a nový súbor sa pred nahradením celý porovná s pôvodným. Keď sa do súboru vložiť nedajú (napr. AVI alebo stopy DTS), video ostane tak a titulky sú vedľa ako `.srt`. Nič sa nemaže, zmeniť sa však môže, **ktoré titulky sa samy zapnú**: poradie je titulky autora → podľa dabingu → strojový preklad. Keď je predvolený zvuk v češtine, titulky sa samy nezapnú – zapneš ich v prehrávači. Prvé vloženie sa tlačidlom vrátiť nedá; stopu v prehrávači jednoducho nevyberieš. Nové vytvorenie nahradí len predošlé titulky z dabingu v tom istom jazyku, po tvojom súhlase, a dá sa vrátiť. Video v rade Kometa nezmaže ani nepresunie. Nespúšťaj dve Komety naraz.
+
+Automatický prepis nie je bez chýb, najmä pri menách, hluku a hudbe. Miesta, kde si Kometa nebola istá, po skončení vypíše. Titulky z dabingu sa nikdy nepoužijú ako zdroj prekladu. Treba procesor s AVX2 (Intel od r. 2013, AMD od r. 2015) alebo Apple Silicon a asi 2,5 GB voľnej pamäte.
+
+**Slovenčina** zatiaľ nie je: bude dostupná, keď budú zverejnené slovenské modely. Z príkazového riadka: `kometa prepis film.mkv --jazyk cs`.
+
 ### Údaje o videu, kapitoly a obrázok
 
 Do stiahnutého videa (MKV aj MP4) Kometa vloží:
@@ -124,16 +139,16 @@ Do stiahnutého videa (MKV aj MP4) Kometa vloží:
 
 Každú z týchto vecí vypneš v *Nastaveniach* (časť *Do stiahnutého videa vložiť*). Aplikácia to zapisuje vlastným kódom pri spájaní stôp (aj do `.opus`); pri MP3, ktoré sťahuje a prevádza yt-dlp s FFmpeg, použije jeho voľby na vloženie údajov, kapitol a obrázka. Priamy súbor z bežnej stránky ostane presne taký, aký je na webe.
 
-### Automatická aktualizácia
+### Aktualizácia
 
-Kometa sa po spustení a potom raz za 12 hodín pozrie na [vydania na GitHube](https://github.com/tarzanislav/kometa/releases). Novú verziu stiahne a overí súčtom SHA-256 zo zoznamu `SHA256SUMS.txt` (aj odtlačkom, ktorý o súbore uvádza GitHub) – neoverený súbor nikdy nespustí. V okne sa objaví pás **Nová verzia … je stiahnutá a overená** s tlačidlom **Nainštalovať teraz**; ak ju nenainštaluješ, nainštaluje sa sama pri ďalšom spustení (len raz – keď sa inštalácia nedokončí, neskúša sa dookola a okno to povie).
+Kometa sa po spustení a potom raz za 12 hodín pozrie na [vydania na GitHube](https://github.com/tarzanislav/kometa/releases). Novú verziu stiahne a overí súčtom SHA-256 zo zoznamu `SHA256SUMS.txt` (aj odtlačkom, ktorý o súbore uvádza GitHub) – neoverený súbor nikdy nespustí. V okne sa objaví pás **Nová verzia … je stiahnutá a overená** s tlačidlami **Nainštalovať teraz** a **Pri ďalšom spustení**. **Bez kliknutia sa nenainštaluje nič** – ani pri spustení, ani pri zatvorení Komety. Voľba platí na jeden pokus; keď sa inštalácia nedokončí, neskúša sa dookola a okno to povie.
 
 - **Windows:** Kometa sa zatvorí (sťahovania uloží, konverzie a čítanie CD zastaví), inštalátor počká na jej úplné zatvorenie, beží viditeľne s ukazovateľom priebehu, bez otázok, a potom sa Kometa spustí znova. Počas napaľovania disku sa aktualizácia nespustí.
 - **Linux:** AppImage sa vymení na mieste; balík DEB si vypýta heslo správcu.
 - **macOS:** aplikácia sa vymení z obrazu DMG.
 - **Program bez okna (noGUI)** sa vymení, nová verzia platí od ďalšieho spustenia.
 
-Automatickú aktualizáciu vypneš v *Nastaveniach → Aktualizácie*; tam je aj **Skontrolovať teraz**.
+Hľadanie a sťahovanie nových verzií vypneš v *Nastaveniach → Aktualizácie*; tam je aj **Skontrolovať teraz**.
 
 ### Heslá a archívy
 - **Súbor chránený heslom** (Webshare, Datoid): heslo zadaj vopred tlačidlom **Heslo** pod poľom na odkazy, alebo neskôr – položka sa hneď na začiatku zastaví a pri nej je políčko na heslo.
@@ -250,8 +265,9 @@ Video DVD a Blu-ray Kometa zatiaľ nenapaľuje.
 - **Šetrenie linky:** koľko internetovej linky smie Kometa použiť – **časť linky** (5–95 % z kapacity), **pevná rýchlosť** v MB/s alebo **podľa času** (napr. cez deň 7:00–23:00 50 %, v noci celá linka). Strop platí pre všetky sťahovania spolu (aj yt-dlp, Jazykové stopy, kurzy, účty, aktualizácie) a zmena platí hneď, aj počas sťahovania. Rýchly prepínač **Vyp / 75 % / 50 % / 25 %** je v bočnom paneli pod rýchlosťou. **Kapacita linky:** *Zmerať teraz* (asi 10 s, testovací súbor z verejného servera Hetzner alebo OVH, 100–400 MB; sťahovania medzitým počkajú), rýchlosť podľa zmluvy v Mbit/s, alebo odhad z bežného sťahovania (nič navyše sa nesťahuje). Voliteľne meranie samo v noci (2:00–5:00, najviac raz za tri noci) a porovnanie noci a dňa s odporúčaním, koľko linky nechať Komete cez deň. Údaje sú v `~/.kometa/linka.json`.
 - **Zvuk vo videách z YouTube** (AAC + Opus, len AAC, len Opus) a **pokračovanie nedokončených sťahovaní po spustení**.
 - **Do stiahnutého videa vložiť:** údaje o videu, kapitoly, obrázok videa (každé sa dá vypnúť).
-- **Aktualizácie:** automaticky (predvolene zapnuté) a **Skontrolovať teraz**.
+- **Aktualizácie:** hľadať a stiahnuť nové verzie (predvolene zapnuté; inštaluje sa len po kliknutí) a **Skontrolovať teraz**.
 - **Priečinok na sťahovanie.** (Konverzie majú vlastný priečinok – nastavíš ho v karte *Konverzia videa* alebo *Konverzia zvuku*.)
+- **Titulky z dabingu:** presný alebo rýchly prepis, modely na prepis reči (stiahnuť, pokračovať, zmazať) a na počítači s menšou pamäťou úsporné modely.
 - **Pomocníci:** **yt-dlp** a **Deno** (JavaScript, ktorý yt-dlp potrebuje na YouTube) si Kometa doinštaluje sama chvíľu po prvom spustení a raz denne skontroluje, či nie je nový yt-dlp (Deno pri novej hlavnej verzii) – z oficiálnych vydaní, overené kontrolným súčtom. Nepoužíva tie zo systému, takže nič netreba inštalovať zvlášť. FFmpeg (len MP3) sa dá doinštalovať jedným klikom. FFmpeg sa stiahne zo zostavení [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) (Windows, Linux) a pred použitím sa overí kontrolný súčet; v macOS ho nainštaluješ cez Homebrew (`brew install ffmpeg`).
 
 ## Ako funguje pokračovanie sťahovania
@@ -276,6 +292,7 @@ kometa spoj -o film.mp4 video.mp4 "sk.m4a#zvuk#sk#Slovenčina#dabing" "en.webm#z
    -t "Názov" --autor "Kanál" --datum 2024-05-17 --zdroj https://…   # titulky, kapitoly, údaje a obrázok
 kometa preloz --models MODELY --from ru --to sk < riadky.json   # offline preklad riadkov modelmi IRIS (JSON ako iris lines)
 kometa preloz film.mkv --do cs,sk                                # preloží titulky videa (alebo .srt) modelmi Komety
+kometa prepis film.mkv --jazyk cs                                # titulky z dabingu do film.cs.srt (potrebuje kometa-rec)
 kometa licencie                                    # licencia Komety a cudzích súčastí (--rust: knižnice v Ruste, HTML)
 ```
 
@@ -296,6 +313,7 @@ YouTube a služby cez yt-dlp, jazykové stopy a účty sú v okne (`kometa okno`
 ```
 jadro/               jadro v Ruste: sťahovanie, skener, spájanie MKV/MP4/Ogg, služba pre okno (src/sluzba)
   webui/             preložené rozhranie (vzniká z ui/ príkazom npm run build, vkladá sa do programu)
+rec/                 pomocník kometa-rec: prepis reči (titulky z dabingu) ako samostatný program
 aplikacia/           aplikácia Tauri – natívne okno nad jadrom
 ui/                  zdrojový kód rozhrania (Svelte 5 + TypeScript, Vite)
 tests/               skúšky celého jadra (Python ako nástroj skúšok, nie súčasť Komety)
@@ -335,10 +353,14 @@ Natívne okno (Tauri – WebView2 vo Windows, WebKit v macOS a Linuxe) nad vlast
 
 ```
 cargo build --release -p kometa-aplikacia     # natívna aplikácia (Linux potrebuje WebKitGTK 4.1)
+tools/pomocnik.sh                              # pomocník kometa-rec do balíka; potom v aplikacia/:
+                                               #   tauri build --config tauri.balik.conf.json
 cargo run --release -- okno                    # to isté rozhranie v okne Edge/Chrome, bez inštalácie
 ```
 
 `kometa okno` je jeden súbor: rozhranie je vložené v programe a beží nad malým serverom na 127.0.0.1, ktorý odpovedá len s tajným 128-bitovým kľúčom z adresy okna a len pre hlavičku Host 127.0.0.1/localhost.
+
+Na zostavenie jadra a aplikácie treba Rust 1.93 alebo novší (pomocníkovi `kometa-rec` stačí 1.89), na `kometa-rec` aj CMake a prekladač C++.
 
 ## Vlastné jadro v Ruste
 
@@ -359,7 +381,7 @@ V priečinku [`jadro/`](jadro) je jadro Komety v Ruste: jeden spustiteľný súb
 
 ## Plán ďalšieho vývoja
 
-1. **Jadro v Ruste a aplikácia** – hotové: súbory, HLS, DASH, vlastné spájanie do MKV/MP4 bez FFmpeg, skener stránok, Vimeo a ďalšie prehrávače, front, účty Webshare/Fastshare, yt-dlp ako pomocník a natívne okno (Tauri). Jazykové stopy YouTube, inštalačné balíky a automatická aktualizácia sú hotové; od verzie 2.0 je Kometa len aplikácia, bez Pythonu. Ďalej titulky a Android.
+1. **Jadro v Ruste a aplikácia** – hotové: súbory, HLS, DASH, vlastné spájanie do MKV/MP4 bez FFmpeg, skener stránok, Vimeo a ďalšie prehrávače, front, účty Webshare/Fastshare, yt-dlp ako pomocník a natívne okno (Tauri). Jazykové stopy YouTube, inštalačné balíky a aktualizácia po kliknutí sú hotové; od verzie 2.0 je Kometa len aplikácia, bez Pythonu. Ďalej titulky a Android.
 2. **Titulky a preklad lokálnou AI** – prepis reči, preložené titulky vložené do MKV/MP4. Bez účtu, bez internetu, bez kreditov.
 3. **AI dabing** – preklad zvuku do iného jazyka ako nová zvuková stopa: šablóny hlasov (ženské a mužské, rôzny vek), prirodzený prednes, zachovaná hudba a zvuky pozadia. Podrobný plán a pravidlá (licencie hlasov, ochrana skutočných ľudí, označovanie) sú v [docs/plan-ai.md](docs/plan-ai.md).
 

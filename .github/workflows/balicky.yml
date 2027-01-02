@@ -2,6 +2,7 @@ name: Balíky aplikácie
 
 # Inštalačné balíky aplikácie s jadrom v Ruste (Tauri) a samostatný program `kometa`
 # pre príkazový riadok (v názve „noGUI“ – nemá vlastné okno, nič sa neinštaluje).
+# V aplikácii je aj pomocník kometa-rec (titulky z dabingu); k samostatnému programu je zvlášť súbor.
 # Volá ho „Vydanie“ pred zverejnením. Ručné spustenie (Run workflow) je len skúška –
 # balíky ostanú ako artefakty behu, nič sa nezverejní.
 on:
@@ -44,15 +45,19 @@ jobs:
         shell: bash
         run: npm install --prefix "$RUNNER_TEMP/tauri" --no-audit --no-fund @tauri-apps/cli@2.12.6
 
+      - name: Pomocník kometa-rec
+        shell: bash
+        run: tools/pomocnik.sh
+
       - name: Aplikácia
         shell: bash
         working-directory: aplikacia
         run: |
           tauri="$RUNNER_TEMP/tauri/node_modules/.bin/tauri"
           case "$RUNNER_OS" in
-            Windows) "$tauri" build --ci --bundles nsis ;;
-            macOS)   "$tauri" build --ci --bundles dmg --target universal-apple-darwin ;;
-            Linux)   "$tauri" build --ci --bundles appimage,deb ;;
+            Windows) "$tauri" build --ci --bundles nsis --config tauri.balik.conf.json ;;
+            macOS)   "$tauri" build --ci --bundles dmg --target universal-apple-darwin --config tauri.balik.conf.json ;;
+            Linux)   "$tauri" build --ci --bundles appimage,deb --config tauri.balik.conf.json ;;
           esac
 
       - name: Samostatný program kometa
@@ -75,16 +80,59 @@ jobs:
           case "$RUNNER_OS" in
             Windows)
               cp target/release/bundle/nsis/*-setup.exe "dist/Kometa-$v-windows-x64-setup.exe"
-              cp target/release/kometa.exe "dist/kometa-$v-windows-x64-noGUI.exe" ;;
+              cp target/release/kometa.exe "dist/kometa-$v-windows-x64-noGUI.exe"
+              cp aplikacia/pomocnik/kometa-rec-x86_64-pc-windows-msvc.exe "dist/kometa-rec-$v-windows-x64.exe" ;;
             macOS)
               cp target/universal-apple-darwin/release/bundle/dmg/*.dmg "dist/Kometa-$v-macos.dmg"
-              cp kometa-macos "dist/kometa-$v-macos-noGUI" ;;
+              cp kometa-macos "dist/kometa-$v-macos-noGUI"
+              cp aplikacia/pomocnik/kometa-rec-universal-apple-darwin "dist/kometa-rec-$v-macos" ;;
             Linux)
               cp target/release/bundle/appimage/*.AppImage "dist/Kometa-$v-linux-x86_64.AppImage"
               cp target/release/bundle/deb/*.deb "dist/Kometa-$v-linux-amd64.deb"
-              cp target/release/kometa "dist/kometa-$v-linux-x86_64-noGUI" ;;
+              cp target/release/kometa "dist/kometa-$v-linux-x86_64-noGUI"
+              cp aplikacia/pomocnik/kometa-rec-x86_64-unknown-linux-gnu "dist/kometa-rec-$v-linux-x86_64" ;;
           esac
           ls -la dist
+
+      # Balíky sa tu aj rozbalia: pomocník musí byť vedľa Komety, mať právo na spustenie a naozaj sa
+      # spustiť (v noGUI aj ako samostatný súbor vedľa programu kometa).
+      - name: Kontrola balíkov
+        shell: bash
+        run: |
+          v="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml)"
+          d="$RUNNER_TEMP/kontrola"; mkdir "$d"
+          over() { ls -la "$1"; [ -x "$1" ] || { echo "::error::$1 sa nedá spustiť."; exit 1; }
+                   "$1" info | tee "$d/info.json"; grep -q "\"verzia\":\"$v\"" "$d/info.json" || { echo "::error::$1 má inú verziu."; exit 1; }; }
+          # premenné pre skúšky (vlastnosť „skusky“) v dodaných programoch nesmú byť
+          bez_skusok() { grep -aq KOMETA_PRIECINOK "$1" || { echo "::error::$1 sa nedá skontrolovať."; exit 1; }
+                         if grep -aoE 'KOMETA_(REC_KATALOG|AKTUALIZACIE_(ZAKLAD|BALIK|SKUSKA))' "$1" | sort -u | grep .; then
+                           echo "::error::$1 má zapnuté premenné pre skúšky."; exit 1; fi; echo "$1: premenné pre skúšky vypnuté"; }
+          case "$RUNNER_OS" in
+            Windows)
+              kam="$(cygpath -w "$d")\\Kometa"
+              MSYS2_ARG_CONV_EXCL='*' "dist/Kometa-$v-windows-x64-setup.exe" /S "/D=$kam"
+              for p in "$d"/Kometa/*.exe dist/kometa-*noGUI.exe; do echo "$p: $(grep -aoiE "(vcruntime|msvcp|vcomp)[0-9_]*\.dll" "$p" | sort -u | tr "\n" " ")"; done
+              bez_skusok "$d/Kometa/kometa-aplikacia.exe"; bez_skusok "dist/kometa-$v-windows-x64-noGUI.exe"
+              over "$d/Kometa/kometa-rec.exe"; over "dist/kometa-rec-$v-windows-x64.exe"
+              MSYS2_ARG_CONV_EXCL='*' "$d/Kometa/uninstall.exe" /S "_?=$kam"
+              [ ! -e "$d/Kometa/kometa-rec.exe" ] || { echo "::error::Odinštalovanie nechalo pomocníka."; exit 1; } ;;
+            macOS)
+              hdiutil attach -quiet -nobrowse -readonly -mountpoint "$d/dmg" "dist/Kometa-$v-macos.dmg"
+              ditto "$d/dmg/Kometa.app" "$d/Kometa.app"; hdiutil detach -quiet "$d/dmg"
+              p="$d/Kometa.app/Contents/MacOS/kometa-rec"
+              bez_skusok "$d/Kometa.app/Contents/MacOS/kometa-aplikacia"; bez_skusok "dist/kometa-$v-macos-noGUI"
+              over "$p"; lipo "$p" -verify_arch arm64 x86_64
+              codesign --verify --deep --strict --verbose=2 "$d/Kometa.app"
+              otool -l "$p" | grep -A3 'minos\|LC_VERSION_MIN' | head -8
+              chmod +x "dist/kometa-rec-$v-macos"; over "dist/kometa-rec-$v-macos" ;;
+            Linux)
+              dpkg-deb -x "dist/Kometa-$v-linux-amd64.deb" "$d/deb"; over "$d/deb/usr/bin/kometa-rec"
+              a="$PWD/dist/Kometa-$v-linux-x86_64.AppImage"; chmod +x "$a"
+              (cd "$d" && "$a" --appimage-extract >/dev/null); over "$d/squashfs-root/usr/bin/kometa-rec"
+              over "dist/kometa-rec-$v-linux-x86_64"
+              for x in "$d/deb/usr/bin/kometa-aplikacia" "$d/squashfs-root/usr/bin/kometa-aplikacia" "dist/kometa-$v-linux-x86_64-noGUI"; do bez_skusok "$x"; done
+              objdump -p "$d/deb/usr/bin/kometa-rec" | grep NEEDED ;;
+          esac
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

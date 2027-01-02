@@ -29,6 +29,8 @@ pub struct Prepis {
 struct Info {
     pojde: bool,
     #[serde(default)]
+    verzia: String,
+    #[serde(default)]
     veta: String,
 }
 
@@ -41,23 +43,39 @@ fn meno() -> &'static str {
     }
 }
 
+/// Presné meno pomocníka vo vydaní tejto verzie pre tento systém (ako v `balicky.yml`).
+fn meno_vydania() -> String {
+    let system = if cfg!(windows) {
+        "windows-x64.exe"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux-x86_64"
+    };
+    format!("kometa-rec-{}-{system}", crate::VERZIA)
+}
+
 impl Pomocnik {
-    /// Nájde program: `KOMETA_REC`, vedľa Komety, `~/.kometa/rec`.
+    /// Nájde program vedľa Komety alebo v `~/.kometa/rec` – len pod presným menom.
     pub fn najdi(vlakna: usize) -> Vysledok<Self> {
-        let program = std::env::var_os("KOMETA_REC")
+        let vedla = std::env::current_exe()
+            .ok()
+            .and_then(|p| Some(p.parent()?.to_path_buf()));
+        let program = crate::skusky::premenna!("KOMETA_REC")
             .map(PathBuf::from)
             .into_iter()
             .chain(
-                std::env::current_exe()
-                    .ok()
-                    .and_then(|p| Some(p.parent()?.join(meno()))),
+                vedla
+                    .iter()
+                    .flat_map(|d| [d.join(meno()), d.join(meno_vydania())]),
             )
             .chain([super::koren().join(meno())])
             .find(|p| p.is_file())
             .ok_or_else(|| {
                 Chyba::Ine(format!(
-                    "Chýba pomocný program {} – daj ho do toho istého priečinka ako program kometa.",
-                    meno()
+                    "Chýba pomocný program {} (v aplikácii Kometa je). K programu noGUI stiahni z vydania súbor {} a daj ho do toho istého priečinka ako program kometa.",
+                    meno(),
+                    meno_vydania()
                 ))
             })?;
         Ok(Self { program, vlakna })
@@ -75,11 +93,16 @@ impl Pomocnik {
         c
     }
 
-    /// Overí, že na tomto počítači prepis pôjde (AVX2).
+    /// Overí, že pomocník je z tejto verzie a na tomto počítači pôjde (AVX2).
     pub async fn over(&self) -> Vysledok<()> {
         let o = self.prikaz().arg("info").output().await.map_err(|e| {
+            let rada = if e.kind() == std::io::ErrorKind::PermissionDenied && cfg!(unix) {
+                " – povoľ jeho spustenie (chmod +x)"
+            } else {
+                ""
+            };
             Chyba::Ine(format!(
-                "Pomocný program {} sa nespustil: {e}",
+                "Pomocný program {} sa nespustil: {e}{rada}",
                 self.program.display()
             ))
         })?;
@@ -89,6 +112,14 @@ impl Pomocnik {
                 self.program.display()
             ))
         })?;
+        if i.verzia != crate::VERZIA {
+            return Err(Chyba::Ine(format!(
+                "Pomocný program {} je z inej verzie Komety ({}), treba {}. Stiahni ho z toho istého vydania ako Kometu.",
+                self.program.display(),
+                if i.verzia.is_empty() { "neznámej" } else { &i.verzia },
+                crate::VERZIA
+            )));
+        }
         if i.pojde {
             Ok(())
         } else {
@@ -107,8 +138,12 @@ impl Pomocnik {
         let mut p = self
             .prikaz()
             .args(argumenty)
+            // otvorený vstup = Kometa žije; keď zanikne, pomocník skončí s ňou
+            .stdin(Stdio::piped())
+            .env("KOMETA_REC_STRAZ", "1")
             .spawn()
             .map_err(|e| Chyba::Ine(format!("Pomocný program sa nespustil: {e}")))?;
+        let _drzi = p.stdin.take();
         let mut out = BufReader::new(p.stdout.take().expect("stdout")).lines();
         let mut err = p.stderr.take().expect("stderr");
         let chyba = tokio::spawn(async move {

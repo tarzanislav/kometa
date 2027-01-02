@@ -28,7 +28,7 @@ pub struct Zdroj {
     pub popis: String,
 }
 
-fn popis_stopy(i: usize, s: &Stopa) -> String {
+pub fn popis_stopy(i: usize, s: &Stopa) -> String {
     let jazyk = match iso639_1(&s.jazyk) {
         j if s.jazyk.is_empty() || j == "und" => "jazyk neuvedený".to_string(),
         j => crate::jazyk::nazov(&j, ""),

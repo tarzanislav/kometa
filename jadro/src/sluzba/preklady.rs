@@ -925,8 +925,17 @@ async fn uloha(v: &Arc<Vnutro>, id: &str, zrus: CancellationToken) -> Vysledok1 
 }
 
 async fn uloha_s_listkom(v: &Arc<Vnutro>, l: &mut Listok, zrus: CancellationToken) -> bool {
+    if super::spracovanie::ulohy::TAZKA_PRACA.try_lock().is_err() {
+        hlas_priebeh(v, l, "Čaká, kým skončia titulky z dabingu…", None);
+    }
+    let praca = tokio::select! {
+        p = super::spracovanie::ulohy::TAZKA_PRACA.lock() => Some(p),
+        _ = zrus.cancelled() => None,
+    };
     hlas_priebeh(v, l, "Pripravujem preklad…", None);
-    let r = if l.vymena.is_some() {
+    let r = if praca.is_none() {
+        Err(Chyba::Pauza)
+    } else if l.vymena.is_some() {
         match pockaj_pre_skusku(&zrus).await {
             Ok(()) => vymena::vykonaj(v, l, &zrus).await,
             Err(e) => Err(e),
@@ -934,6 +943,7 @@ async fn uloha_s_listkom(v: &Arc<Vnutro>, l: &mut Listok, zrus: CancellationToke
     } else {
         vykonaj(v, l, &zrus).await
     };
+    drop(praca);
     let zrusena = v.preklady.lock().unwrap().zrusene.remove(&l.id);
     match r {
         Ok(Koniec::Hotovo(c)) => {
@@ -1442,16 +1452,24 @@ fn skupina_suboru(koren: &Path, vybrane: &Path, subor: &Path) -> Option<PathBuf>
     None
 }
 
+const CAKA_NA_DABING: &str =
+    "video (alebo iné v tom istom priečinku) je v rade titulkov z dabingu – skús to, keď skončí";
+
 /// Nájde videá a titulky vo vybraných súboroch a priečinkoch (karta Titulky a preklad).
 pub async fn nacitaj(v: &Arc<Vnutro>, cesty: Vec<PathBuf>) -> Value {
     let koren = koren(v);
     let k2 = koren.clone();
+    let v2 = v.clone();
     let r = tokio::task::spawn_blocking(move || {
         let koren = k2;
         let mut out: Vec<NajdenySubor> = vec![];
         for vybrane in &cesty {
             let mut subory = vec![];
             zoznam_suborov(vybrane, 0, 2000, &mut subory);
+            // titulky podľa dabingu nie sú originál: ani ako zdroj, ani namiesto .srt originálu
+            if *vybrane != subory.first().cloned().unwrap_or_default() {
+                subory.retain(|s| !je_titulky(s) || !crate::rec::evidencia::srt_z_reci(s));
+            }
             for s in &subory {
                 // titulky pri videu sa neukazujú zvlášť
                 if je_titulky(s)
@@ -1491,9 +1509,14 @@ pub async fn nacitaj(v: &Arc<Vnutro>, cesty: Vec<PathBuf>) -> Value {
                         && v_prekladoch(&koren.join(NA_PREKLAD), s),
                     chyba: String::new(),
                 };
-                if je_titulky(s) {
+                if super::dabing::v_rade(&v2, s) {
+                    n.chyba = CAKA_NA_DABING.into();
+                } else if je_titulky(s) {
                     n.jazyk = jazyk_z_mena(s);
                     n.stopa = Some(0);
+                    if crate::rec::evidencia::srt_z_reci(s) {
+                        n.chyba = crate::rec::evidencia::ODMIETNUTE.into();
+                    }
                     n.titulky.push(TitulkyVSubore {
                         index: 0,
                         jazyk: n.jazyk.clone(),
@@ -1605,6 +1628,16 @@ fn pridaj_blokujuco(
             .unwrap_or_default();
         if !cesta.is_file() {
             chyby.push(format!("{meno}: súbor už nie je"));
+            continue;
+        }
+        // preklad video (alebo celý priečinok) presúva – to, čo čaká na prepis dabingu, sa nesmie pohnúť
+        let presun_co = if p.priecinok.is_empty() {
+            &cesta
+        } else {
+            Path::new(&p.priecinok)
+        };
+        if super::dabing::v_rade_pod(v, presun_co) {
+            chyby.push(format!("{meno}: {CAKA_NA_DABING}"));
             continue;
         }
         if v_prekladoch(&bezi, &cesta) || v_prekladoch(&koren.join(PRELOZENE), &cesta) {
@@ -1919,6 +1952,7 @@ pub async fn preloz_subor(
             .flatten()
             .flatten()
             .map(|e| e.path())
+            .filter(|p| !je_titulky(p) || !crate::rec::evidencia::srt_z_reci(p))
             .collect::<Vec<_>>();
         let srt = srt_vedla(&s2, &vedla)
             .ok_or_else(|| Chyba::Ine("súbor nemá titulky (ani .srt vedľa)".into()))?;

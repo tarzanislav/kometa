@@ -76,6 +76,8 @@ pub struct Ziadost {
     /// presný režim bez tretieho modelu (čeština niekoľkonásobne rýchlejšie, o niečo menej presne)
     pub bez_tretieho: bool,
     pub vlakna: Option<usize>,
+    /// id úlohy okna: jej rozpracovaná práca sa po zrušení zmaže ([`zmaz_pracu`])
+    pub uloha: Option<String>,
 }
 
 /// Priebeh pre človeka: čo sa robí a podiel 0–1.
@@ -182,6 +184,30 @@ impl Praca {
     }
 }
 
+/// Súbor v priečinku práce s id úlohy okna. Práca bez neho patrí príkazu `kometa prepis`.
+const ULOHA: &str = "uloha.txt";
+
+fn prace_uloh() -> Vec<(PathBuf, String)> {
+    std::fs::read_dir(koren().join("praca"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|d| {
+            let id = std::fs::read_to_string(d.path().join(ULOHA)).ok()?;
+            Some((d.path(), id))
+        })
+        .collect()
+}
+
+/// Zmaže rozpracovaný text aj zvuk úloh okna, pre ktoré `ma_zmiznut` povie áno (podľa id).
+pub fn zmaz_pracu(ma_zmiznut: impl Fn(&str) -> bool) {
+    for (dir, id) in prace_uloh() {
+        if ma_zmiznut(&id) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 /// Zmaže rozpracované prepisy (text, ktorý po prerušení ostal na disku).
 pub fn zahod() -> std::io::Result<usize> {
     let Ok(d) = std::fs::read_dir(koren().join("praca")) else {
@@ -274,6 +300,26 @@ fn uloz(c: &Path, t: &[Titulok], prepisat: bool) -> Vysledok<()> {
     Ok(())
 }
 
+/// Pred otvorením: súbor musí mať veľkosť a SHA-256 zapísané v programe (výsledok sa pamätá, kým sa
+/// veľkosť a čas súboru nezmenia). Nesprávny súbor sa odmietne, nie zmaže – mohol ho vložiť človek.
+/// Model bez súčtu (nezverejnený) sa dá použiť len z priečinka, ktorý človek zadal sám.
+fn over_model(dir: &Path, m: &katalog::Model, c: &Path, zadany: bool) -> Vysledok<()> {
+    use crate::sluzba::rec_modely::{sklad, skladovy, NEZVEREJNENE};
+    let Some((s, _)) = skladovy(m) else {
+        return if zadany {
+            Ok(())
+        } else {
+            Err(Chyba::Ine(NEZVEREJNENE.into()))
+        };
+    };
+    sklad(Some(dir)).over(c, &s).map_err(|_| {
+        Chyba::Ine(format!(
+            "Súbor {} nie je model, ktorý Kometa pozná (nesedí veľkosť alebo kontrolný súčet), preto ho nepoužijem. Zmaž ho a stiahni model znova.",
+            c.display()
+        ))
+    })
+}
+
 fn najdi_modely(z: &Ziadost, zostava: &katalog::Zostava) -> Vysledok<Vec<(PathBuf, u64)>> {
     let dir = z.modely.clone().unwrap_or_else(|| koren().join("modely"));
     let mut out = vec![];
@@ -281,7 +327,10 @@ fn najdi_modely(z: &Ziadost, zostava: &katalog::Zostava) -> Vysledok<Vec<(PathBu
     for m in zostava.modely() {
         let c = dir.join(m.subor);
         match std::fs::metadata(&c) {
-            Ok(s) if s.is_file() => out.push((c, s.len())),
+            Ok(s) if s.is_file() => {
+                over_model(&dir, m, &c, z.modely.is_some())?;
+                out.push((c, s.len()));
+            }
             _ => chyba.push(format!("{} (asi {} MB)", m.subor, m.mb)),
         }
     }
@@ -323,20 +372,28 @@ pub async fn prepis(
             z.subor.display()
         )));
     }
-    let mut zostava = katalog::zostava(&z.jazyk, z.rezim)
+    let zostava = katalog::zostava(&z.jazyk, z.rezim, z.malo_pamate, z.bez_tretieho)
         .ok_or_else(|| Chyba::Ine("Prepis vie češtinu (cs) a slovenčinu (sk).".into()))?;
-    if z.malo_pamate && zostava.hlavny == Some(katalog::KINIT_LARGE) {
-        zostava.hlavny = Some(katalog::KINIT_TURBO);
-    }
-    if z.malo_pamate || z.bez_tretieho {
-        zostava.treti = None;
-    }
     let c = ciel(z)?;
-    let modely = najdi_modely(z, &zostava)?;
+    priebeh("Overujem modely…", 0.0);
+    let modely = {
+        let (z, zostava) = (z.clone(), zostava.clone());
+        tokio::task::spawn_blocking(move || najdi_modely(&z, &zostava))
+            .await
+            .map_err(|e| Chyba::Ine(format!("overenie modelov: {e}")))??
+    };
     let p = Pomocnik::najdi(vlakna(z))?;
     p.over().await?;
     let zdroj = zvuk::zdroj(ff, &z.subor, &z.jazyk, z.stopa).await?;
-    let praca = Praca::otvor(&kluc(z, zdroj.vyber.poradie, &modely)?, zrus, priebeh).await?;
+    let k = kluc(z, zdroj.vyber.poradie, &modely)?;
+    let praca = Praca::otvor(&k, zrus, priebeh).await?;
+    if let Some(id) = &z.uloha {
+        // prácu, ktorú začal príkaz `kometa prepis`, si okno neprivlastní
+        let dir = &praca.dir;
+        if dir.join(ULOHA).is_file() || std::fs::read_dir(dir)?.next().is_none() {
+            std::fs::write(dir.join(ULOHA), id)?;
+        }
+    }
 
     priebeh("Pripravujem zvuk…", 0.0);
     let (raw, ms) = zvuk::priprav(ff, &z.subor, &zdroj.vyber, &praca.dir, zrus).await?;

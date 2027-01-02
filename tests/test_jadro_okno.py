@@ -6,7 +6,7 @@ reštarte), skener a stránku s viacerými videami, yt-dlp (vlastnou cestou bez 
 yt-dlp), doinštalovanie yt-dlp s kontrolou SHA-256, Webshare a Fastshare na simulovaných serveroch
 a – ak je nainštalovaný Playwright – aj rozhranie v Chromiu.
 
-    python tests/test_jadro_okno.py          (po `cargo build --release` v koreni repozitára)
+    python tests/test_jadro_okno.py          (po `cargo build --release -p kometa-jadro --features skusky`)
 """
 import hashlib
 import http.server
@@ -2971,7 +2971,7 @@ def preklad_v_okne(o: Okno, p: dict) -> bool:
                        and pol.get_by_role("button", name="Odstrániť").count() == 0
                        and pol.get_by_role("button", name="Zrušiť a odstrániť").count() == 0)
             s.get_by_role("button", name="Vyčistiť hotové").click()
-            s.locator(".toast", has_text="na preklad titulkov – ostali").first.wait_for(timeout=5000)
+            s.locator(".toast", has_text="na preklad alebo vytvorenie titulkov – ostali").first.wait_for(timeout=5000)
             skontroluj("okno: Vyčistiť hotové nechá položku, ktorá čaká na preklad (a povie to)",
                        polozka(o.data("stav"), p["url"]) is not None)
             pol.get_by_role("button", name="Zrušiť preklad").click()
@@ -4257,20 +4257,24 @@ def vydanie(verzia: str, obsah: bytes, zly_sucet: bool = False):
     a = D / "akt"
     a.mkdir(exist_ok=True)
     meno = f"Kometa-{verzia}-windows-x64-setup.exe"
+    program = f"kometa-{verzia}-linux-x86_64-noGUI"
     (a / meno).write_bytes(obsah)
+    (a / program).write_bytes(obsah)
     sucet = "0" * 64 if zly_sucet else hashlib.sha256(obsah).hexdigest()
-    (a / "SHA256SUMS.txt").write_text(f"# Kometa {verzia}\n{sucet}  {meno}\n", encoding="utf-8")
+    (a / "SHA256SUMS.txt").write_text(f"# Kometa {verzia}\n{sucet}  {meno}\n{sucet}  {program}\n", encoding="utf-8")
     url = lambda n: f"{BASE}/aktualizacia/{n}"  # noqa: E731
     (a / "latest.json").write_text(json.dumps({
         "tag_name": f"v{verzia}", "html_url": "https://github.com/tarzanislav/kometa/releases/tag/v" + verzia,
         "assets": [{"name": meno, "size": len(obsah), "browser_download_url": url(meno),
                     "digest": "sha256:" + hashlib.sha256(obsah).hexdigest()},
+                   {"name": program, "size": len(obsah), "browser_download_url": url(program)},
                    {"name": "SHA256SUMS.txt", "browser_download_url": url("SHA256SUMS.txt")}]}), encoding="utf-8")
 
 
 def aktualizacie():
-    """Nová verzia: stiahnutie a overenie súčtom, inštalácia hneď aj pri ďalšom spustení (raz), ochrana."""
-    print("Automatická aktualizácia")
+    """Nová verzia: stiahnutie a overenie súčtom, inštalácia výhradne po kliknutí (hneď alebo pri ďalšom
+    spustení, raz), ochrana."""
+    print("Aktualizácia len po kliknutí")
     cfg = D / "cfg-akt"
     env = dict(KOMETA_AKTUALIZACIE_ZAKLAD=BASE + "/aktualizacia/latest", KOMETA_AKTUALIZACIE_SKUSKA="1",
                KOMETA_AKTUALIZACIE_BALIK="instalator")
@@ -4279,10 +4283,35 @@ def aktualizacie():
     o = Okno(cfg, **env)
     try:
         s = o.cakaj(lambda s: (s.get("aktualizacia") or {}).get("pripravena"), 30)["aktualizacia"]
-        skontroluj("nová verzia stiahnutá a overená (SHA256SUMS aj odtlačok GitHubu), pri ďalšom spustení sama",
-                   s["najnovsia"] == "99.0.0" and s["pri_starte"] and s["balik"] == "instalator"
+        skontroluj("nová verzia stiahnutá a overená (SHA256SUMS aj odtlačok GitHubu), čaká na kliknutie",
+                   s["najnovsia"] == "99.0.0" and not s["pri_starte"] and s["balik"] == "instalator"
                    and (cfg / "aktualizacia" / "Kometa-99.0.0-windows-x64-setup.exe").read_bytes() == b"MZ falosny instalator"
                    and s["stranka"].endswith("v99.0.0"), s)
+        o.data("ulozit_nastavenia", {"aktualizacie": True})
+        o.zatvor()
+        skontroluj("bez kliknutia sa nič nenainštaluje pri zatvorení", not spustene.exists())
+        o = Okno(cfg, **env)
+        o.cakaj(lambda s: (s.get("aktualizacia") or {}).get("pripravena"), 30)
+        time.sleep(3)
+        skontroluj("bez kliknutia sa nič nenainštaluje ani pri spustení", not spustene.exists())
+        o.zatvor()
+        # príprava od staršej Komety: príznak automatickej inštalácie nikto neodklikol
+        caka = cfg / "aktualizacia" / "caka.json"
+        stara = json.loads(caka.read_text(encoding="utf-8"))
+        stara.pop("zvolene_pri_starte")
+        caka.write_text(json.dumps(stara | {"pri_starte": True, "pokusy": 0}), encoding="utf-8")
+        o = Okno(cfg, **env)
+        s = o.cakaj(lambda s: (s.get("aktualizacia") or {}).get("pripravena"), 30)["aktualizacia"]
+        time.sleep(3)
+        skontroluj("príprava od staršej Komety sa len ponúkne na kliknutie", s["pripravena"] and not s["pri_starte"]
+                   and not spustene.exists(), s)
+        # voľba „pri ďalšom spustení“ sa dá zrušiť
+        o.data("aktualizacia_pri_starte", True)
+        s = o.data("aktualizacia_pri_starte", False)
+        o.zatvor()
+        o = Okno(cfg, **env)
+        time.sleep(3)
+        skontroluj("zrušená voľba „pri ďalšom spustení“ nič nenainštaluje", not s["pri_starte"] and not spustene.exists(), s)
         r = o.volaj("aktualizacia_instaluj")
         skontroluj("Nainštalovať teraz: spustí overený inštalátor", r["ok"] and spustene.is_file()
                    and spustene.read_text().startswith("Instalator") and "99.0.0" in spustene.read_text(), r)
@@ -4295,17 +4324,34 @@ def aktualizacie():
         time.sleep(2)
         skontroluj("nedokončená inštalácia sa pri štarte neopakuje dookola, okno to povie",
                    not spustene.exists() and "minule nedokončila" in s["chyba"] and s["pripravena"], s)
-        o.data("aktualizacia_pri_starte")
+        s = o.data("aktualizacia_pri_starte")
+        skontroluj("Pri ďalšom spustení: zvolené kliknutím, teraz sa nič nespustí", s["pri_starte"] and not spustene.exists(), s)
     finally:
         o.zatvor()
     o = Okno(cfg, **env)
     try:
         time.sleep(3)
-        skontroluj("Pri ďalšom spustení: nainštaluje sa sama", spustene.is_file(), list((cfg / "aktualizacia").iterdir()))
+        skontroluj("Pri ďalšom spustení: po kliknutí sa nainštaluje", spustene.is_file(), list((cfg / "aktualizacia").iterdir()))
+    finally:
+        o.zatvor()
+    spustene.unlink()
+    o = Okno(cfg, **env)
+    try:
+        time.sleep(3)
+        skontroluj("súhlas platí len raz", not spustene.exists())
+    finally:
+        o.zatvor()
+    # samostatný program: bez kliknutia sa nevymení
+    o = Okno(D / "cfg-akt-prog", **dict(env, KOMETA_AKTUALIZACIE_BALIK="program"))
+    try:
+        s = o.cakaj(lambda s: (s.get("aktualizacia") or {}).get("pripravena"), 30)["aktualizacia"]
+        time.sleep(3)
+        s = o.data("stav")["aktualizacia"] | {"bola_pripravena": s["pripravena"]}
+        skontroluj("samostatný program sa bez kliknutia nevymení", s["bola_pripravena"] and s["najnovsia"] == "99.0.0" and not s["nainstalovana"]
+                   and not s["instaluje"] and not (D / "cfg-akt-prog" / "aktualizacia" / "spustene.txt").exists(), s)
     finally:
         o.zatvor()
     # poškodený stiahnutý súbor sa nepoužije – stiahne sa znova a overí
-    spustene.unlink()
     (cfg / "aktualizacia" / "Kometa-99.0.0-windows-x64-setup.exe").write_bytes(b"podvrh")
     o = Okno(cfg, **env)
     try:

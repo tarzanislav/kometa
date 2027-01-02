@@ -4,12 +4,13 @@
 Zvuk je vymyslený (tóny na miestach slov), „modely“ sú súbory s vopred danými slovami, ktoré číta
 pomocník zostavený s vlastnosťou `falosny`:
 
-    cargo build -p kometa-jadro && cargo build -p kometa-rec --features falosny
+    cargo build -p kometa-jadro --features skusky && cargo build -p kometa-rec --features falosny
     python3 tests/test_rec.py [priečinok s programami]
 
 Potrebuje ffmpeg a ffprobe (KOMETA_FFMPEG alebo PATH).
 """
 
+import hashlib
 import json
 import os
 import re
@@ -31,6 +32,9 @@ ZLE = []
 CASOVY = {"cs": "parakeet-ultra-Q8_0.gguf", "sk": "parakeet-tdt-0.6b-v3-sk-Q8_0.gguf"}
 TRETI = "whisper-large-v3-Q8_0.gguf"
 HLAVNY = {"cs": "canary-1b-v2-Q8_0.gguf", "sk": "whisper-large-v3-sk-Q8_0.gguf"}
+
+IDS = {"parakeet-ultra": CASOVY["cs"], "canary": HLAVNY["cs"], "whisper-large-v3": TRETI, "parakeet-sk": CASOVY["sk"],
+       "whisper-sk": HLAVNY["sk"]}
 
 
 def ok(co, podmienka, detail=""):
@@ -97,8 +101,17 @@ class Priprava:
             model(self.modely, TRETI, slova=w, bez_casov=True)
         model(self.dir, "vad.json", useky=vad or useky(w))
 
+    def katalog(self):
+        """Súčty „modelov“ – Kometa iný súbor než z katalógu neotvorí."""
+        k = {i: p for i, p in IDS.items() if (self.modely / p).is_file()}
+        out = {i: {"url": "http://127.0.0.1:1/x", "bajty": (self.modely / p).stat().st_size,
+                   "sha256": hashlib.sha256((self.modely / p).read_bytes()).hexdigest()} for i, p in k.items()}
+        (self.dir / "katalog.json").write_text(json.dumps(out), encoding="utf-8")
+        return str(self.dir / "katalog.json")
+
     def env(self):
         return os.environ | {"KOMETA_PRIECINOK": str(self.domov), "KOMETA_FFMPEG": FF,
+                             "KOMETA_REC_KATALOG": self.katalog(),
                              "KOMETA_REC": str(PROGRAMY / f"kometa-rec{EXE}"),
                              "KOMETA_REC_FALOSNY_VAD": str(self.dir / "vad.json")}
 
@@ -309,6 +322,12 @@ def chyby():
     ok("poškodený súbor", r.returncode == 1 and "nedá prečítať" in r.stderr, r.stderr)
     r = p.spusti(p.dir / "nie-je.mkv")
     ok("chýbajúci súbor", r.returncode == 1 and "neexistuje" in r.stderr, r.stderr)
+    e = p.env()
+    with open(p.modely / HLAVNY["cs"], "ab") as f:
+        f.write(b" ")
+    r = subprocess.run(p.prikaz(v), env=e, capture_output=True, text=True, encoding="utf-8")
+    ok("model s iným súčtom sa nepoužije ani nezmaže", r.returncode == 1 and "kontrolný súčet" in r.stderr
+       and (p.modely / HLAVNY["cs"]).is_file(), r.stderr)
     sam = p.dir / "sam"
     sam.mkdir()
     shutil.copy(PROGRAMY / f"kometa{EXE}", sam)
@@ -316,6 +335,22 @@ def chyby():
     del e["KOMETA_REC"]
     r = subprocess.run([str(sam / f"kometa{EXE}"), *p.prikaz(v)[1:]], env=e, capture_output=True, text=True, encoding="utf-8")
     ok("chýba pomocný program", r.returncode == 1 and "pomocný program kometa-rec" in r.stderr, r.stderr)
+    # vedľa Komety platí len presné meno z vydania, nie hocičo s podobným začiatkom
+    verzia = json.loads(subprocess.run([str(PROGRAMY / f"kometa-rec{EXE}"), "info"], capture_output=True, text=True).stdout)["verzia"]
+    system = "windows-x64.exe" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux-x86_64"
+    podvrh = sam / f"kometa-rec-{verzia}-aaa{EXE}"
+    shutil.copy(PROGRAMY / f"kometa-rec{EXE}", podvrh)
+    r = subprocess.run([str(sam / f"kometa{EXE}"), *p.prikaz(v)[1:]], env=e, capture_output=True, text=True, encoding="utf-8")
+    ok("program s podobným menom sa nespustí", "pomocný program kometa-rec" in r.stderr, r.stderr)
+    podvrh.rename(sam / f"kometa-rec-{verzia}-{system}")
+    r = subprocess.run([str(sam / f"kometa{EXE}"), *p.prikaz(v)[1:]], env=e, capture_output=True, text=True, encoding="utf-8")
+    ok("presné meno z vydania sa nájde", "nenašla žiadna reč" in r.stderr, r.stderr)
+    if os.name != "nt":
+        stary = p.dir / "stary-pomocnik"
+        stary.write_text('#!/bin/sh\necho \'{"chyba":[],"pojde":true,"verzia":"2.8.0","veta":""}\'\n', encoding="utf-8")
+        stary.chmod(0o755)
+        r = p.spusti(v, KOMETA_REC=str(stary))
+        ok("pomocník z inej verzie sa odmietne", r.returncode == 1 and "inej verzie" in r.stderr and "2.8.0" in r.stderr, r.stderr)
 
 
 if __name__ == "__main__":

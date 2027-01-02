@@ -91,7 +91,7 @@ jobs:
         working-directory: .
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
-          (cd jadro && cargo build --release --locked)
+          (cd jadro && cargo build --release --locked --features skusky)   # premenné pre skúšky; dodaná Kometa ich nemá
           python3 tests/test_jadro_streamy.py
           python3 tests/test_jadro_spajanie.py
           python3 tests/test_jadro_web.py
@@ -146,10 +146,21 @@ jobs:
       - name: Tauri CLI (pevná verzia ako pri vydaní)
         shell: bash
         run: npm install --prefix "$RUNNER_TEMP/tauri" --no-audit --no-fund @tauri-apps/cli@2.12.6
+      - name: Zostavená knižnica prepisu z vyrovnávacej pamäte
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/rec
+          key: rec-windows-2025-${{ hashFiles('Cargo.lock', '.cargo/config.toml', 'rec/Cargo.toml') }}
+          restore-keys: rec-windows-2025-
+      - name: Pomocník kometa-rec (na skúšku s falošným prepisom – dá sa nechať „pracovať“)
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: target/rec
+        run: tools/pomocnik.sh --features falosny
       - name: Zostavenie inštalátora NSIS
         shell: bash
         working-directory: aplikacia
-        run: '"$RUNNER_TEMP/tauri/node_modules/.bin/tauri" build --ci --bundles nsis'
+        run: '"$RUNNER_TEMP/tauri/node_modules/.bin/tauri" build --ci --bundles nsis --config tauri.balik.conf.json'
       - name: Inštalácia a aktualizácia bez otázok (/P), kým Kometa ešte beží
         shell: pwsh
         run: |
@@ -158,13 +169,32 @@ jobs:
           $kam = Join-Path $env:RUNNER_TEMP 'Kometa skuska'
           $p = Start-Process -FilePath $setup -ArgumentList '/S', "/D=$kam" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Prvá inštalácia skončila kódom $($p.ExitCode)." }
-          $exe = (Get-ChildItem $kam -Filter *.exe | Where-Object Name -ne 'uninstall.exe' | Select-Object -First 1).FullName
+          $exe = (Get-ChildItem $kam -Filter *.exe | Where-Object Name -notin 'uninstall.exe', 'kometa-rec.exe' | Select-Object -First 1).FullName
           if (-not $exe) { throw "V $kam chýba program Komety." }
           Write-Host "Nainštalované: $exe"
+          $rec = Join-Path $kam 'kometa-rec.exe'
+          & $rec info
+          if ($LASTEXITCODE -ne 0) { throw 'Nainštalovaný pomocník kometa-rec sa nespustil.' }
+          # pomocník, ktorý práve „prepisuje“ (falošný model s dlhým čakaním); stráži vstup od Komety
+          $prac = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'prepis')
+          [IO.File]::WriteAllText("$prac\m.gguf", '{"falosny":true,"spomal_ms":900000}')
+          [IO.File]::WriteAllText("$prac\okna.jsonl", '{"id":"0","od_ms":0,"do_ms":1000}')
+          [IO.File]::WriteAllBytes("$prac\zvuk.raw", [byte[]]::new(32000))
+          function Prepisuj($straz) {
+            $s = [Diagnostics.ProcessStartInfo]::new($rec)
+            'prepis', '--model', "$prac\m.gguf", '--zvuk', "$prac\zvuk.raw", '--jazyk', 'cs', '--okna', "$prac\okna.jsonl" | ForEach-Object { $s.ArgumentList.Add($_) }
+            $s.RedirectStandardInput = $true
+            if ($straz) { $s.Environment['KOMETA_REC_STRAZ'] = '1' }
+            $x = [Diagnostics.Process]::Start($s)
+            Start-Sleep -Seconds 2
+            if ($x.HasExited) { throw "Pomocník na skúšku skončil hneď (kód $($x.ExitCode))." }
+            $x
+          }
           # nainštalovaná je „staršia verzia“ – ďalšia inštalácia je aktualizácia ako z Komety
           $kluc = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Kometa'
           $verzia = (Get-ItemProperty $kluc).DisplayVersion
           Set-ItemProperty $kluc -Name DisplayVersion -Value '0.0.1'
+          $r = Prepisuj $true
           $k = Start-Process -FilePath $exe -PassThru
           Start-Sleep -Seconds 8
           if ($k.HasExited) {
@@ -181,6 +211,11 @@ jobs:
           }
           Write-Host 'Inštalátor čaká, kým sa Kometa zatvorí – zatváram ju.'
           Stop-Process -Id $k.Id -Force
+          Start-Sleep -Seconds 3
+          if ($i.HasExited) { throw 'Inštalátor nepočkal na pomocníka, ktorý ešte pracoval.' }
+          # Kometa zanikla = zatvorí sa vstup pomocníka a ten skončí sám
+          $r.StandardInput.Close()
+          if (-not $r.WaitForExit(5000)) { throw 'Pomocník po zániku Komety neskončil.' }
           if (-not $i.WaitForExit(120000)) {
             Stop-Process -Id $i.Id -Force
             throw 'Inštalátor neskončil ani 2 minúty po zatvorení Komety.'
@@ -190,4 +225,17 @@ jobs:
           $po = (Get-ItemProperty $kluc).DisplayVersion
           if ($po -ne $verzia) { throw "Po aktualizácii je verzia $po, čakala sa $verzia." }
           Get-Process | Where-Object { $_.Path -eq $exe } | Stop-Process -Force -ErrorAction SilentlyContinue
-          Write-Host 'Aktualizácia prešla: inštalátor počkal na zatvorenie Komety a dokončil sa.'
+          Write-Host 'Aktualizácia prešla: inštalátor počkal na zatvorenie Komety aj pomocníka a dokončil sa.'
+          # pomocník, ktorý ostal visieť: inštalátor ho po chvíli ukončí a súbor vymení
+          Set-ItemProperty $kluc -Name DisplayVersion -Value '0.0.1'
+          Get-Process | Where-Object { $_.Path -eq $exe } | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue
+          $r = Prepisuj $false
+          $i = Start-Process -FilePath $setup -ArgumentList '/P', "/D=$kam" -PassThru
+          $null = $i.Handle
+          if (-not $i.WaitForExit(120000)) { Stop-Process -Id $i.Id -Force; throw 'Inštalátor sa zasekol na pomocníkovi.' }
+          if ($i.ExitCode -ne 0) { throw "Aktualizácia so zaseknutým pomocníkom skončila kódom $($i.ExitCode)." }
+          if (-not $r.HasExited) { throw 'Zaseknutý pomocník beží aj po aktualizácii.' }
+          & $rec info
+          if ($LASTEXITCODE -ne 0) { throw 'Po aktualizácii pomocník chýba alebo nejde.' }
+          Get-Process | Where-Object { $_.Path -eq $exe } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host 'Aktualizácia prešla aj so zaseknutým pomocníkom.'

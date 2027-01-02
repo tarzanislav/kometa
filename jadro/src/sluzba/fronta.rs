@@ -193,6 +193,10 @@ pub struct Polozka {
     /// preklad titulkov IRIS (video v priečinku prekladov)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preklad: Option<PrekladPolozky>,
+    /// súbor položky čaká v rade titulkov z dabingu ([`super::dabing`]) – nastaví sa pri štarte
+    /// z lístkov radu, neukladá sa
+    #[serde(skip)]
+    pub dabing: bool,
 }
 
 impl Polozka {
@@ -203,7 +207,7 @@ impl Polozka {
 
     /// Čaká na preklad titulkov – chránená pred hromadným mazaním (pozri [`PrekladPolozky::chraneny`]).
     pub fn chranena(&self) -> bool {
-        self.preklad.as_ref().is_some_and(PrekladPolozky::chraneny)
+        self.dabing || self.preklad.as_ref().is_some_and(PrekladPolozky::chraneny)
     }
 }
 
@@ -477,6 +481,7 @@ impl Fronta {
                 titulky_chybaju: String::new(),
                 titulky_dovod: String::new(),
                 preklad: None,
+                dabing: false,
             });
             pridane.push(id);
         }

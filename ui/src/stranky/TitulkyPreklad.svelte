@@ -1,7 +1,7 @@
 <script lang="ts">
   // Karta Titulky a preklad: vlastné videá, titulky aj celé priečinky (napr. z „1 Na preklad“) do radu
   // offline prekladu IRIS; rad prekladov (aj videá z YouTube), Zrušiť preklad, priečinok prekladov.
-  // Druhá časť „Staršie preklady“ je v StarsiePreklady.svelte.
+  // Ďalšie časti: „Staršie preklady“ (StarsiePreklady.svelte) a „Titulky z dabingu“ (TitulkyZDabingu.svelte).
   import { app, skus, toast } from '../lib/app.svelte'
   import { pocet } from '../lib/format'
   import type { UlohaPrekladu } from '../lib/typy'
@@ -9,6 +9,7 @@
   import Kometa from '../components/Kometa.svelte'
   import Segment from '../components/Segment.svelte'
   import StarsiePreklady from './StarsiePreklady.svelte'
+  import TitulkyZDabingu from './TitulkyZDabingu.svelte'
 
   interface Stopa {
     index: number
@@ -49,7 +50,7 @@
   const zapnuty = $derived(app.nastavenia?.preklad_zapnute !== false)
   const jazykyVolby = $derived(app.init?.jazyky_bezne ?? [])
 
-  let cast = $state<'nove' | 'starsie'>('nove')
+  let cast = $state<'nove' | 'starsie' | 'dabing'>('nove')
   let subory = $state<Najdeny[]>([])
   let oznacene = $state<Set<string>>(new Set())
   let ciele = $state<string[]>(['cs', 'sk'])
@@ -154,24 +155,30 @@
 <div class="stranka">
   <header>
     <h1>Titulky a preklad</h1>
-    <p class="tlmene">
-      Offline preklad titulkov modelmi IRIS – bez internetu a bez YouTube: z ruštiny do češtiny, slovenčiny a angličtiny
-      (slovenčina sa prekladá z celých českých viet). Vyber svoje videá (MKV, MP4), titulky (.srt) alebo celé priečinky –
-      Kometa nájde titulky, preloží ich a vloží do videa ako nové stopy.
-    </p>
-    <div class="priecinky" role="group" aria-label="Priečinok prekladov">
-      <Ikona meno="priecinok" velkost={16} />
-      <span class="male vyber-text" title={rad?.priecinok}>{rad?.priecinok || app.stav?.preklad?.priecinok}</span>
-      <button class="tl tiche male-tl" onclick={() => skus('preklady_priecinok_otvorit', '1')}>1 Na preklad</button>
-      <button class="tl tiche male-tl" onclick={() => skus('preklady_priecinok_otvorit', '2')}>2 Prekladá sa</button>
-      <button class="tl tiche male-tl" onclick={() => skus('preklady_priecinok_otvorit', '3')}>3 Preložené</button>
-    </div>
-    <p class="male tlmene">
-      Preklady sú pokope: súbory a priečinky sa presunú do „2 Prekladá sa“ (priečinok celý so všetkým obsahom) a po
-      preklade do „3 Preložené“, kde ostávajú. Z iného disku sa súbory skopírujú a pôvodné ostanú. Čo čaká na preklad,
-      nezoberie žiadne hromadné mazanie ani čistenie frontu – len „Zrušiť preklad“.
-    </p>
-    {#if !zapnuty}
+    {#if cast === 'dabing'}
+      <p class="tlmene">Titulky z českého alebo slovenského dabingu – Kometa prepíše reč priamo v tvojom počítači, bez internetu.</p>
+    {:else}
+      <p class="tlmene">
+        Offline preklad titulkov modelmi IRIS – bez internetu a bez YouTube: z ruštiny do češtiny, slovenčiny a angličtiny
+        (slovenčina sa prekladá z celých českých viet). Vyber svoje videá (MKV, MP4), titulky (.srt) alebo celé priečinky –
+        Kometa nájde titulky, preloží ich a vloží do videa ako nové stopy.
+      </p>
+      <div class="priecinky" role="group" aria-label="Priečinok prekladov">
+        <Ikona meno="priecinok" velkost={16} />
+        <span class="male vyber-text" title={rad?.priecinok}>{rad?.priecinok || app.stav?.preklad?.priecinok}</span>
+        <button class="tl tiche male-tl" onclick={() => skus('preklady_priecinok_otvorit', '1')}>1 Na preklad</button>
+        <button class="tl tiche male-tl" onclick={() => skus('preklady_priecinok_otvorit', '2')}>2 Prekladá sa</button>
+        <button class="tl tiche male-tl" onclick={() => skus('preklady_priecinok_otvorit', '3')}>3 Preložené</button>
+      </div>
+      <p class="male tlmene">
+        Preklady sú pokope: súbory a priečinky sa presunú do „2 Prekladá sa“ (priečinok celý so všetkým obsahom) a po
+        preklade do „3 Preložené“, kde ostávajú. Z iného disku sa súbory skopírujú a pôvodné ostanú. Čo čaká na preklad,
+        nezoberie žiadne hromadné mazanie ani čistenie frontu – len „Zrušiť preklad“.
+      </p>
+    {/if}
+    {#if cast === 'dabing'}
+      <!-- prepis dabingu modely IRIS nepotrebuje -->
+    {:else if !zapnuty}
       <div class="upozornenie" role="status">
         <Ikona meno="pozor" velkost={18} />
         <span>Offline preklad je vypnutý.</span>
@@ -248,10 +255,11 @@
 
   <div class="casti">
     <Segment
-      popis="Nové alebo staršie preklady"
+      popis="Čo chceš robiť s titulkami"
       moznosti={[
         { id: 'nove', text: 'Preložiť nové' },
         { id: 'starsie', text: 'Staršie preklady' },
+        { id: 'dabing', text: 'Titulky z dabingu' },
       ]}
       bind:hodnota={cast}
     />
@@ -259,6 +267,8 @@
 
   {#if cast === 'starsie'}
     <StarsiePreklady />
+  {:else if cast === 'dabing'}
+    <TitulkyZDabingu />
   {:else}
     <section class="plocha krok" aria-labelledby="h-vyber">
       <h2 id="h-vyber"><span class="cislo">1</span> Vyber videá, titulky alebo priečinky</h2>

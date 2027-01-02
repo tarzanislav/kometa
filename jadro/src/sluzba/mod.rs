@@ -7,6 +7,7 @@ pub mod aktualizacie;
 pub mod archivy;
 pub mod baliky;
 pub mod cd;
+pub mod dabing;
 pub mod doplnenie;
 pub mod doplnky;
 pub mod fronta;
@@ -28,6 +29,7 @@ pub mod preklad;
 pub mod preklady;
 pub mod prostredie;
 pub mod proxy;
+pub mod rec_modely;
 pub mod server;
 pub mod spracovanie;
 pub mod stahovanie;
@@ -173,6 +175,20 @@ pub const METODY: &[&str] = &[
     "preklady_ukazka_zavriet",
     "preklady_vymenit",
     "preklady_vratit",
+    "rec_stiahnut",
+    "rec_zrusit",
+    "rec_odstranit",
+    "rec_zistit",
+    "rec_priecinok_otvorit",
+    "dabing_vybrat",
+    "dabing_nacitaj",
+    "dabing_pridat",
+    "dabing_pozastavit",
+    "dabing_pokracovat",
+    "dabing_zrusit",
+    "dabing_znova",
+    "dabing_vycistit",
+    "dabing_vratit",
 ];
 
 /// Graf rýchlosti: jeden bod za sekundu, posledných 90 s.
@@ -227,6 +243,9 @@ pub struct Vnutro {
     pub preklad: Mutex<preklad::StavPrekladu>,
     /// rad prekladov titulkov IRIS (úlohy pre okno)
     pub preklady: Mutex<preklady::StavPrekladov>,
+    /// titulky z dabingu: modely na prepis reči a rad
+    pub rec_modely: Mutex<rec_modely::StavRecModelov>,
+    pub dabing: Mutex<dabing::StavDabingu>,
     /// karta, ktorú má okno ukázať (po kliknutí na oznámenie) – okno si ju vezme pri ďalšom stave
     ukaz_stranku: Mutex<Option<String>>,
     rt: tokio::runtime::Handle,
@@ -368,6 +387,8 @@ impl Sluzba {
             napalovanie: Mutex::new(Default::default()),
             preklad: Mutex::new(Default::default()),
             preklady: Mutex::new(Default::default()),
+            rec_modely: Mutex::new(Default::default()),
+            dabing: Mutex::new(Default::default()),
             ukaz_stranku: Mutex::new(None),
             z_prehliadaca: Mutex::new(Default::default()),
             aktualizacia: Mutex::new(aktualizacie::StavAktualizacie::default()),
@@ -392,6 +413,8 @@ impl Sluzba {
         aktualizacie::spusti(&s.v);
         preklad::spusti(&s.v);
         preklady::obnov(&s.v);
+        rec_modely::spusti(&s.v);
+        dabing::obnov(&s.v);
         s
     }
 
@@ -1300,7 +1323,9 @@ impl Sluzba {
             "jazyky_zistit" => jazyky::zisti(v, arg::<Vec<String>>(a, 0)?).await?,
             "aktualizacia_skontroluj" => aktualizacie::skontroluj(v).await,
             "aktualizacia_instaluj" => aktualizacie::instaluj(v)?,
-            "aktualizacia_pri_starte" => aktualizacie::pri_starte(v),
+            "aktualizacia_pri_starte" => {
+                aktualizacie::pri_starte(v, a.first().and_then(Value::as_bool).unwrap_or(true))
+            }
             "jazyky_nacitat" => jazyky::nacitaj(v, &arg::<String>(a, 0)?).await?,
             "nazvy_videi" => {
                 jazyky::nazvy_videi(
@@ -1430,6 +1455,48 @@ impl Sluzba {
                 self.blokujuco(move |v| v.prostredie.otvor(&d, None)).await;
                 Value::Null
             }
+            // titulky z dabingu: modely, nájdenie videí, rad
+            "rec_stiahnut" => rec_modely::stiahni(v, &arg::<Vec<String>>(a, 0)?)?,
+            "rec_zrusit" => {
+                rec_modely::zrus(v);
+                Value::Null
+            }
+            "rec_odstranit" => rec_modely::odstran(v, &arg::<String>(a, 0)?)?,
+            "rec_zistit" => {
+                rec_modely::zisti(v);
+                Value::Null
+            }
+            "rec_priecinok_otvorit" => {
+                let d = crate::rec::koren().join("modely");
+                std::fs::create_dir_all(&d)?;
+                self.blokujuco(move |v| v.prostredie.otvor(&d, None)).await;
+                Value::Null
+            }
+            "dabing_vybrat" => {
+                let priecinky = arg::<bool>(a, 0)?;
+                let start = v.priecinok_vystupu();
+                json!(self.blokujuco(move |v| v.prostredie.vyber_na_konverziu(priecinky, &start)).await)
+            }
+            "dabing_nacitaj" => {
+                let cesty: Vec<PathBuf> = arg::<Vec<String>>(a, 0)?.into_iter().map(PathBuf::from).collect();
+                dabing::nacitaj(v, cesty).await?
+            }
+            "dabing_pridat" => dabing::pridaj(v, arg::<Vec<dabing::NaDabing>>(a, 0)?)?,
+            "dabing_pozastavit" => {
+                dabing::pozastav(v);
+                Value::Null
+            }
+            "dabing_pokracovat" => {
+                dabing::pokracuj(v);
+                Value::Null
+            }
+            "dabing_zrusit" => json!(dabing::zrus(v, &arg::<String>(a, 0)?)),
+            "dabing_znova" => json!(dabing::znova(v, &arg::<String>(a, 0)?)?),
+            "dabing_vycistit" => {
+                dabing::vycisti(v);
+                Value::Null
+            }
+            "dabing_vratit" => dabing::vrat(v, &arg::<String>(a, 0)?, &arg::<String>(a, 1)?).await?,
             "preklad_priecinok_vybrat" => {
                 let start = preklad::priecinok_prekladov(&v.nastavenia.lock().unwrap());
                 // dialóg začne v priečinku prekladov, ak už je, inak v priečinku sťahovania
@@ -1490,6 +1557,7 @@ impl Sluzba {
                 "ffmpeg_volitelny": true,
                 "napalovanie": true,
                 "preklad": true,
+                "dabing": true,
             },
             // offline preklad titulkov: jazyky a ich modely, počet jadier
             "preklad": preklad::pre_init(),
@@ -1533,6 +1601,8 @@ impl Sluzba {
             "linka": linka::pre_okno(&self.v),
             "preklad": preklad::pre_okno(&self.v),
             "preklady": preklady::pre_okno(&self.v),
+            "rec": rec_modely::pre_okno(&self.v),
+            "dabing": dabing::pre_okno(&self.v),
             "jazyky": self.v.jazyky.stav(),
             "ucty": self.v.ucty.stav(),
             "aktualizacia": *self.v.aktualizacia.lock().unwrap(),
@@ -1899,6 +1969,7 @@ fn polozka_pre_okno(p: &Polozka) -> Value {
             "stav": x.stav, "uloha": x.uloha, "jazyky": x.jazyky, "dovod": x.dovod,
             "text": x.text, "podiel": x.podiel, "chraneny": x.chraneny(), "vymena": x.vymena,
         })),
+        "dabing": p.dabing,
         "davka": p.priecinok,
         "treba_heslo": p.treba_heslo,
         "s_heslom": !p.heslo.is_empty(),
