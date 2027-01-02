@@ -16,9 +16,11 @@ HF = "https://huggingface.co/"
 def text(url):
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "kometa-rec-meranie"}), timeout=60) as o:
-            return o.read(400_000).decode("utf-8", "replace")
+            return o.read(30_000_000).decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return f"(HTTP {e.code})"
+    except OSError as e:
+        return f"(HTTP – {e})"
 
 
 def podstatne(t):
