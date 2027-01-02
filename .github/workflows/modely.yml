@@ -35,3 +35,20 @@ jobs:
             kinit/whisper-large-v3-turbo-sk@edac471a34f3ab1fe68cf71ce9d534202df6e5b6 \
             kinit/parakeet-tdt-0.6b-v3-sk@cd1ee3b325b9140abcba7b83048f20ebcfffffad \
             openai/whisper-large-v3 openai/whisper-large-v3-turbo nvidia/parakeet-tdt-0.6b-v3
+      - name: Tréningové dáta uvedené na kartách
+        run: |
+          python3 tools/modely/povod.py \
+            datasets/NaiveNeuron/SloPalSpeech datasets/google/fleurs datasets/ufal/parczech4speech-segmented datasets/facebook/voxpopuli \
+            datasets/edinburghcstr/ami datasets/czyzi0/pwr-azon-speech-dataset datasets/Yehor/tg-voices-uk \
+            datasets/KTH/hungarian-single-speaker-tts datasets/uhhlt/Tuda-De \
+            https://nlp.kemt.fei.tuke.sk/speech/tedx https://www.openslr.org/6/ \
+            https://community.mozilladatacollective.com/commonvoice-27/ https://mozilladatacollective.com/datasets/cmu5wz04e00eenq07xy4d6rhz \
+            https://raw.githubusercontent.com/egorsmkv/ukrainian-tts-datasets/main/README.md \
+            https://raw.githubusercontent.com/common-voice/cv-dataset/main/README.md \
+            https://slaih.sk/en/catalog/whisper-large-v3-sk https://slaih.sk/en/catalog/whisper-large-v3-turbo-sk \
+            https://slaih.sk/en/catalog/parakeet-tdt-0-6b-v3-sk || true
+      - name: Plné texty licencií
+        run: |
+          for u in https://www.apache.org/licenses/LICENSE-2.0.txt https://creativecommons.org/licenses/by/4.0/legalcode.txt \
+                   https://raw.githubusercontent.com/openai/whisper/main/LICENSE; do
+            echo "@@@ $u"; curl -fsSL "$u" | tee /tmp/l | sha256sum; cat /tmp/l; echo; done
