@@ -1,0 +1,110 @@
+name: Modely – pôvod a prevod
+
+# Príprava slovenských modelov na prepis reči pre repozitár tarzanislav/modely: pôvod a licencie z kariet
+# pri pripnutej revízii, zopakovateľný prevod do GGUF Q8_0 a krátka skúška. Len čítanie, výstup je
+# artefakt behu, nič sa nezverejňuje. Spúšťa sa ručne alebo v PR štítkom „modely:povod“ / „modely:prevod“.
+
+on:
+  workflow_dispatch:
+    inputs:
+      co:
+        description: 'povod alebo prevod'
+        default: povod
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+
+jobs:
+  prevod:
+    name: Prevod a skúška (${{ matrix.m.model }})
+    if: ${{ inputs.co == 'prevod' || github.event.label.name == 'modely:prevod' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        m:
+          - { model: kinit-whisper-large-v3-sk, subor: whisper-large-v3-sk-Q8_0.gguf }
+          - { model: kinit-whisper-large-v3-turbo-sk, subor: whisper-large-v3-turbo-sk-Q8_0.gguf }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      TRANSCRIBE: fcdf11ce393741db1bf7a84c9d3b6d74c6684866 # v0.6.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: kometa-rec a nástroje na prevod (transcribe.cpp, pripnutá revízia)
+        run: |
+          cargo build --release --locked -p kometa-rec
+          mkdir programy && cp target/release/kometa-rec programy/
+          git init -q transcribe && cd transcribe
+          git fetch -q --depth 1 https://github.com/handy-computer/transcribe.cpp "$TRANSCRIBE"
+          git checkout -q FETCH_HEAD
+          cmake -B b -DCMAKE_BUILD_TYPE=Release -DTRANSCRIBE_BUILD_TOOLS=ON -DTRANSCRIBE_BUILD_TESTS=OFF \
+            -DTRANSCRIBE_BUILD_EXAMPLES=OFF -DTRANSCRIBE_BUILD_SHARED=OFF -DGGML_NATIVE=OFF > /dev/null
+          cmake --build b -j 4 --target transcribe-quantize | tail -2
+          cp "$(find b -name transcribe-quantize -type f)" ../programy/ && cp -r scripts ../programy/
+      - name: Knižnice
+        run: |
+          python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -q gguf safetensors sentencepiece omegaconf pyyaml huggingface-hub transformers==5.6.1 \
+            numpy==2.5.3 rapidfuzz==4.0.1 soundfile==0.14.0 soxr==1.2.0
+          python -m pip freeze
+      - name: Prevod (len safetensors) a údaje o pôvode
+        run: python tools/modely/prevod.py ${{ matrix.m.model }} --nastroje programy --ciel modely
+      - name: Údaje nezmenili správanie, krátke meranie na 100 verejných vetách
+        run: |
+          mkdir vysledky
+          meraj() { python tests/rec_meranie.py meraj --model ${{ matrix.m.model }} --subor "modely/$1" --jazyk sk --vety "$2" \
+            --rec programy/kometa-rec --vad rec/testdata/ggml-silero-v6.2.0.bin --data data --vysledok "vysledky/$3/rec-$3.json" \
+            --prepisy "vysledky/$3/prepis.json"; }
+          mkdir vysledky/surovy vysledky/hotovy
+          meraj ${{ matrix.m.model }}-Q8_0.gguf 0:10 surovy
+          rm modely/${{ matrix.m.model }}-Q8_0.gguf
+          meraj ${{ matrix.m.subor }} 0:100 hotovy
+          python - <<'K'
+          import json
+          a, b = (json.load(open(f"vysledky/{x}/prepis.json", encoding="utf-8"))["vety"] for x in ("surovy", "hotovy"))
+          assert a == b[:len(a)], "prepis sa po doplnení údajov zmenil"
+          print(f"prepis {len(a)} viet je pred doplnením údajov a po ňom rovnaký")
+          K
+
+  povod:
+    name: Pôvod a licencie modelov
+    if: ${{ inputs.co == 'povod' || github.event.label.name == 'modely:povod' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          python3 tools/modely/povod.py \
+            kinit/whisper-large-v3-sk@04de6adb2e4345a42a31c915bf1477f7acc91ef7 \
+            kinit/whisper-large-v3-turbo-sk@edac471a34f3ab1fe68cf71ce9d534202df6e5b6 \
+            kinit/parakeet-tdt-0.6b-v3-sk@cd1ee3b325b9140abcba7b83048f20ebcfffffad \
+            openai/whisper-large-v3 openai/whisper-large-v3-turbo nvidia/parakeet-tdt-0.6b-v3
+      - name: Tréningové dáta uvedené na kartách
+        run: |
+          python3 tools/modely/povod.py \
+            datasets/NaiveNeuron/SloPalSpeech datasets/google/fleurs datasets/ufal/parczech4speech-segmented datasets/facebook/voxpopuli \
+            datasets/edinburghcstr/ami datasets/czyzi0/pwr-azon-speech-dataset datasets/Yehor/tg-voices-uk \
+            datasets/KTH/hungarian-single-speaker-tts datasets/uhhlt/Tuda-De \
+            https://nlp.kemt.fei.tuke.sk/speech/tedx https://www.openslr.org/6/ \
+            https://community.mozilladatacollective.com/commonvoice-27/ https://mozilladatacollective.com/datasets/cmu5wz04e00eenq07xy4d6rhz \
+            https://raw.githubusercontent.com/egorsmkv/ukrainian-tts-datasets/main/README.md \
+            https://raw.githubusercontent.com/common-voice/cv-dataset/main/README.md \
+            https://slaih.sk/en/catalog/whisper-large-v3-sk https://slaih.sk/en/catalog/whisper-large-v3-turbo-sk \
+            https://slaih.sk/en/catalog/parakeet-tdt-0-6b-v3-sk || true
+      - name: Plné texty licencií
+        run: |
+          for u in https://www.apache.org/licenses/LICENSE-2.0.txt https://creativecommons.org/licenses/by/4.0/legalcode.txt \
+                   https://raw.githubusercontent.com/openai/whisper/main/LICENSE; do
+            echo "@@@ $u"; curl -fsSL "$u" | tee /tmp/l | sha256sum; cat /tmp/l; echo; done
