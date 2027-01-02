@@ -1,0 +1,37 @@
+name: Modely – pôvod a prevod
+
+# Príprava slovenských modelov na prepis reči pre repozitár tarzanislav/modely: pôvod a licencie z kariet
+# pri pripnutej revízii, zopakovateľný prevod do GGUF Q8_0 a krátka skúška. Len čítanie, výstup je
+# artefakt behu, nič sa nezverejňuje. Spúšťa sa ručne alebo v PR štítkom „modely:povod“ / „modely:prevod“.
+
+on:
+  workflow_dispatch:
+    inputs:
+      co:
+        description: 'povod alebo prevod'
+        default: povod
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+
+jobs:
+  povod:
+    name: Pôvod a licencie modelov
+    if: ${{ inputs.co == 'povod' || github.event.label.name == 'modely:povod' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          python3 tools/modely/povod.py \
+            kinit/whisper-large-v3-sk@04de6adb2e4345a42a31c915bf1477f7acc91ef7 \
+            kinit/whisper-large-v3-turbo-sk@edac471a34f3ab1fe68cf71ce9d534202df6e5b6 \
+            kinit/parakeet-tdt-0.6b-v3-sk@cd1ee3b325b9140abcba7b83048f20ebcfffffad \
+            openai/whisper-large-v3 openai/whisper-large-v3-turbo nvidia/parakeet-tdt-0.6b-v3
